@@ -3,16 +3,21 @@
 //! identical neighbours form rows and share a rotation, and how closely
 //! repeated module instances match one another.
 //!
-//! These are measurements only. Nothing here feeds `quality_vector`,
-//! `fast_score`, `dominates` or any placement decision; the planner's output
-//! is the same with or without them. Areas are exact integer geometry
+//! These are measurements, with one exception: the row sets are shared with
+//! placement. [`row_defect_nm`] is added to the last term of `fast_score`,
+//! and [`row_sets`] are the candidate sets of row snapping (`crate::rows`,
+//! plan step S1). Nothing here feeds `quality_vector` or `dominates`. Both
+//! uses read [`RowCandidates`], computed once per board, so the metric and
+//! placement agree on what a row is. Areas are exact integer geometry
 //! (`signed_area_twice` of the placed courtyards, axis-aligned bounding boxes
 //! in nanometres); ratios are parts per million. The exact definitions are in
 //! `docs/placement-internals.md`, "Structure metrics".
 
+use std::cell::Cell;
+
 use indexmap::{IndexMap, IndexSet};
 
-use copper_pcb::board::{PlacementGroup, RelativePlacementRule};
+use copper_pcb::board::{PhysicalBoard, Placement, PlacementGroup, RelativePlacementRule};
 use copper_physical::BoardSide;
 use copper_physical::mechanical::signed_area_twice;
 use copper_physical::pyfloat::round_int;
@@ -145,12 +150,127 @@ pub fn pin_relative_references(rules: &[RelativePlacementRule]) -> IndexSet<Stri
         .collect()
 }
 
+thread_local! {
+    static ROW_STRUCTURE: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Whether row structure takes part in placement decisions: the `fast_score`
+/// row term and row snapping. Always true outside [`without_row_structure`].
+pub fn row_structure_enabled() -> bool {
+    ROW_STRUCTURE.with(Cell::get)
+}
+
+/// Test hook, not a user option: run `f` on this thread with the
+/// `fast_score` row term at zero and row snapping off, which is the planner
+/// as it was before plan step S1. The structure metrics are unaffected.
+#[doc(hidden)]
+pub fn without_row_structure<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ROW_STRUCTURE.with(|enabled| enabled.set(self.0));
+        }
+    }
+    let _restore = Restore(ROW_STRUCTURE.with(|enabled| enabled.replace(false)));
+    f()
+}
+
+/// The members of each placement group that can form a row set: members that
+/// are not targets of a pin-relative rule and share their footprint with at
+/// least one other such member, in group order, bucketed by footprint.
+/// Computed once per board (`Scene::row_candidates`); the row sets of a
+/// placement are then found among these members only.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowCandidates {
+    /// One entry per `board.placement_groups` entry; empty when the group has none.
+    groups: Vec<Vec<RowBucket>>,
+    empty: bool,
+    /// Some reference is a candidate of more than one group (nested modules),
+    /// so the same set can be found twice.
+    shared: bool,
+    /// 0, 90, 180 and 270 degrees.
+    right_angles: Vec<Decimal>,
+}
+
+/// One footprint's candidates in one group.
+#[derive(Clone, Debug, PartialEq)]
+struct RowBucket {
+    footprint: String,
+    /// `(index in the group's candidate order, reference)`, in group order.
+    members: Vec<(usize, String)>,
+    /// The neighbour reach at a rotation that is a multiple of 90 degrees.
+    right_angle_reach: i64,
+}
+
+impl RowCandidates {
+    pub fn new(board: &PhysicalBoard) -> Self {
+        let excluded = pin_relative_references(&board.relative_rules);
+        let footprints: IndexMap<&str, &str> =
+            board.placements.iter().map(|p| (p.reference.as_str(), p.footprint.as_str())).collect();
+        let mut groups = Vec::new();
+        for group in &board.placement_groups {
+            let mut buckets: IndexMap<&str, Vec<&str>> = IndexMap::new();
+            for reference in group.references.iter().filter(|r| !excluded.contains(*r)) {
+                if let Some(footprint) = footprints.get(reference.as_str()) {
+                    buckets.entry(footprint).or_default().push(reference);
+                }
+            }
+            buckets.retain(|_, members| members.len() >= 2);
+            let order: Vec<&str> = group
+                .references
+                .iter()
+                .map(String::as_str)
+                .filter(|r| buckets.values().any(|members| members.contains(r)))
+                .collect();
+            let rows = buckets
+                .into_iter()
+                .map(|(footprint, members)| {
+                    let shape = &board.footprints[footprint];
+                    let (x0, y0, x1, y1) = if shape.courtyard.is_empty() {
+                        let (w, h) = (
+                            (shape.body_size.width_nm + 1).div_euclid(2),
+                            (shape.body_size.height_nm + 1).div_euclid(2),
+                        );
+                        (-w, -h, w, h)
+                    } else {
+                        point_bounds(&shape.courtyard)
+                    };
+                    RowBucket {
+                        footprint: footprint.to_owned(),
+                        members: members
+                            .into_iter()
+                            .map(|r| (order.iter().position(|o| *o == r).expect("candidate"), r.to_owned()))
+                            .collect(),
+                        right_angle_reach: (x1 - x0).max(y1 - y0) * ROW_NEIGHBOUR_PITCHES,
+                    }
+                })
+                .collect();
+            groups.push(rows);
+        }
+        let empty = groups.iter().all(Vec::is_empty);
+        let mut seen: IndexSet<&str> = IndexSet::new();
+        let shared =
+            !groups.iter().flatten().flat_map(|bucket| bucket.members.iter()).all(|(_, r)| seen.insert(r.as_str()));
+        let right_angles = [0, 90, 180, 270].iter().map(|angle| Decimal::from_i64(*angle)).collect();
+        RowCandidates { groups, empty, shared, right_angles }
+    }
+
+    /// No group has two members that could form a row.
+    pub fn is_empty(&self) -> bool {
+        self.empty
+    }
+
+    fn group(&self, index: usize) -> &[RowBucket] {
+        self.groups.get(index).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// A rotation reduced to `[0, 360)`, or to `[0, 180)` for a two-pad footprint.
 ///
 /// Two-pad parts at 0 and 180 degrees count as the same orientation. The
 /// physical board carries no polarity data yet, so a polarized two-pad part
 /// (a diode, a tantalum capacitor) is treated as unpolarized here.
-fn orientation_key(rotation: &Decimal, two_pad: bool) -> Decimal {
+pub(crate) fn orientation_key(rotation: &Decimal, two_pad: bool) -> Decimal {
     let modulus = Decimal::from_i64(if two_pad { 180 } else { 360 });
     let mut value = rotation.rem(&modulus).unwrap_or_else(|_| rotation.clone());
     if value.is_negative() {
@@ -171,11 +291,10 @@ pub fn structure_metrics(scene: &Scene, placements: &Poses) -> StructureMetrics 
         boxes.insert(reference.as_str(), point_bounds(&scene.polygon(pose)));
         areas_twice.insert(reference.as_str(), signed_area_twice(&scene.rotated_courtyard(pose)).abs());
     }
-    let excluded = pin_relative_references(&board.relative_rules);
     let mut result = StructureMetrics::default();
     let (mut member_total, mut bounds_total) = (0i128, 0i128);
     let mut seen_rows: IndexSet<Vec<String>> = IndexSet::new();
-    for group in &board.placement_groups {
+    for (index, group) in board.placement_groups.iter().enumerate() {
         let members: Vec<&str> =
             group.references.iter().map(String::as_str).filter(|r| placements.contains_key(*r)).collect();
         if members.len() < 2 {
@@ -187,7 +306,7 @@ pub fn structure_metrics(scene: &Scene, placements: &Poses) -> StructureMetrics 
         member_total += member_twice;
         bounds_total += 2 * bounds_area;
         let (intruders, intrusion_area) = intruders(group, &members, placements, &boxes);
-        let rows = row_sets(scene, &members, placements, &excluded);
+        let rows = group_row_sets(scene, index, placements);
         for row in &rows {
             let mut key = row.members.clone();
             key.sort();
@@ -258,78 +377,169 @@ fn intruders(
     (found, total)
 }
 
-/// Same-footprint, same-side members linked by [`ROW_NEIGHBOUR_PITCHES`],
-/// as connected sets of at least two, in group member order.
-fn row_sets(scene: &Scene, members: &[&str], placements: &Poses, excluded: &IndexSet<String>) -> Vec<RowSet> {
-    let mut buckets: IndexMap<(&str, BoardSide), Vec<&str>> = IndexMap::new();
-    for reference in members.iter().filter(|r| !excluded.contains(**r)) {
-        let pose = &placements[*reference];
-        buckets.entry((pose.footprint.as_str(), pose.side)).or_default().push(reference);
-    }
-    let mut rows = Vec::new();
-    for ((footprint, side), references) in buckets {
-        if references.len() < 2 {
-            continue;
-        }
-        let (x0, y0, x1, y1) = point_bounds(&scene.rotated_courtyard(&placements[references[0]]));
-        let reach = (x1 - x0).max(y1 - y0) * ROW_NEIGHBOUR_PITCHES;
-        let position = |index: usize| placements[references[index]].position;
-        let near = |a: usize, b: usize| {
-            let (p, q) = (position(a), position(b));
-            (p.x_nm - q.x_nm).abs() <= reach && (p.y_nm - q.y_nm).abs() <= reach
-        };
-        let mut assigned = vec![false; references.len()];
-        for start in 0..references.len() {
-            if assigned[start] {
+/// Visit each row set among a group's candidates: placed same-footprint,
+/// same-side members linked by [`ROW_NEIGHBOUR_PITCHES`] (pitch: the larger
+/// side of the first member's rotated courtyard box), as connected sets of at
+/// least two, members in group order. `visit` also receives the sort key that
+/// restores the metric's order: the group-order index of the first member of
+/// the set's footprint and side, then of the set's first member.
+fn for_each_row_set<'p>(
+    scene: &Scene,
+    candidates: &'p RowCandidates,
+    group: usize,
+    placements: &'p Poses,
+    mut visit: impl FnMut(&'p str, BoardSide, Vec<&'p str>, (usize, usize)),
+) {
+    for bucket in candidates.group(group) {
+        let placed: Vec<(usize, &str, &Placement)> = bucket
+            .members
+            .iter()
+            .filter_map(|(index, r)| placements.get(r).map(|pose| (*index, r.as_str(), pose)))
+            .collect();
+        for side in [BoardSide::Front, BoardSide::Back] {
+            let members: Vec<&(usize, &str, &Placement)> = placed.iter().filter(|m| m.2.side == side).collect();
+            if members.len() < 2 {
                 continue;
             }
-            assigned[start] = true;
-            let mut set = vec![start];
-            let mut cursor = 0;
-            while cursor < set.len() {
-                let current = set[cursor];
-                for (other, taken) in assigned.iter_mut().enumerate() {
-                    if !*taken && near(current, other) {
-                        *taken = true;
-                        set.push(other);
+            let first = members[0].2;
+            let reach = if candidates.right_angles.contains(&first.rotation_degrees) {
+                bucket.right_angle_reach
+            } else {
+                let (x0, y0, x1, y1) = point_bounds(&scene.rotated_courtyard(first));
+                (x1 - x0).max(y1 - y0) * ROW_NEIGHBOUR_PITCHES
+            };
+            let positions: Vec<copper_physical::Point> = members.iter().map(|m| m.2.position).collect();
+            let near = |a: usize, b: usize| {
+                let (p, q) = (positions[a], positions[b]);
+                (p.x_nm - q.x_nm).abs() <= reach && (p.y_nm - q.y_nm).abs() <= reach
+            };
+            let mut assigned = vec![false; members.len()];
+            for start in 0..members.len() {
+                if assigned[start] {
+                    continue;
+                }
+                assigned[start] = true;
+                let mut set = vec![start];
+                let mut cursor = 0;
+                while cursor < set.len() {
+                    let current = set[cursor];
+                    for (other, taken) in assigned.iter_mut().enumerate() {
+                        if !*taken && near(current, other) {
+                            *taken = true;
+                            set.push(other);
+                        }
                     }
+                    cursor += 1;
                 }
-                cursor += 1;
-            }
-            if set.len() < 2 {
-                continue;
-            }
-            set.sort();
-            let xs: Vec<i64> = set.iter().map(|i| position(*i).x_nm).collect();
-            let ys: Vec<i64> = set.iter().map(|i| position(*i).y_nm).collect();
-            let spread = |values: &[i64]| values.iter().max().expect("set") - values.iter().min().expect("set");
-            let (spread_x, spread_y) = (spread(&xs), spread(&ys));
-            let (axis, defect) = if spread_x >= spread_y { ("x", spread_y) } else { ("y", spread_x) };
-            let two_pad = scene.board.footprints.get(footprint).is_some_and(|f| f.pads.len() == 2);
-            let mut counts: Vec<(Decimal, i64)> = Vec::new();
-            for index in &set {
-                let key = orientation_key(&placements[references[*index]].rotation_degrees, two_pad);
-                match counts.iter_mut().find(|(rotation, _)| *rotation == key) {
-                    Some((_, count)) => *count += 1,
-                    None => counts.push((key, 1)),
+                if set.len() < 2 {
+                    continue;
                 }
+                set.sort();
+                let key = (members[0].0, members[set[0]].0);
+                visit(&bucket.footprint, side, set.iter().map(|i| members[*i].1).collect(), key);
             }
-            let (rotation, most) = counts
-                .into_iter()
-                .reduce(|best, item| if item.1 > best.1 || (item.1 == best.1 && item.0 < best.0) { item } else { best })
-                .expect("set");
-            rows.push(RowSet {
-                footprint: footprint.to_owned(),
-                side,
-                members: set.iter().map(|i| references[*i].to_owned()).collect(),
-                axis,
-                defect_nm: defect,
-                rotation_degrees: rotation,
-                orientation_mix: set.len() as i64 - most,
-            });
         }
     }
-    rows
+}
+
+/// The row axis (`"x"` when the origins spread at least as far along x as
+/// along y) and the defect, the origin spread across that axis.
+fn axis_and_defect(placements: &Poses, members: &[&str]) -> (&'static str, i64) {
+    let bounds = members.iter().fold((i64::MAX, i64::MAX, i64::MIN, i64::MIN), |b, r| {
+        let p = placements[*r].position;
+        (b.0.min(p.x_nm), b.1.min(p.y_nm), b.2.max(p.x_nm), b.3.max(p.y_nm))
+    });
+    let (spread_x, spread_y) = (bounds.2 - bounds.0, bounds.3 - bounds.1);
+    if spread_x >= spread_y { ("x", spread_y) } else { ("y", spread_x) }
+}
+
+fn row_set(scene: &Scene, footprint: &str, side: BoardSide, members: Vec<&str>, placements: &Poses) -> RowSet {
+    let (axis, defect) = axis_and_defect(placements, &members);
+    let two_pad = scene.board.footprints.get(footprint).is_some_and(|f| f.pads.len() == 2);
+    let mut counts: Vec<(Decimal, i64)> = Vec::new();
+    for reference in &members {
+        let key = orientation_key(&placements[*reference].rotation_degrees, two_pad);
+        match counts.iter_mut().find(|(rotation, _)| *rotation == key) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    let (rotation, most) = counts
+        .into_iter()
+        .reduce(|best, item| if item.1 > best.1 || (item.1 == best.1 && item.0 < best.0) { item } else { best })
+        .expect("set");
+    RowSet {
+        footprint: footprint.to_owned(),
+        side,
+        orientation_mix: members.len() as i64 - most,
+        members: members.into_iter().map(str::to_owned).collect(),
+        axis,
+        defect_nm: defect,
+        rotation_degrees: rotation,
+    }
+}
+
+/// The row sets of one group, given its [`RowCandidates`] entry, in group
+/// order of their footprint-and-side bucket, then of their first member.
+fn group_row_sets(scene: &Scene, group: usize, placements: &Poses) -> Vec<RowSet> {
+    let mut rows = Vec::new();
+    for_each_row_set(scene, scene.row_candidates(), group, placements, |footprint, side, members, key| {
+        rows.push((key, row_set(scene, footprint, side, members, placements)));
+    });
+    rows.sort_by_key(|(key, _)| *key);
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// Every distinct row set of the placement, in board group order: a set
+/// found in a module and again, with the same members, in its parent module
+/// is listed once.
+pub fn row_sets(scene: &Scene, placements: &Poses) -> Vec<RowSet> {
+    let candidates = scene.row_candidates();
+    let mut seen: IndexSet<Vec<String>> = IndexSet::new();
+    let mut result = Vec::new();
+    if candidates.is_empty() {
+        return result;
+    }
+    for index in 0..scene.board.placement_groups.len() {
+        for row in group_row_sets(scene, index, placements) {
+            let mut key = row.members.clone();
+            key.sort();
+            if seen.insert(key) {
+                result.push(row);
+            }
+        }
+    }
+    result
+}
+
+/// The summed defect of the distinct row sets (`row_defect_nm` of
+/// [`StructureMetrics`]): the `fast_score` row term. Zero, after a cached
+/// emptiness check, on a board with no row candidates, and zero inside
+/// [`without_row_structure`].
+pub fn row_defect_nm(scene: &Scene, placements: &Poses) -> i64 {
+    if !row_structure_enabled() {
+        return 0;
+    }
+    let candidates = scene.row_candidates();
+    if candidates.is_empty() {
+        return 0;
+    }
+    let mut seen: Vec<Vec<&str>> = Vec::new();
+    let mut total = 0;
+    for index in 0..scene.board.placement_groups.len() {
+        for_each_row_set(scene, candidates, index, placements, |_, _, set, _| {
+            if candidates.shared {
+                let mut key = set.clone();
+                key.sort_unstable();
+                if seen.contains(&key) {
+                    return;
+                }
+                seen.push(key);
+            }
+            total += axis_and_defect(placements, &set).1;
+        });
+    }
+    total
 }
 
 /// Module instances of the same shape and how far each lies from the first.

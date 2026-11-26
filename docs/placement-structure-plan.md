@@ -1,7 +1,8 @@
 # Placement structure plan: grouping, rows and replication
 
-Status: proposal, 2026-11-26. S0 is implemented on branch
-`placement-structure` (uncommitted); S1 to S6 are not started.
+Status: proposal, 2026-11-26. S0 is committed on branch
+`placement-structure`; S1 is implemented there (uncommitted); S2 to S6 are
+not started.
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -124,8 +125,7 @@ Status (2026-11-26): implemented, baseline not yet recorded.
   --allow-proxy-footprints`): fill 47.2 % weighted, one intrusion (R2 into
   `module:PWR`, 0.48 mm2), two row sets with 1.27 mm total defect and one
   mixed orientation, no repeated modules. The ladder, BysseControl-32 and
-  CopperLightgun baselines still need recording; examples that use
-  CopperLib miss the offline package cache in this worktree.
+  CopperLightgun numbers are in [Baseline](#baseline).
 
 ### S1. Row snapping
 
@@ -150,6 +150,36 @@ excluded: their position is owned by the proximity rule, and the unported
 support-bank patterns are the right home for them.
 
 Size: medium. Risk: low; purely additive and gated.
+
+Status (2026-11-26): implemented on branch `placement-structure`
+(uncommitted). The exact rule is in
+[placement internals](placement-internals.md#row-snapping).
+
+- `copper_place::rows::snap_rows` runs after escape spacing and before
+  decoupling access. Escape spacing is finished, so its deficit is protected
+  directly as an acceptance term; decoupling access moves only decoupling
+  capacitors, which the pass never moves, and its macro materialization sees
+  the snapped poses.
+- Candidate sets come from the S0 definition, now shared:
+  `structure::RowCandidates` (cached on the `Scene`) feeds the metric, the
+  `fast_score` row term and the pass. The pass also leaves fixed,
+  rigid-cluster, hard-macro and decoupling-capacitor members in place.
+- Snapping: row axis first, then the other; median row coordinate on the
+  grid; members keep their order; pitch is courtyard extent plus the
+  checker's pair courtyard gap, rounded up to the grid; centroid kept; one
+  orientation every member allows, majority first, two-pad 0/180 kept.
+- Acceptance: the snap removes row defect or unifies a mixed orientation;
+  moved poses legal; every `fast_score` entry no worse (penalty, exact escape
+  deficit, local length, wirelength plus row defect); coarse overflow no
+  worse; complete placement legal. Otherwise the set is untouched.
+- Budget: at most 32 sets and 2 trials per set per seed.
+- `row_defect_nm` is added to the last `fast_score` term. Boards with no
+  groups or no two same-footprint group members skip it after a cached
+  check and plan byte-identically (tested against the planner with the term
+  and the pass off). Where every part is a row candidate the term costs about
+  15 % of a `fast_score` call (6.5 of 49.4 us).
+- Two-pad polarity is still unknown, so a polarized two-pad part may be
+  turned by 180 degrees relative to its neighbours.
 
 ### S2. Orientation consistency
 
@@ -254,6 +284,73 @@ core.
   violations.
 - Rendered before/after views of at least one board per step, looked at
   before committing.
+
+## Baseline
+
+Measured 2026-11-26 on a Windows laptop with other work running, so times
+are indicative only. Placement: `copper plan-layout --locked --offline` with
+each ladder board's placement options (`--layers`, `--fab-profile`,
+`--candidates`, `--width-mm`, `--height-mm`, `--placement-grid-mm`,
+`--allow-proxy-footprints`), selected candidate. S0 is the committed
+`cfb5cfa1` binary; S1 is this branch. "Same" means the written
+`placed.kicad_pcb` is byte-identical between the two. Fill is the weighted
+group fill; intrusions are count / area; rows are row sets / defect /
+orientation mix.
+
+| Board | Fill S0 / S1 | Intrusions S0 / S1 | Rows S0 | Rows S1 | Placement | Plan time S0 / S1 |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| hierarchical_board (proxy) | 47.2 % / 51.5 % | 1, 0.48 mm2 / 0 | 2 / 1.27 mm / 1 | 2 / 0.27 mm / 0 | changed | 1.6 / 1.7 s |
+| browser-routing-demo | no groups | none | none | none | same | 0.1 / 0.1 s |
+| browser-routing-weave | no groups | none | none | none | same | 0.1 / 0.1 s |
+| round-led-ring | no groups | none | none | none | same | 121 / 112 s |
+| nrf52 | no groups | none | none | none | same | 124 / 103 s |
+| full-vertical | 74.4 % | 14, 54.2 mm2 | 2 / 0 / 0 | 2 / 0 / 0 | same | 37 / 36 s |
+| cm4 | blocked | | | | | |
+| fx10-bridge | no groups | none | none | none | same | 120 / 126 s |
+| led-ring (CopperLedRing) | no groups | none | none | none | same | 3.1 / 1.5 s |
+| asset-tracker (CopperAssetTracker) | 62.5 % | 60, 215.2 mm2 | 6 / 5.6 mm / 0 | 6 / 5.6 mm / 0 | same | 69 / 66 s |
+| BysseControl-32 (CopperOrgan) | no groups measured | none | none | none | same | 103 / 6.7 s |
+| CopperLightgun | failed | | | | | 3083 / 2233 s |
+
+- cm4: `PKG011`, CopperLib `1c169988` is in no local package cache. The other
+  boards ran on copies: kicad-footprints `7ebfa6b2` and CopperLib `50655eff`
+  copied into this worktree's (ignored) `.copper-cache`, and the consumer
+  projects copied with their caches out of their folders.
+- CopperLightgun (with a copy of the CopperLib working tree it replaces to)
+  finds no legal candidate in either build: hard-macro physical acceptance of
+  `RECOIL/U_EFUSE` fails with pad DRC-SHORTs after 189 accepted placements on
+  both seeds. Its baseline needs that macro fixed first.
+- full-vertical's two row sets are already aligned with one orientation, and
+  the row term changes no refinement decision there.
+- asset-tracker's six row sets (5.6 mm of defect, mostly `L_LOGIC` and
+  `L_MODEM`) are all members of the two TPS63020 physical macros, which row
+  snapping never moves and refinement cannot move, so its placement is
+  unchanged.
+- hierarchical_board: `PWR/R_BOTTOM` and `PWR/R_TOP` now share a row and a
+  rotation, and `R2` no longer intrudes on the `module:PWR` box. The
+  remaining 0.27 mm is `PWR/C_IN` / `PWR/C_OUT`, which stay where they were;
+  both are held by `max_distance` rules to the regulator and the inductor,
+  and the pass does not report which acceptance term refused them.
+- BysseControl-32: the S0 run was the first plan in that copied folder; the
+  103 s against 6.7 s difference is not explained by the placement, which is
+  identical.
+
+Routing, `copper bench` with `--offline --allow-proxy-footprints`, only for
+the board whose placement changed (the others place byte-identically under
+the same placement options, so their routing is that of S0; the ladder
+numbers in [routing](routing.md#measuring-a-change) stand):
+
+| Board | Build | Completion | Opens / connections | DRC | Vias | Length | Time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| hierarchical_board | S0 | 1.0 | 0 / 24 | 4 | 13 | 125.273 mm | 1.0 s |
+| hierarchical_board | S1 | 1.0 | 0 / 24 | 3 | 13 | 124.846 mm | 0.7 s |
+
+The proxy footprints' pads reach past their body rectangles
+([placement internals](placement-internals.md#structure-metrics)), so the DRC column of this proxy board is not a fabrication
+measure. Few real boards have row candidates that S1 may move: of the ten
+that ran, only the proxy example changed. That matches the stopping rule
+"baseline shows few row candidates"; S2 (orientation) and S3 (group shape)
+address what the intrusion and fill numbers show.
 
 ## Out of scope
 

@@ -3,7 +3,7 @@
 //! (`placement._placement_polygon`, `transformed_pad_position`,
 //! `_relative_penalty`, `relative_placement_violations` and friends).
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
@@ -42,6 +42,8 @@ pub struct Scene<'a> {
     /// Every relative rule of the board, in order.
     pub relative: Vec<&'a RelativePlacementRule>,
     courtyards: RefCell<IndexMap<(usize, BoardSide), Vec<(Decimal, Rc<Vec<Point>>)>>>,
+    /// The members that can form row sets, derived on first use.
+    rows: OnceCell<crate::structure::RowCandidates>,
     /// The planner's `progress(stage, seed, seed_count)` observer, and the
     /// seed its phase-level stages report.
     progress: Option<PlacementProgress<'a>>,
@@ -71,6 +73,7 @@ impl<'a> Scene<'a> {
             plane_nets: copper_pcb::zones::distribution_zone_nets(board),
             relative: board.relative_rules.iter().collect(),
             courtyards: RefCell::new(IndexMap::new()),
+            rows: OnceCell::new(),
             progress: None,
             seed: Cell::new((0, 0)),
         }
@@ -100,6 +103,11 @@ impl<'a> Scene<'a> {
     pub fn progress(&self, stage: &str) {
         let (seed, seeds) = self.seed.get();
         self.progress_at(stage, seed, seeds);
+    }
+
+    /// The board's row candidates (`structure::RowCandidates`), computed once.
+    pub fn row_candidates(&self) -> &crate::structure::RowCandidates {
+        self.rows.get_or_init(|| crate::structure::RowCandidates::new(self.board))
     }
 
     /// `_rules(board).get(reference)`.

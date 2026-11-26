@@ -608,9 +608,10 @@ epsilon clearance is used.
 `copper_place::structure::structure_metrics` measures group structure for
 every candidate (`PlacementMetrics.structure`). The totals appear in each
 candidate's `metrics` in the layout report and the per-group detail in its
-`structure` section; `copper view --groups` draws it. These values are
-reported only: they are not in `quality_vector`, `fast_score`, `dominates` or
-any placement decision, so they cannot change a placement. A board with no
+`structure` section; `copper view --groups` draws it. These values are not in
+`quality_vector` or `dominates`. One of them, the row defect, is also a
+placement term: it is added to `fast_score` and drives row snapping (see
+[Row snapping](#row-snapping)). The rest are reported only. A board with no
 placement groups reports zeros and empty lists.
 
 A group is measured when at least two of its members are placed. Its box is
@@ -619,6 +620,12 @@ rectangle when a footprint has no courtyard), both sides together. Areas are
 exact: courtyard area is `|signed_area_twice| / 2` of the placed courtyard;
 reported areas are floored to square micrometres and ratios are integer parts
 per million.
+
+Generated proxy footprints (`--allow-proxy-footprints`) have no courtyard;
+their body rectangle (1.6 x 0.8 mm for two pads, 4 mm wide otherwise) is
+smaller than their pad span (1 mm pads at +-1 mm, or at x = +-2.5 mm), so in
+`copper view --groups` their pads reach up to 0.7 mm or 1 mm past the group
+box. The box is still the exact union of the courtyards placement uses.
 
 - `fill_ppm` (per group): sum of member courtyard areas over the box area.
   `group_fill_ppm`: sum of member areas over sum of box areas across measured
@@ -633,7 +640,12 @@ per million.
   several groups.
 - Row sets (per group): members are bucketed by footprint and side. Members
   that are targets of a pin-relative rule (a relative rule whose every target
-  names a pad) are left out; their position belongs to that rule. Within a
+  names a pad) are left out; their position belongs to that rule. The
+  members that can form a row at all (not pin-relative, sharing a footprint
+  with another such member of the group) are computed once per board and
+  bucketed by footprint (`RowCandidates`, cached on the `Scene`, with each
+  footprint's neighbour reach at right-angle rotations); the metric, the
+  `fast_score` row term and row snapping all evaluate the sets from it. Within a
   bucket, two members are neighbours when their origins differ by at most
   `ROW_NEIGHBOUR_PITCHES` (3) pitches on both axes, the pitch being the larger
   side of the footprint's courtyard bounding box. Each connected set of at
@@ -661,3 +673,90 @@ per million.
   nanometre. Mirroring and rotations of the individual parts are not
   considered. `replica_count` counts compared instances and
   `replica_deviation_nm` sums their deviations.
+
+## Row snapping
+
+`copper_place::rows::snap_rows` (placement structure plan, step S1) lines up
+identical neighbours of a group into one aligned, equal-pitch row with one
+orientation. It is on by default and has no option.
+
+Position in the pipeline: after escape spacing and before decoupling access.
+Escape spacing has finished, so the pass can protect its result directly (the
+escape deficit is an acceptance term). Decoupling access, which comes next,
+moves only decoupling capacitors, which this pass never moves, and its access
+check and hard-macro materialization see the snapped poses. Cluster
+refinement and escape spacing run earlier and rank with `fast_score`, which
+now carries the row defect, so they do not break rows for nothing either.
+
+Candidate sets are the row sets of the structure metrics (the same
+`RowCandidates`, the same neighbour rule, the same dedup of a set shared by a
+module and its parent), in board group order. A set is skipped when its
+defect and orientation mix are both zero (it already is a row). Its members
+are then filtered: source- and session-fixed components (the phase options,
+which also lock rigid-cluster members), every rigid-cluster and hard-macro
+member and every decoupling-link capacitor stay put; a set with fewer than
+two movable members is skipped. Pin-relative targets are never in a set.
+
+For a set of movable members on an axis (the set's row axis first, x when the
+origin spreads tie, then the other axis):
+
+1. Rotation: the first orientation, current majority first (most members,
+   smaller angle on a tie), then the remaining orientations the first member
+   allows, that every member allows. A member already at an equivalent
+   rotation keeps its own (two-pad footprints count 0 and 180 degrees as one);
+   others take the smallest allowed rotation with that orientation. No common
+   orientation: the set is skipped on this axis.
+2. Row coordinate: the median of the members' origins across the axis (the
+   mean of the two middle values for an even count), rounded to the nearest
+   multiple of `grid_step_nm`, halves up.
+3. Order: members keep their order along the axis (group order on a tie).
+4. Pitch: the largest, over consecutive members, of the left member's rotated
+   courtyard extent past its origin plus the right member's extent before its
+   origin plus the pair's required courtyard gap (`Scene::courtyard_gap` with
+   the planner's fallback, the same rule legality uses), rounded up to a
+   multiple of the grid. A pitch beyond the row neighbour reach
+   (`ROW_NEIGHBOUR_PITCHES` times the larger courtyard side) is refused, since
+   the snapped members would no longer form one set.
+5. Positions: `start + k * pitch` along the axis, `start` the grid multiple
+   nearest to `mean - (n - 1) * pitch / 2`, so the row's centroid stays as
+   close to the original centroid as the grid allows.
+
+A trial is accepted only if all of these hold, else the other axis is tried,
+else the set is left exactly as it was:
+
+- it removes row defect (the total `row_defect_nm` falls) or the movable
+  members had mixed orientations;
+- every moved pose is legal (`Scene::legal`) against every other pose;
+- each `fast_score` entry is no worse: constraint penalty, escape deficit
+  (exact, without the 0.1 mm tie band of `meaningfully_better`), local
+  connection length, and the last term, wirelength plus group spread plus
+  power-domain penalty plus row defect. With the row defect in the last term,
+  this is "wirelength not worse by more than the row defect removed";
+- coarse congestion overflow is no worse;
+- the complete placement passes `placement_solution_is_legal`.
+
+Budget per seed: at most `ROW_SNAP_MAX_SETS` (32) sets and `ROW_SNAP_AXES`
+(2) trials per set, so at most 64 trials; each trial costs one legality check
+per moved member against the board, two `fast_score` evaluations, at most two
+coarse routes and one full legality check. Accepted sets add to the
+candidate's `refinement_move_count`. Progress reports `row_snapping` once and
+`row_snap:REF` per set (REF its first movable member), only on boards with
+candidate sets.
+
+Row term in `fast_score`: the last entry adds `row_defect_nm` of the structure
+metrics, so detailed refinement, cluster refinement and escape spacing do not
+undo a row (or skew one) unless they gain at least as much wirelength. The
+row candidates are computed once per board and cached on the `Scene`; on a
+board with no placement groups, or with no two group members sharing a
+footprint, the term is a cached emptiness check and zero, and the planner's
+output is the same as before S1 (the `row_snapping` integration tests compare
+against the planner with the term and the pass turned off through the
+test-only `structure::without_row_structure`).
+
+Cost, measured with the ignored `measure_the_fast_score_row_term` test
+(release, 60 resistors in ten groups of six, every part a row candidate, 50
+nets): `fast_score` 49.4 us with the row term against 42.5 us without, the
+term alone 6.5 us. That is the worst case of a board made only of row
+candidates; on CopperAssetTracker (six row sets, all in macros) a full
+`plan-layout` took 66 s with S1 and 69 s with S0 back to back, and 125 s in
+a later S1 run on the same busy laptop, so the difference is below the noise.

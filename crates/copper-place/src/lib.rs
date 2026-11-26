@@ -24,6 +24,7 @@ pub mod planner;
 pub mod power;
 pub mod refine;
 pub mod requirements;
+pub mod rows;
 pub mod scene;
 pub mod seed;
 pub mod structure;

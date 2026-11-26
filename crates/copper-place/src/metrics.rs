@@ -12,7 +12,7 @@ use crate::escape::EscapeSpacingModel;
 use crate::options::PlannerOptions;
 use crate::power::power_domain_penalty;
 use crate::scene::{Poses, Scene, point_bounds};
-use crate::structure::{StructureMetrics, structure_metrics};
+use crate::structure::{StructureMetrics, row_defect_nm, structure_metrics};
 
 /// `PlacementMetrics`.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,8 +38,9 @@ pub struct PlacementMetrics {
     pub weighted_wire_length_nm: i64,
     pub local_connection_length_nm: i64,
     /// Group fill, intrusion, row, orientation and replica measurements
-    /// (placement structure plan S0). Reported only: they are not part of
-    /// [`PlacementMetrics::quality_vector`], [`fast_score`] or [`dominates`].
+    /// (placement structure plan S0). They are not part of
+    /// [`PlacementMetrics::quality_vector`] or [`dominates`]; only the row
+    /// defect also enters [`fast_score`].
     pub structure: StructureMetrics,
 }
 
@@ -138,6 +139,10 @@ pub fn group_spread(scene: &Scene, placements: &Poses) -> i64 {
 }
 
 /// `_fast_score`: `(relative penalty, escape deficit, local length, weighted wirelength)`.
+///
+/// The last term also carries the row defect of the structure metrics
+/// (placement structure plan S1), so refinement keeps identical neighbours
+/// aligned; it is zero on a board without row candidates.
 pub fn fast_score(scene: &Scene, placements: &Poses, spacing: &EscapeSpacingModel, weight: f64) -> Result<[i64; 4]> {
     let deficit = spacing.deficit_nm(placements);
     Ok([
@@ -146,7 +151,8 @@ pub fn fast_score(scene: &Scene, placements: &Poses, spacing: &EscapeSpacingMode
         scene.local_connection_length(placements, &scene.relative)?,
         planning_wirelength(scene, placements)?
             + group_spread(scene, placements).div_euclid(20)
-            + power_domain_penalty(scene, placements, weight)?,
+            + power_domain_penalty(scene, placements, weight)?
+            + row_defect_nm(scene, placements),
     ])
 }
 

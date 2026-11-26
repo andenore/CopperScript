@@ -1,7 +1,7 @@
 //! The candidate pipeline (`generate_placement_candidates`,
 //! `select_placement_candidate`): per seed, analytical placement, rigid
-//! clusters, legalization, relative repair, refinement, escape spacing and
-//! decoupling access; then the Pareto frontier of legal candidates.
+//! clusters, legalization, relative repair, refinement, escape spacing, row
+//! snapping and decoupling access; then the Pareto frontier of legal candidates.
 
 use std::sync::OnceLock;
 
@@ -18,6 +18,7 @@ use crate::legalize::{Legalized, legalize_with_reservations, local_failure_detai
 use crate::metrics::{PlacementMetrics, dominates, placement_metrics};
 use crate::options::PlannerOptions;
 use crate::refine::{detailed_refine, repair_relative_constraints, spread_escape_components};
+use crate::rows::snap_rows;
 use crate::scene::{PlacementProgress, Poses, Scene};
 use crate::seed::{analytical_place, initial_seed};
 
@@ -327,6 +328,13 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
         scene.progress("escape_spacing");
         let (refined, spacing_moves) = spread_escape_components(&scene, &refined, options, &spacing)?;
         moves += spacing_moves;
+        // Rows snap after escape spacing, which they may not undo (the escape
+        // deficit is an acceptance term), and before decoupling access, so its
+        // access check and macro materialization see the final ordinary poses.
+        // Decoupling access moves only decoupling capacitors, which row snapping leaves alone.
+        let snapped = snap_rows(&scene, &refined, &phase, &spacing)?;
+        moves += snapped.snapped_sets;
+        let refined = snapped.placements;
         scene.progress("decoupling_access");
         let (refined, bypass_moves) = match improve_decoupling_placement(&scene, &refined, &phase)? {
             DecouplingPlacement::Accepted(poses, moves) => (poses, moves),
