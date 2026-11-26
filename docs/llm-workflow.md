@@ -85,7 +85,11 @@ legend says so. Trapezoid and custom pads are drawn as their anchor rectangle.
 Saved fill polygons are translucent, with holes preserved; unfilled zones are
 dashed outlines. `--filled` selects a run's saved native board and does not
 perform a refill. Rule-area keepouts are not shown. The view is a reading aid,
-not a clearance check.
+not a clearance check. `--groups` draws each placement group's bounding box
+(blue, dashed, named) and marks the courtyard boxes of non-members that overlap
+it (red); alone it frames every group. It reads the `structure` section of a
+`plan-layout` report, or measures a saved `PhysicalBoard` (a state file, or a
+run's `final-board.state.json`); a bare `.kicad_pcb` carries no groups.
 
 ### Shorter reruns
 

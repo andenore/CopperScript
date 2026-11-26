@@ -13,7 +13,7 @@ use copper_physical::pyfloat::{hypot, round_int};
 
 use crate::escape::EscapeSpacingModel;
 use crate::legalize::{adjacency, bounded_local_candidates, local_obstacles, relative_candidates};
-use crate::metrics::{coarse_route, fast_score, hpwl, meaningfully_better, placement_metrics};
+use crate::metrics::{coarse_route, fast_score, hpwl, meaningfully_better, scoring_metrics};
 use crate::options::PlannerOptions;
 use crate::scene::{Poses, Scene, moved, posed, without};
 use crate::seed::decimal_int;
@@ -139,7 +139,7 @@ pub fn detailed_refine(
     let (mut move_count, mut swap_count, mut feedback_passes) = (0, 0, 0);
     for pass_index in 0..options.refinement_passes {
         let snapshot = placements.clone();
-        let before = placement_metrics(scene, &snapshot, options, spacing)?;
+        let before = scoring_metrics(scene, &snapshot, options, spacing)?;
         let mut changed = false;
         let mut references: Vec<String> = placements.keys().cloned().collect();
         references.sort();
@@ -235,7 +235,7 @@ pub fn detailed_refine(
                 swap_count += 1;
             }
         }
-        let after = placement_metrics(scene, &placements, options, spacing)?;
+        let after = scoring_metrics(scene, &placements, options, spacing)?;
         feedback_passes += 1;
         if after.constraint_penalty_nm > before.constraint_penalty_nm
             || after.congestion_overflow > before.congestion_overflow

@@ -1,7 +1,7 @@
 //! `copper view TARGET (--issue ID | --net NET... | --pad REF.PAD | --component REF
 //! | --window X0,Y0,X1,Y1) [--highlight NET]... [--layers LAYERS] [--margin MM]
 //! [--cluster-mm MM] [--filled] [--emi-field [--field-height MM]] [--reference PCB --align REF[:REF]]
-//! [-o OUTPUT] [--json]`.
+//! [--groups] [-o OUTPUT] [--json]`.
 
 use std::io::Write;
 
@@ -14,8 +14,8 @@ use copper_report::paths;
 use copper_report::py::{self, Py, PyErr};
 use copper_report::scene::{Point, Scene, SceneArea, python_float};
 use copper_report::view::{
-    EMI_LOOP, SVG_NOTE, ViewRequest, Window, align_reference, inside, layers_in_window, legend, net_colors,
-    segment_hits, svg_with_loop, window_around,
+    EMI_LOOP, GROUP_BOX, GROUP_INTRUDER, SVG_NOTE, ViewRequest, Window, align_reference, inside, layers_in_window,
+    legend, net_colors, segment_hits, svg_with_loop, window_around,
 };
 
 use crate::issues::report_failure;
@@ -24,7 +24,7 @@ use crate::pypath;
 
 const USAGE: &str = "usage: copper view [-h] (--issue ISSUE | --net NET | --pad PAD | --component COMPONENT | \
 --window WINDOW) [--highlight HIGHLIGHT] [--layers LAYERS] [--margin MARGIN] [--cluster-mm CLUSTER_MM] [--filled] \
-[--reference REFERENCE] [--align ALIGN] [-o OUTPUT] [--json] target";
+[--reference REFERENCE] [--align ALIGN] [--groups] [-o OUTPUT] [--json] target";
 
 const PICKS: [&str; 5] = ["--issue", "--net", "--pad", "--component", "--window"];
 
@@ -44,7 +44,151 @@ struct Options {
     field_height_mm: f64,
     reference: Option<String>,
     align: Option<String>,
+    groups: bool,
     output: Option<String>,
+}
+
+/// One placement group as `--groups` draws it, in millimetres.
+struct GroupOverlay {
+    name: String,
+    source: String,
+    members: i64,
+    fill_ppm: i64,
+    bounds: Window,
+    intruders: Vec<(String, Window)>,
+}
+
+fn mm_box(bounds: (i64, i64, i64, i64)) -> Window {
+    let mm = |nm: i64| nm as f64 / 1_000_000.0;
+    [mm(bounds.0), mm(bounds.1), mm(bounds.2), mm(bounds.3)]
+}
+
+/// The group overlays of a run's layout report (`structure.groups`).
+fn report_groups(groups: &[Value]) -> Py<Vec<GroupOverlay>> {
+    let malformed = || PyErr::value_error("malformed structure section in the layout report");
+    let integer = |value: Option<&Value>| match value {
+        Some(Value::Int(number)) => number.to_string().parse::<i64>().map_err(|_| malformed()),
+        _ => Err(malformed()),
+    };
+    let bounds = |value: Option<&Value>| -> Py<Window> {
+        let items = value.and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(malformed)?;
+        Ok(mm_box((integer(items.first())?, integer(items.get(1))?, integer(items.get(2))?, integer(items.get(3))?)))
+    };
+    let label = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned).ok_or_else(malformed);
+    let mut result = Vec::new();
+    for group in groups {
+        let mut intruders = Vec::new();
+        for intruder in group.get("intruders").and_then(Value::as_array).ok_or_else(malformed)? {
+            intruders.push((label(intruder.get("reference"))?, bounds(intruder.get("bounds_nm"))?));
+        }
+        result.push(GroupOverlay {
+            name: label(group.get("name"))?,
+            source: label(group.get("source"))?,
+            members: integer(group.get("member_count"))?,
+            fill_ppm: integer(group.get("fill_ppm"))?,
+            bounds: bounds(group.get("bounds_nm"))?,
+            intruders,
+        });
+    }
+    Ok(result)
+}
+
+/// `--groups`: the placement groups of the run's layout report, or measured on
+/// a saved `PhysicalBoard` (a state file, or a run's `final-board.state.json`).
+/// A KiCad board alone carries no placement groups.
+fn group_overlays(target: &str, run: Option<&mut Run>) -> Py<Vec<GroupOverlay>> {
+    if let Some(run) = run
+        && run.report_path.is_some()
+        && let Some(groups) = run.report()?.get("structure").and_then(|s| s.get("groups")).and_then(Value::as_array)
+    {
+        return report_groups(groups);
+    }
+    let board = crate::emi_check::routed_board(target).map_err(|message| {
+        PyErr::value_error(format!(
+            "--groups needs a plan-layout report with a structure section or a saved PhysicalBoard: {message}"
+        ))
+    })?;
+    let scene = copper_place::scene::Scene::new(&board, copper_place::PlannerOptions::default().policy());
+    let poses = copper_pcb::keepouts::placement_map(&board);
+    let structure = copper_place::structure::structure_metrics(&scene, &poses);
+    Ok(structure
+        .groups
+        .iter()
+        .map(|g| GroupOverlay {
+            name: g.name.clone(),
+            source: g.source.clone(),
+            members: g.member_count,
+            fill_ppm: g.fill_ppm,
+            bounds: mm_box(g.bounds_nm),
+            intruders: g.intruders.iter().map(|i| (i.reference.clone(), mm_box(i.bounds_nm))).collect(),
+        })
+        .collect())
+}
+
+fn rectangle(bounds: &Window) -> Vec<Point> {
+    let [x0, y0, x1, y1] = *bounds;
+    vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+}
+
+fn hits(bounds: &Window, window: &Window) -> bool {
+    bounds[0] <= window[2] && window[0] <= bounds[2] && bounds[1] <= window[3] && window[1] <= bounds[3]
+}
+
+/// Draw the group overlays on every copper layer (each intruder once per
+/// layer) and describe the groups in the window.
+fn add_group_overlays(scene: &mut Scene, groups: &[GroupOverlay], window: &Window) -> Vec<String> {
+    let mut intruders: Vec<(&str, &Window)> = Vec::new();
+    for group in groups {
+        for (reference, bounds) in &group.intruders {
+            if !intruders.iter().any(|(seen, _)| *seen == reference) {
+                intruders.push((reference, bounds));
+            }
+        }
+    }
+    for layer in scene.copper_layers.clone() {
+        for (reference, bounds) in &intruders {
+            scene.areas.push(SceneArea {
+                net: (*reference).to_owned(),
+                layer: layer.clone(),
+                outer: rectangle(bounds),
+                holes: Vec::new(),
+                kind: GROUP_INTRUDER,
+            });
+        }
+        for group in groups {
+            scene.areas.push(SceneArea {
+                net: group.name.clone(),
+                layer: layer.clone(),
+                outer: rectangle(&group.bounds),
+                holes: Vec::new(),
+                kind: GROUP_BOX,
+            });
+        }
+    }
+    let visible: Vec<&GroupOverlay> = groups.iter().filter(|g| hits(&g.bounds, window)).collect();
+    let count: usize = visible.iter().map(|g| g.intruders.len()).sum();
+    let mut lines = vec![format!(
+        "placement groups (blue dashed boxes; red boxes are intruding courtyards): {} of {} in window, {count} intrusion(s)",
+        visible.len(),
+        groups.len()
+    )];
+    let limit = 14;
+    for group in visible.iter().take(limit) {
+        let names: Vec<&str> = group.intruders.iter().map(|(r, _)| r.as_str()).collect();
+        let shown = if names.is_empty() { String::new() } else { format!(": {}", names.join(", ")) };
+        lines.push(format!(
+            "  group {} ({}): {} members, fill {}%, {} intruder(s){shown}",
+            group.name,
+            group.source,
+            group.members,
+            copper_report::scene::fixed(group.fill_ppm as f64 / 10_000.0, 1),
+            names.len()
+        ));
+    }
+    if visible.len() > limit {
+        lines.push(format!("  ... {} more groups", visible.len() - limit));
+    }
+    lines
 }
 
 /// `_focus(points)`: frame the densest group when markers spread wider than
@@ -268,6 +412,7 @@ fn view(options: &Options) -> Py<(String, Vec<String>)> {
     let window: Window;
     let label: String;
     let mut emi_loop: Option<copper_report::view::EmiLoop> = None;
+    let groups = if options.groups { Some(group_overlays(target, run.as_mut())?) } else { None };
     if let Some(issue_id) = &options.issue {
         let Some(run) = run.as_mut() else {
             return Err(PyErr::value_error("--issue needs a run directory or report"));
@@ -396,6 +541,13 @@ fn view(options: &Options) -> Py<(String, Vec<String>)> {
         let corners: Vec<Point> = pads.iter().flat_map(|p| p.polygon.iter().copied()).collect();
         window = window_around(&corners, options.margin)?;
         label = component.clone();
+    } else if let Some(groups) = groups.as_ref().filter(|_| options.nets.is_empty()) {
+        let corners: Vec<Point> = groups.iter().flat_map(|g| rectangle(&g.bounds)).collect();
+        if corners.is_empty() {
+            return Err(PyErr::value_error(format!("no placement group with two or more placed members in {target}")));
+        }
+        window = window_around(&corners, options.margin)?;
+        label = "groups".to_owned();
     } else {
         let wanted = &options.nets;
         let mut points: Vec<Point> = scene.pads.iter().filter(|p| wanted.contains(&p.net)).map(|p| p.center).collect();
@@ -454,9 +606,14 @@ fn view(options: &Options) -> Py<(String, Vec<String>)> {
         Some(output) => output.clone(),
         None => paths::join(&paths::join("build", "views"), &format!("{}.svg", safe_label(&label))),
     };
+    let group_lines = match &groups {
+        Some(groups) => add_group_overlays(&mut scene, groups, &window),
+        None => Vec::new(),
+    };
     let request = ViewRequest { window, layers, highlight: nets, markers };
     let colors = net_colors(&request.highlight)?;
     let mut lines = legend(&scene, &request, &colors, reference_overlay.as_ref().map(|(_, alignment)| alignment));
+    lines.extend(group_lines);
     make_directories(&paths::parent(&output))?;
     let output = with_svg_suffix(&output)?;
     copper_json::text::write_text(
@@ -503,6 +660,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         value("--field-height"),
         value("--reference"),
         value("--align"),
+        flag("--groups"),
         short_value("--output", "-o"),
         flag("--json"),
     ];
@@ -511,7 +669,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Ok(None) => {
             let _ = writeln!(
                 out,
-                "{USAGE}\n\nrender a board window per copper layer: an issue, net, pad, component or explicit window\n\nWrites SVG. --filled selects the run's saved native board; it does not refill.\nSaved fills are translucent; unfilled zones are dashed outlines. Rule-area keepouts are not shown.\n--reference overlays aligned copper in magenta, matching KiCad layer names; stackup roles and side swaps are not inferred."
+                "{USAGE}\n\nrender a board window per copper layer: an issue, net, pad, component or explicit window\n\nWrites SVG. --filled selects the run's saved native board; it does not refill.\nSaved fills are translucent; unfilled zones are dashed outlines. Rule-area keepouts are not shown.\n--reference overlays aligned copper in magenta, matching KiCad layer names; stackup roles and side swaps are not inferred.\n--groups draws each placement group's bounding box and marks intruding courtyards (from a plan-layout report or a saved PhysicalBoard); alone it frames every group."
             );
             crate::help::options(out, "view");
             return 0;
@@ -526,6 +684,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         }
     }
     match picked.as_slice() {
+        [] if parsed.flag("--groups") => {}
         [] => return usage_error(err, &format!("one of the arguments {} is required", PICKS.join(" "))),
         [_] => {}
         [first, second, ..] => {
@@ -587,6 +746,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         field_height_mm,
         reference: parsed.value("--reference").map(pypath::display),
         align: parsed.value("--align").map(str::to_owned),
+        groups: parsed.flag("--groups"),
         output: parsed.value("--output").map(pypath::display),
     };
     match view(&options) {

@@ -14,6 +14,7 @@ use crate::options::PlannerOptions;
 use crate::planner::{Candidate, generate_placement_candidates, select_placement_candidate};
 use crate::scene::{Poses, Scene};
 use crate::seed::{py_max, py_min, true_div};
+use crate::structure::StructureMetrics;
 
 /// `PLACEMENT_ALGORITHM`.
 pub const ALGORITHM: &str = "hierarchical-analytical/hybrid-legalize/route-refine-v0.2";
@@ -143,6 +144,85 @@ fn metrics_json(metrics: &PlacementMetrics) -> Value {
         ("congestion_capacity_per_bin", int(metrics.congestion_capacity_per_bin)),
         ("congestion_overflow", int(metrics.congestion_overflow)),
         ("maximum_congestion_utilization_ppm", int(metrics.maximum_congestion_utilization_ppm)),
+        ("group_fill_ppm", int(metrics.structure.group_fill_ppm)),
+        ("group_intrusion_count", int(metrics.structure.group_intrusion_count)),
+        ("group_intrusion_area_um2", int(metrics.structure.group_intrusion_area_um2)),
+        ("row_set_count", int(metrics.structure.row_set_count)),
+        ("row_defect_nm", int(metrics.structure.row_defect_nm)),
+        ("orientation_mix", int(metrics.structure.orientation_mix)),
+        ("replica_count", int(metrics.structure.replica_count)),
+        ("replica_deviation_nm", int(metrics.structure.replica_deviation_nm)),
+    ])
+}
+
+fn bounds_json(bounds: (i64, i64, i64, i64)) -> Value {
+    Value::Array(vec![int(bounds.0), int(bounds.1), int(bounds.2), int(bounds.3)])
+}
+
+/// The per-group detail of the structure metrics (`structure` in the report).
+pub fn structure_json(structure: &StructureMetrics) -> Value {
+    let groups = structure
+        .groups
+        .iter()
+        .map(|g| {
+            let intruders = g
+                .intruders
+                .iter()
+                .map(|i| {
+                    object(vec![
+                        ("reference", text(&i.reference)),
+                        ("side", text(i.side.value())),
+                        ("bounds_nm", bounds_json(i.bounds_nm)),
+                        ("overlap_area_um2", int(i.overlap_area_um2)),
+                    ])
+                })
+                .collect();
+            let rows = g
+                .rows
+                .iter()
+                .map(|r| {
+                    object(vec![
+                        ("footprint", text(&r.footprint)),
+                        ("side", text(r.side.value())),
+                        ("members", Value::Array(r.members.iter().map(|m| text(m)).collect())),
+                        ("axis", text(r.axis)),
+                        ("defect_nm", int(r.defect_nm)),
+                        ("rotation_degrees", text(&r.rotation_degrees.decimal_text())),
+                        ("orientation_mix", int(r.orientation_mix)),
+                    ])
+                })
+                .collect();
+            object(vec![
+                ("name", text(&g.name)),
+                ("source", text(&g.source)),
+                ("member_count", int(g.member_count)),
+                ("bounds_nm", bounds_json(g.bounds_nm)),
+                ("member_area_um2", int(g.member_area_um2)),
+                ("bounds_area_um2", int(g.bounds_area_um2)),
+                ("fill_ppm", int(g.fill_ppm)),
+                ("intrusion_area_um2", int(g.intrusion_area_um2)),
+                ("intruders", Value::Array(intruders)),
+                ("rows", Value::Array(rows)),
+            ])
+        })
+        .collect();
+    let replicas = structure
+        .replicas
+        .iter()
+        .map(|r| {
+            object(vec![
+                ("group", text(&r.group)),
+                ("prototype", text(&r.prototype)),
+                ("member_count", int(r.member_count)),
+                ("rotation_degrees", int(r.rotation_degrees)),
+                ("deviation_nm", int(r.deviation_nm)),
+            ])
+        })
+        .collect();
+    object(vec![
+        ("row_neighbour_pitches", int(crate::structure::ROW_NEIGHBOUR_PITCHES)),
+        ("groups", Value::Array(groups)),
+        ("replicas", Value::Array(replicas)),
     ])
 }
 
@@ -270,6 +350,7 @@ impl LayoutReport {
             ("candidates", Value::Array(candidates)),
             ("reserved_corridors", Value::Array(corridors)),
             ("skipped_corridors", Value::Array(skipped)),
+            ("structure", structure_json(&self.metrics.structure)),
         ])
     }
 }

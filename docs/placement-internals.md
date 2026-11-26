@@ -602,3 +602,62 @@ physical DRC. A zero-distance clearance query is not an overlap predicate:
 rectangular corner crossings must be detected even when neither first vertex
 is contained. Concave notches remain usable; no convex-hull substitution or
 epsilon clearance is used.
+
+## Structure metrics
+
+`copper_place::structure::structure_metrics` measures group structure for
+every candidate (`PlacementMetrics.structure`). The totals appear in each
+candidate's `metrics` in the layout report and the per-group detail in its
+`structure` section; `copper view --groups` draws it. These values are
+reported only: they are not in `quality_vector`, `fast_score`, `dominates` or
+any placement decision, so they cannot change a placement. A board with no
+placement groups reports zeros and empty lists.
+
+A group is measured when at least two of its members are placed. Its box is
+the axis-aligned bounding box of its members' placed courtyards (the body
+rectangle when a footprint has no courtyard), both sides together. Areas are
+exact: courtyard area is `|signed_area_twice| / 2` of the placed courtyard;
+reported areas are floored to square micrometres and ratios are integer parts
+per million.
+
+- `fill_ppm` (per group): sum of member courtyard areas over the box area.
+  `group_fill_ppm`: sum of member areas over sum of box areas across measured
+  groups, so the mean is weighted by box area.
+- Intruders (per group): for each side, the box of the members on that side;
+  every placed non-member on that side whose courtyard bounding box overlaps
+  it with positive area. The overlap area is the intersection of the two
+  boxes. Membership is the group's own reference list, so a subgroup member
+  is a member of its parent, while a parent member outside a subgroup can
+  intrude on the subgroup. `group_intrusion_count` and
+  `group_intrusion_area_um2` sum over groups; one component can count in
+  several groups.
+- Row sets (per group): members are bucketed by footprint and side. Members
+  that are targets of a pin-relative rule (a relative rule whose every target
+  names a pad) are left out; their position belongs to that rule. Within a
+  bucket, two members are neighbours when their origins differ by at most
+  `ROW_NEIGHBOUR_PITCHES` (3) pitches on both axes, the pitch being the larger
+  side of the footprint's courtyard bounding box. Each connected set of at
+  least two neighbours is a row set. Its row axis is the axis of larger origin
+  spread (x on a tie) and `defect_nm` is the origin spread across that axis,
+  i.e. the smaller of the two spreads; zero means aligned.
+- Orientation mix (per row set): the number of members whose rotation is not
+  the set's most common rotation (the smaller angle on a tie). Rotations are
+  reduced modulo 360, and modulo 180 for footprints with exactly two pads.
+  The physical board has no polarity data, so a polarized two-pad part is
+  treated as unpolarized.
+- `row_set_count`, `row_defect_nm` and `orientation_mix` sum over distinct
+  row sets: a set found in a module and again, with the same members, in its
+  parent module counts once.
+- Replicas: the physical board names hierarchy groups `module:<path>` and does
+  not carry the module type. Two `hierarchy` groups are instances of the same
+  module when their member references with the `<path>/` prefix removed are
+  the same set and each matching pair has the same footprint; a group with an
+  unplaced member or a member outside its path is not compared. The first
+  such group in board order is the prototype. For each other instance the fit
+  tries rotations 0, 90, 180 and 270 degrees with the least-squares
+  translation (the centroid difference) and keeps the smallest exact integer
+  squared error (the lower rotation on a tie); `deviation_nm` is the RMS
+  distance between matched component origins after that fit, rounded to a
+  nanometre. Mirroring and rotations of the individual parts are not
+  considered. `replica_count` counts compared instances and
+  `replica_deviation_nm` sums their deviations.

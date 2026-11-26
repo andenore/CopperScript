@@ -67,6 +67,12 @@ pub const COMMANDS: &[Command] = &[
                 help: "align the reference on the pads of OURS[:THEIRS] (component references); mirroring is tried",
             },
             Opt {
+                flag: "--groups",
+                help: "draw each placement group's bounding box (blue, dashed) and mark non-member courtyards that \
+                       overlap it (red), from a plan-layout report's structure section or a saved PhysicalBoard \
+                       state; without another frame option it frames every group",
+            },
+            Opt {
                 flag: "-o, --output OUTPUT",
                 help: "write the SVG here, with its suffix replaced by .svg (default: build/views/LABEL.svg)",
             },

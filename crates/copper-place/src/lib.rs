@@ -26,6 +26,7 @@ pub mod refine;
 pub mod requirements;
 pub mod scene;
 pub mod seed;
+pub mod structure;
 pub mod summary;
 
 pub use layout::{PlacementPlan, plan_placement};

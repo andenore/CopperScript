@@ -19,7 +19,7 @@ use crate::legalize::{
     LegalizationFailure, PackingDiagnostics, adjacency, best_legal_choice, candidate_positions, pack_local_components,
     pack_local_components_observed, relative_cluster_order, spread_index,
 };
-use crate::metrics::{fast_score, hpwl, placement_metrics};
+use crate::metrics::{fast_score, hpwl, scoring_metrics};
 use crate::options::PlannerOptions;
 use crate::refine::nearby_positions;
 use crate::scene::{Poses, Scene, point_bounds, posed, with};
@@ -716,7 +716,7 @@ pub fn refine_rigid_clusters(
                 anchor.position.x_nm,
                 anchor.rotation_degrees.clone(),
             );
-            let baseline = placement_metrics(scene, &placements, options, spacing)?;
+            let baseline = scoring_metrics(scene, &placements, options, spacing)?;
             let mut points = vec![anchor.position];
             points.extend(nearby_positions(anchor.position, options));
             for point in points {
@@ -738,7 +738,7 @@ pub fn refine_rigid_clusters(
                     if rank >= best_rank {
                         continue;
                     }
-                    let metrics = placement_metrics(scene, &trial, options, spacing)?;
+                    let metrics = scoring_metrics(scene, &trial, options, spacing)?;
                     if metrics.constraint_penalty_nm > baseline.constraint_penalty_nm
                         || metrics.congestion_overflow > baseline.congestion_overflow
                     {

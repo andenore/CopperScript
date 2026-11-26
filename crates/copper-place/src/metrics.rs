@@ -12,6 +12,7 @@ use crate::escape::EscapeSpacingModel;
 use crate::options::PlannerOptions;
 use crate::power::power_domain_penalty;
 use crate::scene::{Poses, Scene, point_bounds};
+use crate::structure::{StructureMetrics, structure_metrics};
 
 /// `PlacementMetrics`.
 #[derive(Clone, Debug, PartialEq)]
@@ -36,10 +37,15 @@ pub struct PlacementMetrics {
     pub power_domain_penalty_nm: i64,
     pub weighted_wire_length_nm: i64,
     pub local_connection_length_nm: i64,
+    /// Group fill, intrusion, row, orientation and replica measurements
+    /// (placement structure plan S0). Reported only: they are not part of
+    /// [`PlacementMetrics::quality_vector`], [`fast_score`] or [`dominates`].
+    pub structure: StructureMetrics,
 }
 
 impl PlacementMetrics {
     /// `quality_vector`: lexicographic candidate quality, lower is better.
+    /// The structure measurements are deliberately absent.
     pub fn quality_vector(&self) -> [i64; 10] {
         [
             self.constraint_penalty_nm,
@@ -328,6 +334,19 @@ pub fn placement_metrics(
     options: &PlannerOptions,
     spacing: &EscapeSpacingModel,
 ) -> Result<PlacementMetrics> {
+    let mut metrics = scoring_metrics(scene, placements, options, spacing)?;
+    metrics.structure = structure_metrics(scene, placements);
+    Ok(metrics)
+}
+
+/// The metrics search loops compare: [`placement_metrics`] without the
+/// report-only structure measurements, which stay at their default.
+pub fn scoring_metrics(
+    scene: &Scene,
+    placements: &Poses,
+    options: &PlannerOptions,
+    spacing: &EscapeSpacingModel,
+) -> Result<PlacementMetrics> {
     let route = coarse_route(scene, placements, options)?;
     let channels = spacing.channels(placements, false);
     let deficit: i64 = channels.iter().map(|c| c.deficit_nm()).sum();
@@ -352,5 +371,6 @@ pub fn placement_metrics(
         power_domain_penalty_nm: power_domain_penalty(scene, placements, options.power_domain_weight)?,
         weighted_wire_length_nm: planning_wirelength(scene, placements)?,
         local_connection_length_nm: scene.local_connection_length(placements, &scene.relative)?,
+        structure: StructureMetrics::default(),
     })
 }

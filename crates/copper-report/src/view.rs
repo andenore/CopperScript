@@ -19,6 +19,16 @@ const GROUND: &str = "#7f8c99";
 const MARKER: &str = "#e00000";
 /// `SceneArea::kind` of an overlay outline that is no copper: an EMI hot loop of an issue.
 pub const EMI_LOOP: &str = "emi_loop";
+/// `SceneArea::kind` of a placement group's bounding box (`copper view --groups`); `net` holds the group name.
+pub const GROUP_BOX: &str = "group_box";
+/// `SceneArea::kind` of the courtyard box of a component intruding on a group; `net` holds its reference.
+pub const GROUP_INTRUDER: &str = "group_intruder";
+const GROUP: &str = "#1f6fd1";
+
+/// Overlay outlines that are no copper and are drawn over it.
+fn overlay(kind: &str) -> bool {
+    kind == EMI_LOOP || kind == GROUP_BOX || kind == GROUP_INTRUDER
+}
 pub const SVG_NOTE: &str = "SVG view: saved fills are translucent; unfilled zones are dashed outlines. No refill or clearance check; rule-area keepouts are not shown.";
 
 pub type Window = [f64; 4];
@@ -384,6 +394,7 @@ pub fn legend(
         .areas
         .iter()
         .filter(|a| request.layers.contains(&a.layer) && poly_hits(&a.outer, window))
+        .filter(|a| a.kind != GROUP_BOX && a.kind != GROUP_INTRUDER)
         .partition(|a| a.kind == EMI_LOOP);
     let fills = areas.iter().filter(|a| a.kind == "fill").count();
     lines.push(format!("in window: {fills} saved fill polygons, {} unfilled zone outlines", areas.len() - fills));
@@ -562,7 +573,7 @@ pub fn svg_with_loop(
             r(x0), r(y0), r(x1 - x0), r(y1 - y0)
         ));
         for area in &scene.areas {
-            if &area.layer == layer && area.kind != EMI_LOOP && poly_hits(&area.outer, window) {
+            if &area.layer == layer && !overlay(area.kind) && poly_hits(&area.outer, window) {
                 let paint = if area.kind == "fill" {
                     format!("fill=\"{}\" fill-opacity=\"0.25\"", color(&area.net, colors))
                 } else {
@@ -675,6 +686,7 @@ pub fn svg_with_loop(
                 ));
             }
         }
+        group_parts(scene, layer, window, &mut parts);
         if let Some(found) = emi_loop {
             emi_loop_parts(found, window, &mut parts);
         }
@@ -706,6 +718,34 @@ pub fn svg_with_loop(
         r(height),
         parts.concat()
     )
+}
+
+/// Placement group overlays on one panel: intruding courtyard boxes in translucent red, then each group's bounding
+/// box dashed in blue with its name inside the top-left corner.
+fn group_parts(scene: &Scene, layer: &str, window: &Window, parts: &mut Vec<String>) {
+    let shown = |kind: &'static str| {
+        scene.areas.iter().filter(move |a| a.kind == kind && a.layer == layer && poly_hits(&a.outer, window))
+    };
+    for area in shown(GROUP_INTRUDER) {
+        parts.push(format!(
+            "<path class=\"{GROUP_INTRUDER}\" d=\"{}\" fill=\"{MARKER}\" fill-opacity=\"0.18\" stroke=\"{MARKER}\" stroke-width=\"0.05\"/>",
+            area_path(&area.outer, &[])
+        ));
+    }
+    for area in shown(GROUP_BOX) {
+        parts.push(format!(
+            "<path class=\"{GROUP_BOX}\" d=\"{}\" fill=\"none\" stroke=\"{GROUP}\" stroke-width=\"0.06\" stroke-dasharray=\"0.3 0.2\"/>",
+            area_path(&area.outer, &[])
+        ));
+        let x = area.outer.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+        let y = area.outer.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        parts.push(format!(
+            "<text class=\"group-label\" x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"0.45\" fill=\"{GROUP}\" stroke=\"#ffffff\" stroke-width=\"0.12\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            r(x + 0.1),
+            r(y + 0.5),
+            area.net.replace('&', "&amp;").replace('<', "&lt;")
+        ));
+    }
 }
 
 /// The traced hot loop of an issue: legs on the component layer solid, legs on another layer dashed, a circle at each
