@@ -159,6 +159,10 @@ fn metrics_json(metrics: &PlacementMetrics) -> Value {
         ("repeat_row_set_count", int(metrics.structure.repeats.row_set_count)),
         ("repeat_row_defect_nm", int(metrics.structure.repeats.row_defect_nm)),
         ("repeat_orientation_mix", int(metrics.structure.repeats.orientation_mix)),
+        ("repeat_replica_count", int(metrics.structure.repeats.replica_count)),
+        ("repeat_replica_deviation_nm", int(metrics.structure.repeats.replica_deviation_nm)),
+        ("channel_replicas_applied", int(metrics.structure.repeats.replication.applied())),
+        ("channel_replicas_fallen_back", int(metrics.structure.repeats.replication.fallen_back())),
     ])
 }
 
@@ -220,6 +224,47 @@ fn repeats_json(repeats: &crate::structure::RepeatMetrics) -> Value {
         ("classes", Value::Array(classes)),
         ("channels", Value::Array(channels)),
         ("replica_sets", Value::Array(sets)),
+        (
+            "replicas",
+            Value::Array(
+                repeats
+                    .replicas
+                    .iter()
+                    .map(|r| {
+                        object(vec![
+                            ("replica_set", int(r.replica_set as i64)),
+                            ("channel", text(&r.channel)),
+                            ("prototype", text(&r.prototype)),
+                            ("rotation_degrees", int(r.rotation_degrees)),
+                            ("deviation_nm", int(r.deviation_nm)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+        ("replication", replication_json(&repeats.replication)),
+    ])
+}
+
+/// What channel replication did (`structure.repeats.replication`).
+fn replication_json(report: &crate::replication::ReplicationReport) -> Value {
+    let sets = report
+        .sets
+        .iter()
+        .map(|s| {
+            object(vec![
+                ("replica_set", int(s.replica_set as i64)),
+                ("prototype", s.prototype.as_deref().map_or(Value::Null, text)),
+                ("variant", s.variant.as_deref().map_or(Value::Null, text)),
+                ("anchored", int(s.anchored)),
+                ("applied", int(s.applied)),
+                ("fallen_back", int(s.fallen_back)),
+            ])
+        })
+        .collect();
+    object(vec![
+        ("sets", Value::Array(sets)),
+        ("unreplicated", report.unreplicated.as_deref().map_or(Value::Null, text)),
     ])
 }
 

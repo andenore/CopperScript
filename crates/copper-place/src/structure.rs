@@ -95,6 +95,27 @@ pub struct RepeatMetrics {
     pub hubs: Vec<String>,
     pub shared_net_count: i64,
     pub rounds: i64,
+    /// Channels compared with the first channel of their replica set.
+    pub replica_count: i64,
+    /// Sum over compared channels of their RMS deviation from that prototype
+    /// channel after the best right-angle rigid fit (slot by slot).
+    pub replica_deviation_nm: i64,
+    /// Per compared channel, in replica-set order.
+    pub replicas: Vec<ChannelDeviation>,
+    /// What channel replication (plan step S6) did in this candidate's seed;
+    /// filled in by the planner, empty when nothing qualified.
+    pub replication: crate::replication::ReplicationReport,
+}
+
+/// One channel compared with the first channel of its replica set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelDeviation {
+    pub replica_set: usize,
+    /// First member of the channel and of the prototype channel.
+    pub channel: String,
+    pub prototype: String,
+    pub rotation_degrees: i64,
+    pub deviation_nm: i64,
 }
 
 /// One repeat class and its row sets in this placement.
@@ -505,6 +526,30 @@ fn repeat_metrics(scene: &Scene, placements: &Poses, group_rows: &IndexSet<Vec<S
     result.channel_count = result.channels.len() as i64;
     result.replica_sets = repeats.replica_sets.clone();
     result.replica_set_count = result.replica_sets.len() as i64;
+    for (set, list) in repeats.replica_sets.iter().enumerate() {
+        let prototype = &repeats.channels[list[0]].members;
+        if !prototype.iter().all(|m| placements.contains_key(m)) {
+            continue;
+        }
+        for channel in &list[1..] {
+            let members = &repeats.channels[*channel].members;
+            if !members.iter().all(|m| placements.contains_key(m)) {
+                continue;
+            }
+            let pairs: Vec<_> =
+                members.iter().zip(prototype).map(|(m, p)| (placements[m].position, placements[p].position)).collect();
+            let (rotation, deviation) = best_rigid_fit(&pairs);
+            result.replicas.push(ChannelDeviation {
+                replica_set: set,
+                channel: members[0].clone(),
+                prototype: prototype[0].clone(),
+                rotation_degrees: rotation,
+                deviation_nm: deviation,
+            });
+        }
+    }
+    result.replica_count = result.replicas.len() as i64;
+    result.replica_deviation_nm = result.replicas.iter().map(|r| r.deviation_nm).sum();
     result.hubs = repeats.hubs.clone();
     result.shared_net_count = repeats.shared_net_count as i64;
     result.rounds = repeats.rounds as i64;

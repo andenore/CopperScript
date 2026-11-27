@@ -1,8 +1,10 @@
 # Placement structure plan: grouping, rows and replication
 
-Status: proposal, 2026-11-26. S0 (`cfb5cfa1`) and S1 (`e17d59e5`) are
-committed on branch `placement-structure`; S1b (inferred repeat structure)
-is implemented there (uncommitted); S2 to S6 are not started.
+Status: proposal, 2026-11-26. S0 (`cfb5cfa1`), S1 (`e17d59e5`) and S1b
+(inferred repeat structure, `3bd2edcb`) are committed on branch
+`placement-structure`; S6 (channel replication, rebuilt as placement of
+channels as units before legalization) is implemented there (uncommitted);
+S2 to S5 are not started.
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -206,8 +208,8 @@ syntax), so the placer infers repetition from connectivity:
    pass. They are not added to `placement_groups`. Decoupling-link capacitors
    are left out of repeat rows (each belongs to its pin).
 
-Status (2026-11-27): implemented on branch `placement-structure`
-(uncommitted), on by default. The exact rule is in
+Status (2026-11-27): committed on branch `placement-structure`
+(`3bd2edcb`), on by default. The exact rule is in
 [placement internals](placement-internals.md#inferred-repeat-structure).
 
 - BysseControl-32 is found as intended: 32 connectors, diodes, FETs, gate
@@ -297,20 +299,68 @@ Size: large. Risk: high.
 
 ### S6. Channel replication
 
-1. Find instances of the same `module` whose member footprints and internal
-   nets match one to one. External nets are ignored for matching.
-2. Place and refine normally, then choose the instance with the best local
-   score as the prototype.
-3. For each other instance, try the prototype's relative layout as a rigid
-   trial at its current anchor, in each allowed rotation and mirrored where
-   sides allow. Accept under the S1 acceptance rule; otherwise keep the
-   instance as placed.
+The first version of this step (replicate the best-placed instance after
+refinement) was measured before it was built and could not work: on
+BysseControl-32 with only the 38 connectors fixed (the "free" variant
+below), no channel came out of legalization compact enough to be a
+prototype, the copies' target columns were occupied by other channels'
+parts, and refinement recovered only 6 % of the wirelength. The scramble is
+made by legalization (controller, drivers, then all gate resistors, then all
+FETs, ..., diodes last), while the score already prefers the hand layout. So
+S6 was rebuilt to place channels as units before legalization.
 
-Replication is a proposal, never a constraint: an instance near a board edge
-or a connector may legitimately differ. `replica_deviation_nm` reports how
-many instances took the prototype.
+What was built (`copper_place::replication`, on by default, no option,
+syntax or selector; exact rule in
+[placement internals](placement-internals.md#channel-replication)):
 
-Size: large. Risk: medium; isolated to boards with repeated modules.
+1. Input: the inferred replica sets of S1b and their slot correspondence.
+   A set takes part with at least three eligible channels (no member owned
+   by a rigid cluster, hard macro, region, relative rule or decoupling link;
+   not every member fixed). The anchor slot is the slot fixed in most
+   channels, else the largest member.
+2. Prototype: built in the anchor's frame at one anchored channel by adding
+   members in hop order from the anchor, each at the grid pose with the
+   fewest illegal copy sites, then the least escape deficit (against held
+   geometry, the channel so far and copies at every pitch the set has), then
+   the shortest internal wiring, aspect, box area and outward hub pads.
+3. Variants: growth direction (4) times stacked or side-by-side (2). Each is
+   applied to every channel through the correspondence, anchored channels
+   at their fixed anchor pose (a 180-degree connector turns its copy),
+   free channels at their seed centroid; transactionally per channel. The
+   variant with the fewest fallbacks, then least escape deficit, then
+   shortest wirelength is kept. Mirroring is not built (no footprint
+   reflection data).
+4. Keeping it: copied members are locked for the rest of the seed exactly
+   like rigid-cluster members (phase `fixed_references`, and escape spacing
+   gets them too); the analytical seed reruns with them held, so hubs and
+   leftovers are pulled to their channels and legalization places them
+   around the held channels (no change to legalization order was needed).
+5. Fallback: a channel that cannot be copied (illegal member, rotation not
+   allowed, fixed member elsewhere) goes back to ordinary legalization alone.
+   A seed that copied anything and then found no candidate, or has an
+   escape deficit on a pair with a copied member, is rerun unreplicated and
+   the better one on (penalty, escape deficit) is kept. A set whose anchors
+   are mostly not a right angle apart (a ring) is left alone.
+6. Report: per set the build channel, variant, anchored / applied / fallen
+   back channels; `channel_replicas_applied`, `channel_replicas_fallen_back`,
+   `repeat_replica_count` and `repeat_replica_deviation_nm` (RMS deviation of
+   each channel from its set's first channel after the best right-angle rigid
+   fit) per candidate; progress `channel_replication...`. The view overlay
+   is unchanged.
+
+Status (2026-11-27): implemented on branch `placement-structure`
+(uncommitted). Results are in [S6 channel replication](#s6-channel-replication)
+under Baseline.
+
+Follow-ups, still relevant: replicas at non-right angles (the LED rings), a
+whole-set move after replication (copied channels never move again, so a
+free channel keeps its first position), same-class swaps between channels,
+mirrored prototypes for symmetric parts, hub placement (the input
+pull-downs end up in a cluster by the controller rather than in a row by
+their drivers), and zone-aware placement of plane-net terminals (a bank fuse
+outside its bank's zone leaves that bank unconnected after routing).
+
+Size: large. Risk: medium; isolated to boards with movable replica channels.
 
 ## Order and stopping points
 
@@ -321,11 +371,13 @@ Size: large. Risk: medium; isolated to boards with repeated modules.
 | 3 | S2 orientation | S0 | ladder shows routing regressions |
 | 4 | S3 group shape | S0 | fill and intrusion are already good |
 | 5 | S4 group moves | S3 | S3 alone fixes fragmentation |
-| 6 | S6 replication | S0, S4 | no board in use has repeated modules |
+| 6 | S6 replication | S0, S1b | no board in use has movable repeated channels |
 | 7 | S5 module-first | S3, S4 | modules no longer fragment |
 
 S6 comes before S5 because it is isolated, while S5 touches the legalizer
-core.
+core. As built, S6 does not need S4: it places inferred channels as units
+before legalization, which is the part of S5 that the BysseControl-32
+measurement showed was needed for repeated channels.
 
 ## Validation for every step
 
@@ -449,6 +501,114 @@ to HEAD in both S1b builds.
   routing comparison for S1b. Before decouplers were excluded, fx10-bridge's
   placement did change (selected candidate HPWL 737.2 to 751.0 mm, the
   `C_CORE` row defect 0.48 to 1.0 mm), which is the reason for the exclusion.
+
+### S6 channel replication
+
+Measured 2026-11-27 on the same busy laptop; plan times are of single runs
+and vary by a factor of two or more between runs. The free variants are
+BysseControl-32 (`CopperOrgan` `board.copper`) with fixed placements removed:
+"b" keeps only the 38 connectors fixed, "b2" also the four drivers U_DRV1-4;
+"hand" is the board as committed (every part fixed). ledring_r is
+CopperLedRing with its LED resistors free (LEDs fixed at 30-degree steps).
+Placement: `plan-layout --locked --offline --fab-profile jlcpcb-four-layer
+--candidates 1` (LedRing: no options); HEAD is `3bd2edcb`. Channel boxes are
+the courtyard boxes of the 32 inferred channels in mm2 (median / min / max);
+repeat rows are row sets / defect / off-orientation members; replica
+deviation is new in this step (not measured at HEAD).
+
+| Board | Build | HPWL | Crossings | Est. vias | Escape deficit | Channel boxes | Repeat rows | Replicas applied / fallen back | Replica deviation | Plan time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| BysseControl-32 hand | HEAD | 6758 mm | 336 | 84 | 9.60 mm | 221 / 221 / 221 | 8 / 0 / 0 | - | - | 6-102 s |
+| bysse_b | HEAD | 10644 mm (+57 %) | 927 | 264 | 5.48 mm | 5073 / 1007 / 11143 | 20 / 174 mm / 44 | - | - | 315 s |
+| bysse_b | S6 | 5485 mm (-19 %) | 312 | 116 | 2.21 mm | 177 / 177 / 177 | 10 / 30 mm / 11 | 32 / 0 | 0 | 124-152 s |
+| bysse_b2 | HEAD | 8304 mm (+23 %) | 553 | 173 | 0.15 mm | 2323 / 319 / 6743 | 25 / 204 mm / 51 | - | - | 222 s |
+| bysse_b2 | S6 | 5997 mm (-11 %) | 308 | 104 | 2.28 mm | 177 / 177 / 177 | 11 / 22 mm / 12 | 32 / 0 | 0 | 104-137 s |
+| ledring_r | HEAD | 550.3 mm | 37 | 21 | 5.14 mm | 25 / 10 / 26 | 8 / 32.2 mm / 6 | - | - | 2 s |
+| ledring_r | S6 | same file | | | | | | 0 / 12 (ring, left alone) | | 4 s |
+
+Percentages are against the hand layout. Per-stage placement time of seed 0
+inside the bysse_b `copper build` run (HEAD / S6): analytical 4.1 / 3.0 s,
+channel replication - / 2.5 s (with the second analytical run),
+legalization 34.0 / 14.3 s, refinement 56.6 / 28.7 s, escape spacing
+30.1 / 2.9 s, row snapping 0.2 / 0.0 s, decoupling access 23 / 14 s; whole
+placement (two seeds and certification) 309 / 123 s.
+
+- Every channel of both free variants is a copy of one five-part arrangement
+  under its connector: the diode across the connector, the FET below the
+  diode's anode and the two gate resistors side by side below the FET, the
+  bottom row turned by 180 degrees with its connectors (variant `-y stacked`
+  in seed 0). The 177 mm2 channel box is smaller than the hand layout's 221
+  mm2 (whose resistors sit 6 mm apart). HPWL is below the hand layout's on
+  both variants. The remaining escape deficits involve no copied member
+  (bysse_b: `C_U_TX`/`U_TX`, `J_SWD`/`U_MCU`; bysse_b2: those and
+  `C_SWD`/`U_SWD`), so the unreplicated rerun was not triggered; on bysse_b2
+  the deficit (2.28 mm) is above HEAD's 0.15 mm, a difference in the
+  controller-side parts that the rule deliberately does not attribute to
+  replication.
+- The drivers and input pull-downs are placed by ordinary legalization
+  around the held channels; the input pull-downs (class `R_IPD`, attached
+  only to the controller, the drivers and ground) end up in a cluster by the
+  controller, which is the remaining repeat row defect (30 mm, 10 off
+  rotation), not in a row by their drivers as in the hand layout.
+- ledring_r: the twelve LED anchors are 30 degrees apart, so only four
+  channels could take a right-angle copy; the set is left alone (a ring) and
+  the placement is byte-identical to HEAD. An earlier build that copied those
+  four channels was worse (HPWL 554.2 against 550.3 mm, 41 against 37
+  crossings, 24 against 21 estimated vias) and took 106 s instead of 2 s, so
+  the ring rule and the pre-check of copy sites whose members cannot turn
+  with their anchor were added.
+
+Byte identity of real boards (`placed.kicad_pcb` of HEAD and S6, same
+options as the S1b table; plan seconds HEAD / S6, single runs): every board
+is identical. Replica sets exist on BysseControl-32, both LED rings and the
+weave demo, but every channel member there is fixed, so replication does no
+work.
+
+| Board | Replica sets | Placement | Plan time HEAD / S6 |
+| --- | ---: | --- | ---: |
+| BysseControl-32 | 1 | same | 8 / 6 s |
+| led-ring (CopperLedRing) | 1 | same | 58 / 2 s |
+| round-led-ring | 1 | same | 73 / 2 s |
+| browser-routing-weave | 1 | same | 0 / 1 s |
+| asset-tracker (CopperAssetTracker) | 0 | same | 168 / 49 s |
+| fx10-bridge | 0 | same | 50 / 9 s |
+| nrf52 | 0 | same | 110 / 3 s |
+| full-vertical | 0 | same | 33 / 32 s |
+| hierarchical_board (proxy) | 0 | same | 1 / 0 s |
+| browser-routing-demo | 0 | same | 2 / 0 s |
+
+Routing, `copper build SRC --locked --offline --verify native --
+--fab-profile jlcpcb-four-layer --candidates 1 --feedback-iterations 1
+--router-iterations 5 --fanout --plane-contact-radius-mm 5 --routing-profile
+quick --congestion-feedback-trials 4 --unified-set maximum_iterations=150
+--unified-time-budget-s 600` (LedRing: its own `build` block), stopped at
+40 minutes:
+
+| Board | Build | Signal connections / opens | Native DRC | Vias | Routed length | Time |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| BysseControl-32 hand | HEAD | 157 nets, 0 unrouted | pass (0 / 0) | 351 | 5686 mm | 92 s |
+| bysse_b | HEAD | not finished | not reached | | | stopped at 40 min |
+| bysse_b | S6 | 312 / 0 (157 nets) | 1 violation, 0 unconnected, 0 islands | 446 | 4933 mm | 381 s |
+| bysse_b2 | HEAD | 312 / 0 (157 nets) | 0 violations, 4 unconnected (`V24` pieces) | 589 | 7924 mm | 836 s |
+| bysse_b2 | S6 | 312 / 0 (157 nets) | 1 violation, 1 unconnected (`V24_BANK_2`) | 373 | 5178 mm | 379 s |
+| ledring_r | HEAD = S6 | 31 nets, 0 unrouted | pass (0 / 0) | 40 | 561 mm | 7 s |
+
+- bysse_b with S6 routes every ordinary net in 6.4 minutes where HEAD did
+  not finish in 40. The build still fails its gate: native verification
+  finds one dangling `V24` track end at (193.1, 17.9) mm on F.Cu, left by the
+  router, which keeps the plane nets reported as not verified; the planes
+  themselves have no unconnected item and no island. `SW` of the buck
+  converter (free in this variant, not a channel part) exceeds its 16 mm
+  maximum length (24.0 mm). Neither is in a copied channel.
+- bysse_b2 with S6 routes in less than half HEAD's time with 37 % fewer vias
+  and 35 % less copper; both fail native verification. S6 leaves one
+  unconnected item: the bank fuse `F_BANK2` (a four-member repeat class, not
+  in a channel, placed by ordinary legalization) lands at (65, 31) mm, away
+  from its bank's F.Cu zone, where the hand layout has it in the gap between
+  the banks at (144.5, 21) mm; plus one dangling `BUCK_EN` track end.
+  Placement does not know which zone a plane-net terminal must reach; that
+  is a follow-up independent of replication.
+- ledring_r places byte-identically to HEAD, so its route is HEAD's.
 
 ## Out of scope
 

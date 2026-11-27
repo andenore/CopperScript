@@ -1,7 +1,8 @@
 //! The candidate pipeline (`generate_placement_candidates`,
 //! `select_placement_candidate`): per seed, analytical placement, rigid
-//! clusters, legalization, relative repair, refinement, escape spacing, row
-//! snapping and decoupling access; then the Pareto frontier of legal candidates.
+//! clusters, channel replication, legalization, relative repair, refinement,
+//! escape spacing, row snapping and decoupling access; then the Pareto
+//! frontier of legal candidates.
 
 use std::sync::OnceLock;
 
@@ -18,6 +19,7 @@ use crate::legalize::{Legalized, legalize_with_reservations, local_failure_detai
 use crate::metrics::{PlacementMetrics, dominates, placement_metrics};
 use crate::options::PlannerOptions;
 use crate::refine::{detailed_refine, repair_relative_constraints, spread_escape_components};
+use crate::replication::{ReplicationReport, replicate_channels};
 use crate::rows::snap_rows;
 use crate::scene::{PlacementProgress, Poses, Scene};
 use crate::seed::{analytical_place, initial_seed};
@@ -268,130 +270,98 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
         scene.progress_at("analytical", seed, seeds);
         let continuous = initial_seed(&scene, &placements, options, seed)?;
         let continuous = analytical_place(&scene, &continuous, options, &spacing)?;
-        scene.progress("legalization");
-        let (continuous, seeded_original, phase, reservations) =
-            match try_place_rigid_clusters(&scene, &continuous, &placements, options, &spacing)? {
-                ClusterPlacement::Placed(targets, original, phase, reservations) => {
-                    (targets, original, phase, reservations)
-                }
-                ClusterPlacement::Failed(failure) => {
-                    remember(seed, &failure, &continuous);
-                    failures.push(SeedFailure {
-                        seed,
-                        failed_reference: Some(failure.failed_reference),
-                        accepted_count: failure.accepted.len() as i64,
-                        reason: failure.message,
-                    });
-                    scene.progress("legalization_failed");
-                    continue;
-                }
+        let (mut outcome, replication) = run_seed(&scene, &placements, &continuous, options, &spacing, seed, true)?;
+        if let Some(mut report) = replication {
+            // A replicated seed must not be worse on the hard terms than the
+            // unreplicated path: when it failed, or its replicated members
+            // take part in an escape deficit, run the seed without
+            // replication and keep that result if it is better.
+            let attributable = match &outcome {
+                SeedOutcome::Candidate { poses, .. } => spacing
+                    .channels(poses, false)
+                    .iter()
+                    .filter(|c| report.members.contains(&c.left) || report.members.contains(&c.right))
+                    .map(|c| c.deficit_nm())
+                    .sum::<i64>(),
+                _ => 0,
             };
-        let (legalized, exact_repairs) = match legalize_with_reservations(
-            &scene,
-            &continuous,
-            &seeded_original,
-            &reservations,
-            &phase,
-            &spacing,
-            seed,
-        )? {
-            Legalized::Placed(poses, repairs) => (poses, repairs),
-            Legalized::Failed(failure) => {
-                remember(seed, &failure, &continuous);
+            let failed = !matches!(outcome, SeedOutcome::Candidate { .. });
+            if !report.members.is_empty() && (failed || attributable > 0) {
+                scene.progress("channel_replication_check");
+                let (plain, _) = run_seed(&scene, &placements, &continuous, options, &spacing, seed, false)?;
+                let reason = match (&outcome, &plain) {
+                    (SeedOutcome::Candidate { metrics: kept, .. }, SeedOutcome::Candidate { metrics: other, .. }) => {
+                        let hard = |m: &PlacementMetrics| [m.constraint_penalty_nm, m.escape_channel_deficit_nm];
+                        let (a, b) = (hard(other), hard(kept));
+                        let better = a[0] < b[0] || (a[0] == b[0] && b[1] - a[1] >= ESCAPE_TIE_NM);
+                        better
+                            .then(|| format!("escape deficit {} nm replicated against {} nm unreplicated", b[1], a[1]))
+                    }
+                    (_, SeedOutcome::Candidate { .. }) => {
+                        Some("the replicated seed found no legal candidate".to_owned())
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = reason {
+                    report.report.unreplicated = Some(reason);
+                    for set in &mut report.report.sets {
+                        set.fallen_back += set.applied;
+                        set.applied = 0;
+                    }
+                    outcome = plain;
+                } else if failed {
+                    // Neither path found a candidate: report today's failure.
+                    outcome = plain;
+                }
+            }
+            if let SeedOutcome::Candidate { metrics, .. } = &mut outcome {
+                metrics.structure.repeats.replication = report.report;
+            }
+        }
+        match outcome {
+            SeedOutcome::LegalizationFailed { failure, targets } => {
+                remember(seed, &failure, &targets);
                 failures.push(SeedFailure {
                     seed,
                     failed_reference: Some(failure.failed_reference),
                     accepted_count: failure.accepted.len() as i64,
                     reason: failure.message,
                 });
-                scene.progress("legalization_failed");
-                continue;
             }
-        };
-        let (legalized, relative_before) = repair_relative_constraints(&scene, &legalized, &phase, &spacing)?;
-        scene.progress("refinement");
-        let refined = detailed_refine(&scene, &legalized, &phase, &spacing)?;
-        let (mut moves, swaps, feedback_passes) = (refined.moves, refined.swaps, refined.feedback_passes);
-        let (refined, relative_after) = repair_relative_constraints(&scene, &refined.placements, &phase, &spacing)?;
-        // A bounded relative repair can leave an infeasible seed; keep it as diagnostic evidence.
-        let penalty = scene.penalty(&refined)?;
-        if penalty != 0 || !scene.checker.placement_solution_is_legal(&refined)? {
-            if closest_rejected.as_ref().is_none_or(|(best, _, _)| penalty < *best) {
-                closest_rejected = Some((penalty, seed, refined));
+            SeedOutcome::ConstraintsRejected { penalty, poses } => {
+                if closest_rejected.as_ref().is_none_or(|(best, _, _)| penalty < *best) {
+                    closest_rejected = Some((penalty, seed, poses));
+                }
             }
-            scene.progress("constraints_rejected");
-            continue;
-        }
-        scene.progress("cluster_refinement");
-        let (refined, cluster_moves) = refine_rigid_clusters(&scene, &refined, options, &spacing)?;
-        moves += cluster_moves;
-        scene.progress("escape_spacing");
-        let (refined, spacing_moves) = spread_escape_components(&scene, &refined, options, &spacing)?;
-        moves += spacing_moves;
-        // Rows snap after escape spacing, which they may not undo (the escape
-        // deficit is an acceptance term), and before decoupling access, so its
-        // access check and macro materialization see the final ordinary poses.
-        // Decoupling access moves only decoupling capacitors, which row snapping leaves alone.
-        let snapped = snap_rows(&scene, &refined, &phase, &spacing)?;
-        moves += snapped.snapped_sets;
-        let refined = snapped.placements;
-        scene.progress("decoupling_access");
-        let (refined, bypass_moves) = match improve_decoupling_placement(&scene, &refined, &phase)? {
-            DecouplingPlacement::Accepted(poses, moves) => (poses, moves),
-            DecouplingPlacement::Rejected(rejection) => {
+            SeedOutcome::MacroRejected { rejection, poses } => {
                 let reason = rejection.message();
                 let reference = rejection.failed_reference().map(str::to_owned);
                 failures.push(SeedFailure {
                     seed,
                     failed_reference: reference.clone(),
-                    accepted_count: refined.len() as i64,
+                    accepted_count: poses.len() as i64,
                     reason: reason.clone(),
                 });
                 if physical_diagnostic.is_none() {
                     physical_diagnostic = Some(PlacementFailureDiagnostic {
                         seed,
                         failed_reference: reference,
-                        accepted: refined,
+                        accepted: poses,
                         proposal: None,
                         reason,
                         physical_rejection: Some(rejection),
                         bounded_packing: None,
                     });
                 }
-                scene.progress("macro_physical_rejected");
-                continue;
             }
-        };
-        moves += bypass_moves;
-        if options.support_pattern_trials != 0 {
-            scene.progress("support_patterns");
-            return copper_pcb::not_implemented("support-pattern placement trials");
+            SeedOutcome::Candidate { poses, metrics, statistics } => attempts.push(Candidate {
+                candidate_id: format!("candidate-{seed:02}"),
+                seed,
+                placements: board.placements.iter().map(|p| poses[&p.reference].clone()).collect(),
+                metrics,
+                statistics,
+            }),
         }
-        if options.package_support_trials != 0 {
-            return copper_pcb::not_implemented("package-support placement trials");
-        }
-        let metrics = placement_metrics(&scene, &refined, options, &spacing)?;
-        if metrics.constraint_penalty_nm != 0 || !scene.checker.placement_solution_is_legal(&refined)? {
-            if closest_rejected.as_ref().is_none_or(|(best, _, _)| metrics.constraint_penalty_nm < *best) {
-                closest_rejected = Some((metrics.constraint_penalty_nm, seed, refined));
-            }
-            continue;
-        }
-        attempts.push(Candidate {
-            candidate_id: format!("candidate-{seed:02}"),
-            seed,
-            placements: board.placements.iter().map(|p| refined[&p.reference].clone()).collect(),
-            metrics,
-            statistics: Statistics {
-                analytical_iterations: options.analytical_iterations,
-                exact_repair_count: exact_repairs,
-                relative_repair_count: relative_before + relative_after,
-                refinement_move_count: moves,
-                refinement_swap_count: swaps,
-                routing_feedback_passes: feedback_passes,
-                failed_seed_attempts: Vec::new(),
-            },
-        });
     }
     if attempts.is_empty() {
         let mut message = "no legal placement candidate satisfies all represented physical constraints".to_owned();
@@ -450,6 +420,161 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
     scene.progress_at("finished", seeds, seeds);
     frontier.truncate(options.candidate_count as usize);
     Ok(frontier)
+}
+
+/// Escape-deficit differences below this are ties when a replicated seed is
+/// compared with its unreplicated run (`metrics::meaningfully_better`'s band).
+const ESCAPE_TIE_NM: i64 = 100_000;
+
+/// The end of one seed's pipeline.
+#[allow(clippy::large_enum_variant)]
+enum SeedOutcome {
+    Candidate {
+        poses: Poses,
+        metrics: PlacementMetrics,
+        statistics: Statistics,
+    },
+    /// Rigid-cluster or ordinary legalization exhausted its budget; `targets`
+    /// are the analytical targets it worked from.
+    LegalizationFailed {
+        failure: crate::legalize::LegalizationFailure,
+        targets: Poses,
+    },
+    /// A complete layout with a constraint penalty or illegal geometry.
+    ConstraintsRejected {
+        penalty: i64,
+        poses: Poses,
+    },
+    MacroRejected {
+        rejection: Box<MacroRejection>,
+        poses: Poses,
+    },
+}
+
+/// What channel replication did in a seed.
+struct SeedReplication {
+    report: ReplicationReport,
+    members: IndexSet<String>,
+}
+
+/// One seed from its analytical placement: rigid clusters, channel
+/// replication (when `replicate`), legalization, relative repair, refinement,
+/// cluster refinement, escape spacing, row snapping and decoupling access.
+#[allow(clippy::too_many_arguments)]
+fn run_seed(
+    scene: &Scene,
+    placements: &Poses,
+    continuous: &Poses,
+    options: &PlannerOptions,
+    spacing: &EscapeSpacingModel,
+    seed: i64,
+    replicate: bool,
+) -> Result<(SeedOutcome, Option<SeedReplication>)> {
+    scene.progress("legalization");
+    let (continuous, seeded_original, phase, reservations) =
+        match try_place_rigid_clusters(scene, continuous, placements, options, spacing)? {
+            ClusterPlacement::Placed(targets, original, phase, reservations) => {
+                (targets, original, phase, reservations)
+            }
+            ClusterPlacement::Failed(failure) => {
+                scene.progress("legalization_failed");
+                let targets = continuous.clone();
+                return Ok((SeedOutcome::LegalizationFailed { failure, targets }, None));
+            }
+        };
+    // Replicated channels are locked like rigid-cluster members; the hubs and
+    // leftovers get fresh analytical targets against them.
+    let (continuous, seeded_original, phase, replication) = match if replicate {
+        replicate_channels(scene, &continuous, &seeded_original, &reservations, &phase, spacing)?
+    } else {
+        None
+    } {
+        Some(replicated) if !replicated.members.is_empty() => {
+            let targets = analytical_place(scene, &replicated.targets, &replicated.phase, spacing)?;
+            let replication = SeedReplication { report: replicated.report, members: replicated.members };
+            (targets, replicated.original, replicated.phase, Some(replication))
+        }
+        Some(replicated) => (
+            continuous,
+            seeded_original,
+            phase,
+            Some(SeedReplication { report: replicated.report, members: IndexSet::new() }),
+        ),
+        None => (continuous, seeded_original, phase, None),
+    };
+    // Escape spacing runs with the source options (rigid members are not
+    // locked there); replicated members are added to them.
+    let unit_options = match &replication {
+        Some(replicated) if !replicated.members.is_empty() => {
+            let mut locked = options.clone();
+            locked.fixed_references.extend(replicated.members.iter().cloned());
+            locked
+        }
+        _ => options.clone(),
+    };
+    let (legalized, exact_repairs) =
+        match legalize_with_reservations(scene, &continuous, &seeded_original, &reservations, &phase, spacing, seed)? {
+            Legalized::Placed(poses, repairs) => (poses, repairs),
+            Legalized::Failed(failure) => {
+                scene.progress("legalization_failed");
+                return Ok((SeedOutcome::LegalizationFailed { failure, targets: continuous }, replication));
+            }
+        };
+    let (legalized, relative_before) = repair_relative_constraints(scene, &legalized, &phase, spacing)?;
+    scene.progress("refinement");
+    let refined = detailed_refine(scene, &legalized, &phase, spacing)?;
+    let (mut moves, swaps, feedback_passes) = (refined.moves, refined.swaps, refined.feedback_passes);
+    let (refined, relative_after) = repair_relative_constraints(scene, &refined.placements, &phase, spacing)?;
+    // A bounded relative repair can leave an infeasible seed; keep it as diagnostic evidence.
+    let penalty = scene.penalty(&refined)?;
+    if penalty != 0 || !scene.checker.placement_solution_is_legal(&refined)? {
+        scene.progress("constraints_rejected");
+        return Ok((SeedOutcome::ConstraintsRejected { penalty, poses: refined }, replication));
+    }
+    scene.progress("cluster_refinement");
+    let (refined, cluster_moves) = refine_rigid_clusters(scene, &refined, options, spacing)?;
+    moves += cluster_moves;
+    scene.progress("escape_spacing");
+    let (refined, spacing_moves) = spread_escape_components(scene, &refined, &unit_options, spacing)?;
+    moves += spacing_moves;
+    // Rows snap after escape spacing, which they may not undo (the escape
+    // deficit is an acceptance term), and before decoupling access, so its
+    // access check and macro materialization see the final ordinary poses.
+    // Decoupling access moves only decoupling capacitors, which row snapping leaves alone.
+    let snapped = snap_rows(scene, &refined, &phase, spacing)?;
+    moves += snapped.snapped_sets;
+    let refined = snapped.placements;
+    scene.progress("decoupling_access");
+    let (refined, bypass_moves) = match improve_decoupling_placement(scene, &refined, &phase)? {
+        DecouplingPlacement::Accepted(poses, moves) => (poses, moves),
+        DecouplingPlacement::Rejected(rejection) => {
+            scene.progress("macro_physical_rejected");
+            return Ok((SeedOutcome::MacroRejected { rejection, poses: refined }, replication));
+        }
+    };
+    moves += bypass_moves;
+    if options.support_pattern_trials != 0 {
+        scene.progress("support_patterns");
+        return copper_pcb::not_implemented("support-pattern placement trials");
+    }
+    if options.package_support_trials != 0 {
+        return copper_pcb::not_implemented("package-support placement trials");
+    }
+    let metrics = placement_metrics(scene, &refined, options, spacing)?;
+    if metrics.constraint_penalty_nm != 0 || !scene.checker.placement_solution_is_legal(&refined)? {
+        let penalty = metrics.constraint_penalty_nm;
+        return Ok((SeedOutcome::ConstraintsRejected { penalty, poses: refined }, replication));
+    }
+    let statistics = Statistics {
+        analytical_iterations: options.analytical_iterations,
+        exact_repair_count: exact_repairs,
+        relative_repair_count: relative_before + relative_after,
+        refinement_move_count: moves,
+        refinement_swap_count: swaps,
+        routing_feedback_passes: feedback_passes,
+        failed_seed_attempts: Vec::new(),
+    };
+    Ok((SeedOutcome::Candidate { poses: refined, metrics, statistics }, replication))
 }
 
 fn rejected_layout_diagnostic(

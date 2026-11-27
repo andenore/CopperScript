@@ -852,8 +852,8 @@ capacitors towards a line that decoupling access then broke again: the
 placement changed, the half-perimeter wirelength rose from 737.2 to 751.0 mm
 and the repeat row defect rose from 0.48 to 1.0 mm. Group row sets keep the
 S1 rule (only pin-relative targets are left out).
-Replication of channels (plan step S6) is not implemented; the replica sets
-and slot correspondence are its input.
+The replica sets and their slot correspondence are the input of
+[Channel replication](#channel-replication) (plan step S6).
 
 Cost. Detection is a few sorts per round over the pad descriptors; on a flat
 197-part board of 32 six-part channels, four drivers and a controller it takes
@@ -865,3 +865,151 @@ costs 18 us of a 250 us `fast_score` call, about 7 % (the ignored
 case of `measure_the_fast_score_row_term` now also has repeat classes (the
 interior members of its chains) and measures 14 us for the term against
 6.5 us with groups only.
+
+## Channel replication
+
+`copper_place::replication::replicate_channels` (placement structure plan,
+step S6) places the channels of a replica set (see
+[Inferred repeat structure](#inferred-repeat-structure)) as units, all with
+one arrangement, before ordinary legalization. It is on by default and has
+no option, syntax or selector.
+
+Why before legalization. On BysseControl-32 with only its connectors fixed,
+the per-component legalizer already scrambles the 32 output channels (it
+places the controller, the drivers, then all gate resistors, then all FETs,
+and so on), and refinement recovers only a few percent. The score prefers
+the hand layout, so the search, not the objective, had to change. A
+post-pass that copies the best channel cannot work either: no channel is
+compact enough to be a prototype and the target columns are occupied.
+
+Position in the pipeline: per seed, after rigid clusters (their poses and
+reservations are obstacles) and before legalization. When anything was
+replicated, the analytical seed runs again with the copied members held, so
+hubs and leftovers (drivers, input pull-downs) get targets next to their
+channels; legalization then places them around the held channels. The
+legalization order itself is unchanged: held members are placed first, as
+fixed parts always are.
+
+Eligibility. A replica set takes part when at least `MIN_REPLICAS` (3) of its
+channels are eligible. A channel is not eligible when a member is a
+rigid-cluster or hard-macro member, has a named region, is a target of a
+relative rule or is a decoupling-link capacitor (another pass owns its
+pose), when its members are on different sides, or when every member is
+fixed. The anchor slot is the slot that is fixed in most channels (lowest
+slot on a tie), else the slot with the largest courtyard area. A channel
+whose anchor member is fixed is anchored; one without any fixed member is
+free; one with a fixed member but a movable anchor is not eligible.
+Ineligible channels count as fallen back.
+
+Prototype. Built once per variant in the anchor's local frame at one build
+channel: the first anchored channel whose other members are all movable
+(else the first anchored channel; without anchors, a free channel with its
+anchor at its seed centroid). Members are added in hop order from the
+anchor over the channel's internal nets (nets with two or more of its pads
+and no pad of another channel of the set). For each member, every grid
+offset within a radius (twice the sum of the members' larger half extents,
+at most 40 mm) in the variant's half plane, at relative rotations 0, 90, 180
+and 270 degrees, is ranked by the internal half-perimeter wiring with the
+members built so far, then the variant's aspect extent, then the channel's
+box area, then the hub pads (pads on nets that leave the set) farthest
+along the growth direction, then lateral offset and position. In that order
+at most `PROTOTYPE_PROBES` (1500) candidates are examined; the chosen one
+has the fewest anchored copy sites where its copy is illegal (exact
+`Scene::legal` against fixed geometry and the copies built so far), then
+the smallest escape-channel deficit, then the earliest rank. A candidate
+must be legal at the build channel and keep its courtyard gap from every
+virtual neighbour: each pose of one anchored channel's anchor relative to
+another's within reach, carried to the build site, so the copies' pitch is
+respected wherever the build channel sits (a channel at the end of a row
+still sees the spacing of the middle). The deficit counts the member against
+held geometry, the channel so far, the virtual neighbours' members and its
+own copies there, and those copies against the channel so far. A site where
+a member's copy is illegal takes no further copies in the build (that
+channel will fall back).
+
+Variants. Growth direction +x, +y, -x or -y of the anchor's frame (no member
+origin behind the anchor along it) times aspect: stacked (narrow across the
+direction) or side-by-side (short along it), eight in all. Mirrored
+prototypes are not built: the physical board carries no reflection
+symmetry of footprints, and a mirrored multi-pad part is not a rotation of
+itself.
+
+Application. Each variant is applied to every eligible channel, anchored
+channels first (at the fixed anchor pose: offsets through
+`transformed_local_point`, rotations added to the anchor's, so a channel
+whose connector is turned by 180 degrees gets the arrangement turned by 180
+degrees), then free channels (anchor at the set's most common seed
+rotation, the arrangement's box centred on the channel's seed centroid,
+snapped to the grid, then the nearest of `legalization_candidates` grid
+positions where every member is legal, preferring the first with no escape
+deficit against what is held). A channel is applied transactionally: every
+member must be legal (exact `Scene::legal`, which also checks the member's
+allowed rotations) against everything held, and a fixed non-anchor member
+must already be exactly where the arrangement puts it; otherwise the whole
+channel falls back to ordinary legalization and the other channels are
+unaffected. The kept variant has the fewest fallbacks, then the smallest
+escape deficit of the copied members against everything held, then the
+shortest board half-perimeter wirelength (other parts at their seed
+targets), then the earliest variant.
+
+Keeping it. Copied members are added to the phase's `fixed_references`,
+exactly like rigid-cluster members: legalization places them first, and
+relative repair, detailed refinement (moves and swaps), row snapping and
+decoupling access never move them. Escape spacing runs with the source
+options plus the copied members, so it cannot translate a unit containing
+one. Nothing moves a copied channel after replication; a free channel keeps
+the position it was given. This is the simplest correct mechanism: no later
+stage can make two copies differ, and no new move type has to keep a
+replica set consistent.
+
+Fallback to the unreplicated seed. When a seed that copied anything finds no
+legal candidate, or its candidate has an escape-channel deficit on a pair
+that involves a copied member, the seed runs again without replication. The
+unreplicated result is kept when it is a candidate and the replicated one
+is not, or when it has a lower constraint penalty, or the same penalty and
+an escape deficit lower by at least 0.1 mm (the band of
+`meaningfully_better`). The report then names the reason and counts every
+channel as fallen back. Deficits between ordinary parts are not attributed
+to replication and do not trigger the rerun, which would double the seed's
+time.
+
+Report. `StructureMetrics.repeats.replication` lists per replica set the
+build channel, the chosen variant, the anchored channels and the channels
+applied and fallen back, and `unreplicated` when the seed fell back. Each
+candidate's `metrics` gain `channel_replicas_applied`,
+`channel_replicas_fallen_back`, `repeat_replica_count` and
+`repeat_replica_deviation_nm`: for every channel of a replica set after the
+first, the RMS distance of its member origins from the first channel's,
+slot by slot, after the best right-angle rigid fit (as for module
+replicas); the report's `structure.repeats.replicas` has them per channel.
+Progress reports `channel_replication`, then `channel_replication:REF` per
+set (REF the first member of its first eligible channel) and
+`channel_replication_set:SET:VARIANT:APPLIED:FALLEN_BACK`, and
+`channel_replication_check` when the seed is rerun unreplicated. The
+`copper view --groups` overlay is unchanged.
+
+Byte identity. A board with no replica set, or whose replica sets have no
+eligible channel with a movable member (every real board as committed:
+BysseControl-32 and both LED rings fix every channel member), returns before
+any work and plans exactly as before. The
+`nothing_qualifies_plans_exactly_as_before` test compares against the
+planner with replication off through the test-only
+`replication::without_channel_replication`.
+
+Cost. Per replica set and seed, eight prototype builds (each at most 1500
+examined candidates per member, with exact legality at every anchored site
+and pairwise escape deficits against the nearby geometry) and eight
+applications. On BysseControl-32 with only its connectors fixed (one set of
+32 five-part channels) the stage takes about 2.5 s per seed, including the
+second analytical run. The seed as a whole gets much faster because 160
+locked parts leave the later stages less to do: in the placement of a
+`copper build` run, seed 0 took 3 s analytical, 2.5 s replication, 14 s
+legalization, 29 s refinement, 3 s escape spacing and 14 s decoupling
+access, against 4, 34, 57, 30 and 23 s before (busy laptop; `plan-layout`
+124 s against 315 s).
+
+Not done: replicas at angles other than multiples of 90 degrees (a
+resistor cannot follow a 30-degree LED, so those channels fall back),
+whole-channel or whole-set moves after replication (a copied channel never
+moves again), swaps between channels of one class, and mirrored
+prototypes.
