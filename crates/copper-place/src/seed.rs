@@ -193,10 +193,17 @@ pub fn initial_seed(scene: &Scene, source: &Poses, options: &PlannerOptions, see
     groups.sort_by(|a, b| (-a.priority, &a.name).cmp(&(-b.priority, &b.name)));
     let center = ((bounds.0 + bounds.2).div_euclid(2), (bounds.1 + bounds.3).div_euclid(2));
     let group_step = (options.congestion_bin_nm * 2).max(10_000_000);
+    // Groups with anchors start at their anchors, kept on the board and
+    // apart from each other; the rest on the spiral around the outline's
+    // bounding-box centre (`group_seed`).
+    let anchored = crate::group_seed::group_centres(scene, &groups, &primary, &fixed, source)?;
     let mut centers: IndexMap<&str, Point> = IndexMap::new();
     for (index, group) in groups.iter().enumerate() {
-        let (dx, dy) = spiral_offset(index as i64 + seed);
-        centers.insert(group.name.as_str(), Point::new(center.0 + dx * group_step, center.1 + dy * group_step));
+        let point = anchored[index].unwrap_or_else(|| {
+            let (dx, dy) = spiral_offset(index as i64 + seed);
+            Point::new(center.0 + dx * group_step, center.1 + dy * group_step)
+        });
+        centers.insert(group.name.as_str(), point);
     }
     let mut movable: Vec<String> = source.keys().filter(|r| !fixed.contains_key(*r)).cloned().collect();
     movable.sort_by(|a, b| {

@@ -16,6 +16,7 @@
 
 pub mod clusters;
 pub mod escape;
+pub mod group_seed;
 pub mod layout;
 pub mod legalize;
 pub mod length_budget;

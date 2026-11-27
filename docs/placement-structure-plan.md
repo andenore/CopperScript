@@ -5,7 +5,10 @@ Status: proposal, 2026-11-26. S0 (`cfb5cfa1`), S1 (`e17d59e5`), S1b
 as placement of channels as units before legalization, `ae6dd8ce`) are
 committed on branch `placement-structure`; the S6 route-gate follow-ups
 (plane-net terminal access, length budgets, escape-aware decoupling access)
-are implemented there (uncommitted); S2 to S5 are not started.
+are committed there too (`0e8db439`). The seed part of S3 (group seed
+centres) and a wider second search for exhausted joint regional
+reservations are implemented on the branch (uncommitted); the S3 score
+terms, S2, S4 and S5 are not started (see S3's status for why).
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -269,6 +272,42 @@ non-members from group centroids so seeds start separated.
 Size: medium. Risk: medium. This changes the objective on every board with
 modules, so it needs before/after routing results, not just placement metrics.
 
+Status (2026-11-27): the seed part is implemented on branch
+`placement-structure` (uncommitted), on by default; the score terms are not.
+The exact rule is in
+[placement internals](placement-internals.md#group-seed-centres).
+
+Where the scatter comes from, measured stage by stage on CopperLightgun (the
+group fill and intruders of the planner's poses after each stage of seed 0,
+with the committed planner):
+
+| Stage | `RECOIL` fill / intruders | `PWR` fill / intruders | `RECOIL` / `PWR` members off the board |
+| --- | ---: | ---: | ---: |
+| initial seed | 249 % / 34 | 198 % / 33 | 108 / 35 |
+| analytical | 30 % / 44 | 30 % / 9 | 93 / 25 |
+| rigid clusters and regional reservations | 28 % / 29 | 9 % / 61 | 76 / 19 |
+| legalization | 16 % / 31 | 12 % / 56 | 0 / 0 |
+| refinement | 16 % / 25 | 12 % / 56 | 0 / 0 |
+| escape spacing, rows, decoupling (final) | 16 % / 25 | 12 % / 56 | 0 / 0 |
+
+The modules are scattered by the seed: every group centre sat on a spiral
+around the centre of the outline's bounding box, which on the gun-shaped
+outline is in the empty notch beside the grip, so after the analytical pass
+most `RECOIL` and `PWR` members were still off the board, on top of each
+other. The rigid macros then searched the whole board for a pose
+(`cluster_wide:NAME`, 166 s and 477 s in the earlier run) because no site
+near their off-board targets was legal, and legalization packed the modules,
+interleaved, into the nearest board area. Refinement and the later passes
+change the structure very little (`RECOIL` intruders 31 to 25, fill the
+same), as on BysseControl-32, where a post-pass could not undo scatter
+already present in the legalized seed. So the change is in the seed, not in
+the score or in a late repair pass: groups start at their anchors, on the
+board and apart from each other (internals: group seed centres). Score terms
+for compactness and intrusion and S4's group moves were not built: the
+measurements show the structure is fixed by legalization, which works from
+the seed's targets, and a term in `fast_score` would only weigh in the
+refinement that already changes little.
+
 ### S4. Group moves in refinement
 
 Add three moves to `detailed_refine`, built on the whole-unit translation that
@@ -284,6 +323,13 @@ of trials per group per pass, drawn from the existing refinement budget.
 
 Size: medium. Risk: medium; runtime must be measured on AssetTracker and
 BysseControl.
+
+Status (2026-11-27): not built. On CopperLightgun a whole module cannot be
+translated legally once the board is packed (`RECOIL` alone holds three rigid
+macros and two region-bound connectors), and the stage measurements under S3
+show the structure is decided by the seed and legalization; the group seed
+addresses that directly. Group moves remain an option for small modules if a
+later measurement shows refinement leaving one in a poor spot.
 
 ### S5. Module-first legalization
 
@@ -785,6 +831,145 @@ visible in the structure metrics: `module:RECOIL` (108 parts) fills 16.5 %
 of its box with 25 foreign courtyards inside it, so its control nets cross
 the board; that is what plan steps S3 (group shape in the score) and S4
 (group moves) are for, not S1, S1b or S6. Not fixed here.
+
+### Group seed centres (S3, seed part)
+
+Measured 2026-11-27 on two copies of CopperLightgun: the source the baseline
+above was measured on ("older", 10:13 that day) and the source as of 10:56
+("current": its `RECOIL` module lost the ADC conditioning parts and some
+fixed sides, 93 instead of 108 members). Placement with the project's
+`build` block options (`--fab-profile jlcpcb-four-layer --candidates 1
+--placement-grid-mm 1`), selected candidate; group columns are fill /
+intruders. HEAD is `0e8db439`.
+
+| Source | Build | Candidate | HPWL | Crossings | Est. vias | Escape deficit (pairs) | `RECOIL` | `PWR` | `BATTERY_INPUT` | Weighted fill, intrusions |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| older | HEAD | seed 0 (seed 1: regional reservation) | 5297 mm | 400 | 100 | 10.0 mm (18) | 16 % / 25 | 12 % / 56 | 36 % / 2 | 30.8 %, 328 |
+| older | group seed | seed 1 (seed 0: relative penalty 11.9 mm after refinement) | 4086 mm | 382 | 95 | 31.5 mm (37) | 19 % / 14 | 18 % / 41 | 38 % / 9 | 30.6 %, 376 |
+| current | HEAD | none: seed 0 regional reservation, seed 1 `PWR/C_USB` 30.7 mm from `PWR/U_CHARGE` (6 mm allowed) | | | | | | | | |
+| current | group seed | seed 0 (seed 1 also legal) | 3703 mm | 337 | 84 | 10.0 mm (18) | 19 % / 6 | 17 % / 44 | 35 % / 8 | 28.8 %, 341 |
+
+- The modules now start apart and on the board (`RECOIL` in the barrel
+  between its coil connectors and the grip neck, `BATTERY_INPUT` at the
+  battery entry, `PWR` by the USB connector) and legalization keeps them
+  there: `RECOIL` intruders 31 to 6 after legalization on the older source.
+  The wirelength falls by a quarter. The `RECOIL` box still spans its two
+  coil connectors (regions 55 to 120 mm along the barrel) and the boost
+  converter in the grip neck, so its fill stays low by construction.
+- The grip below the boost converter is now nearly empty and the barrel
+  dense: on the older source the escape deficit triples (37 pairs, half of
+  them between `RECOIL` logic parts and between the battery-entry parts and
+  `PWR`). On the current source it is unchanged.
+- The joint reservation of the battery, controls and power-switch connectors
+  (and the two switch resistors) failed in every seed of the group seed
+  build without the wider second search (internals: exhausted joint
+  regional reservations), as it fails in seed 0 of HEAD on the current
+  source. Larger allowances alone (16 times the checks) did not pack it;
+  four times the retained sites with sixteen times the checks did.
+- Deferring a failed reservation to ordinary legalization was tried and
+  dropped: `PWR/J_BAT` then found no legal pose. Reserving the regional
+  parts before the region-bound macros was tried and dropped: the boost
+  macro then found no pose on the current source.
+
+Routing, `copper build` with the project's `build` block and native
+verification (the HEAD row is the earlier run of the baseline above):
+
+| Source | Build | Ordinary nets routed / unrouted | Native verification | Copper | Vias | Time |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| older | HEAD | 89 / 17 | 21 unconnected, 4 dangling ends, 1 starved thermal, 5 other | 6120 mm | 640 | 4462 s (beside other jobs) |
+| older | group seed | 94 / 12 | 14 unconnected, 2 dangling ends, 2 other | 4987 mm | 594 | 7147 s (alone while placing, beside the other route after) |
+| current | HEAD | no placement | | | | 680 s |
+| current | group seed | 97 / 4 | 4 unconnected, 0 dangling ends, 0 other | 4466 mm | 541 | 4260 s (beside the other route) |
+
+`GND` stays open in all of them (one ordinary deferred zone net). On the
+older source the unrouted nets are still mostly `RECOIL` control nets
+(`BOOST_UV`, `CUTOFF_GATE`, `FAULT_OK`, `LOCK_OUT`, `OC`, `RAIL_FAULT_BASE`,
+`COIL_SUPPLY`, `BOOST12`, `COIL_TEMPERATURE`), now rejected because other
+`RECOIL` nets' copper is in the way (the module is dense) rather than other
+modules' copper; `BATTERY_INPUT/PACK_RAW` fails in both, and
+`CAMERA_MISO`/`CAMERA_MOSI` still cross the radio. The new route also spent
+2560 s before detailed routing in ten global placement trials: one terminal
+(`BATTERY_INPUT/Q_INPUT.1`, `PACK_RAW`) has no legal local access in the new
+placement, so the global route is unreachable, every trial stayed
+unreachable and none was accepted; HEAD's placement had no such terminal. On
+the current source (which HEAD cannot place) the route leaves `CAMERA_MOSI`,
+`CAMERA_SCK`, `RECOIL/CUTOFF_BASE` and `RECOIL/FAULT_N`.
+
+Other boards. Of the ladder boards only those with anchored groups change.
+Every component pose is the same as HEAD's for browser-routing-demo,
+browser-routing-weave, hierarchical_board (its groups have no anchors),
+round-led-ring, nrf52, fx10-bridge, led-ring and BysseControl-32
+(`placed.kicad_pcb` byte-identical in the run beside HEAD's binary; in the
+final run round-led-ring's and full-vertical's files differ from the earlier
+ones only in 3D model references, which the shared 3D package cache now
+resolves to STEP models), and `placed.kicad_pcb` is byte-identical for the
+free variants `bysse_b` and `bysse_b2` (no groups), whose routes are
+therefore those of the route-gate follow-ups above (both pass).
+
+| Board | Build | Candidate | HPWL | Crossings | Est. vias | Escape deficit | Fill, intrusions |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| full-vertical | HEAD | 01 | 1798.3 mm | 31 | 5 | 0 | 74.4 %, 14 |
+| full-vertical | group seed | 02 | 1786.0 mm | 26 | 4 | 0 | 73.7 %, 13 |
+| asset-tracker | HEAD | 01 | 1835.9 mm | 40 | 6 | 12.22 mm (14) | 62.5 %, 60 |
+| asset-tracker | group seed | 01 | 1782.3 mm | 32 | 5 | 14.13 mm (13) | 63.1 %, 58 |
+
+Bench routes (`copper bench bench/ladder.json --only BOARD`, HEAD and the
+group seed build run side by side on the busy laptop):
+
+| Board | Build | Completion | Opens | DRC | Native unconnected | Escape crossings | Vias | Length | Time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| full-vertical | HEAD | 1.0 | 0 / 86 | 0 | 0 | 13 | 212 | 1579.9 mm | 82 s |
+| full-vertical | group seed | 1.0 | 0 / 86 | 0 | 0 | 12 | 202 | 1625.5 mm | 85 s |
+| asset-tracker | HEAD | 1.0 | 0 / 125 | 0 | 0 | 6 | 270 | 1929.0 mm | 184 s |
+| asset-tracker | group seed | 1.0 | 0 / 125 | 0 | 0 | 6 | 257 | 1869.6 mm | 210 s |
+
+asset-tracker's escape deficit estimate is 1.9 mm worse, but its route has
+13 fewer vias and 59 mm less copper; full-vertical routes with 10 fewer vias
+and 46 mm (3 %) more copper. Both stay complete and clean.
+
+### Plan time
+
+Measured with release builds and `route-board --progress` (the stages the
+placer reports), alone on the laptop except where noted.
+
+| Run | Seed 0 | Seed 1 | Placement |
+| --- | --- | --- | ---: |
+| HEAD, older source (earlier run, beside a route) | macro sweeps 166 s + 477 s, legalization about 400 s, refinement 280 s, cluster refinement 170 s, escape spacing 72 s, decoupling access about 50 s: the candidate | regional reservation fails after 23 s | 1586 s |
+| HEAD, current source | regional reservation fails after 24 s | regional reservation 75 s, macro sweeps 31 s + 431 s, legalization fails on `PWR/C_USB` | no placement, 680 s |
+| group seed, older source | rigid clusters and reservations 304 s (wide regional search 15 s), legalization 280 s, refinement 255 s, then rejected for a relative penalty left after repair (legalization had run a repair pack for `PWR/C_USB`) | clusters and reservations 385 s (one macro sweep, `LOGIC_CONTROL`, 26 s), legalization 360 s, refinement 259 s, cluster refinement 6 s, escape spacing 123 s, decoupling access 59 s: the candidate | 2019 s |
+
+- Where the time goes: the rigid-macro searches (a whole-board sweep
+  whenever none of the 96 sites nearest the anchor's target is legal),
+  legalization, refinement and, on a seed that is rejected after refinement,
+  a whole wasted pipeline. With HEAD the macro sweeps are 40 % of the plan;
+  they come from the off-board seed targets, and with the group seed the
+  `RECOIL` macros find poses near their targets (no `POWER_RECOIL_SENSE` or
+  `RECOIL_BYPASS_DRIVER` sweep). The older source still plans no faster,
+  because its seed 0 is now rejected late (843 s) where HEAD's seed 1 failed
+  early.
+- `fast_score` is not a material part. Timed term by term in an instrumented
+  build on the older source (both seeds, 2546 s with three other jobs):
+  20 091 calls took 45 s in all (1.8 %): escape deficit 23.0 s, spanning
+  wirelength 11.5 s, power domains 4.2 s, relative penalty 2.5 s, local
+  length 1.9 s, group spread 0.8 s, row defect 0.6 s, length budgets 0.16 s,
+  zone reach 0.004 s. The new `length_budget` and `zone_reach` terms cost
+  nothing measurable.
+- The single-seed failure path is not material either when it fails early (23
+  to 24 s at the regional reservation). A seed rejected after refinement
+  (relative penalty left after repair) costs a full pipeline; nothing short
+  of finishing refinement can tell, since refinement ranks the penalty
+  first and may still clear it.
+- Two cheap changes with identical results are in: cluster refinement ranks a
+  macro pose by `fast_score` before the complete legality check of the whole
+  placement, which only an improving pose needs (170 s in the HEAD run above,
+  6 s in the group seed run; different placements, so indicative); detailed
+  refinement's swap loop keeps the incumbent's score instead of recomputing it
+  for every pair. Every board whose seed is unchanged places byte-identically
+  with them (ladder above).
+- Left as they are: the whole-board macro sweep checks every held component
+  against the translated keepouts at each of up to 6144 poses, and
+  refinement spends its time in per-candidate legality checks, not in the
+  score. Both would need an incremental legality structure; not attempted.
 
 ## Out of scope
 

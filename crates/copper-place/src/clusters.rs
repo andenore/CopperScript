@@ -515,6 +515,11 @@ fn movable_cluster_companions(
 /// Regional rigid geometry gets first claim before these broader mechanical
 /// landings. Pack each bounded set jointly so overlapping regions do not become
 /// independent greedy claims. Reservations remain mutable during legalization.
+/// The factor on the legalization and repair candidate allowances of the
+/// second joint search of an exhausted regional batch: four times the probes
+/// and retained sites per member, sixteen times the joint search checks.
+const WIDE_REGION_FACTOR: i64 = 4;
+
 fn reserve_regional_components(
     scene: &Scene,
     references: &[String],
@@ -526,8 +531,21 @@ fn reserve_regional_components(
     for batch in references.chunks(options.exact_repair_limit.max(1) as usize) {
         scene.progress(&format!("region_pack:{}", batch.join(",")));
         let mut diagnostic = PackingDiagnostics::default();
-        let Some(packed) = pack_local_components_observed(scene, batch, placed, targets, options, &mut diagnostic)?
-        else {
+        let mut packed = pack_local_components_observed(scene, batch, placed, targets, options, &mut diagnostic)?;
+        // A batch that exhausted its joint search (not one with an empty
+        // domain) is searched once more with wider allowances: whole-region
+        // domains are thinned to the retained-site cap, and a tight region
+        // can need sites the thinning dropped. A batch that packs on the
+        // first search never reaches this.
+        if packed.is_none() && diagnostic.search_remaining == Some(0) {
+            let mut wide = options.clone();
+            wide.legalization_candidates *= WIDE_REGION_FACTOR;
+            wide.exact_repair_candidates *= WIDE_REGION_FACTOR;
+            scene.progress(&format!("region_pack_wide:{}", batch.join(",")));
+            diagnostic = PackingDiagnostics::default();
+            packed = pack_local_components_observed(scene, batch, placed, targets, &wide, &mut diagnostic)?;
+        }
+        let Some(packed) = packed else {
             let domains = diagnostic
                 .domains
                 .iter()
@@ -726,9 +744,8 @@ pub fn refine_rigid_clusters(
                     for (reference, member) in cluster_placements(cluster, &pose, &placements)? {
                         trial.insert(reference, member);
                     }
-                    if !scene.checker.placement_solution_is_legal(&trial)? {
-                        continue;
-                    }
+                    // Rank first: only an improving pose needs the complete
+                    // legality check, which costs far more than the score.
                     let rank = (
                         fast_score(scene, &trial, spacing, options.power_domain_weight)?,
                         point.y_nm,
@@ -736,6 +753,9 @@ pub fn refine_rigid_clusters(
                         angle.clone(),
                     );
                     if rank >= best_rank {
+                        continue;
+                    }
+                    if !scene.checker.placement_solution_is_legal(&trial)? {
                         continue;
                     }
                     let metrics = scoring_metrics(scene, &trial, options, spacing)?;

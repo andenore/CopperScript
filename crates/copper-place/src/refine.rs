@@ -247,6 +247,8 @@ pub fn detailed_refine(
         }
         scene.progress(&format!("refine_swaps:{}", pass_index + 1));
         let budget = 8.max(placements.len());
+        // The incumbent's score changes only when a swap is accepted.
+        let mut old = fast_score(scene, &placements, spacing, weight)?;
         for (left, right) in pairs.into_iter().take(budget) {
             let (a, b) = (placements[&left].clone(), placements[&right].clone());
             let mut trial = placements.clone();
@@ -262,8 +264,8 @@ pub fn detailed_refine(
             }
             trial.insert(right.clone(), swapped_b);
             let new = fast_score(scene, &trial, spacing, weight)?;
-            let old = fast_score(scene, &placements, spacing, weight)?;
             if meaningfully_better(&new, &old) {
+                old = new;
                 placements = trial;
                 changed = true;
                 swap_count += 1;

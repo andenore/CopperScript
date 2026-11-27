@@ -676,6 +676,80 @@ box. The box is still the exact union of the courtyards placement uses.
   considered. `replica_count` counts compared instances and
   `replica_deviation_nm` sums their deviations.
 
+## Group seed centres
+
+`copper_place::group_seed` decides where each placement group starts
+(placement structure plan, step S3, seed part). `initial_seed` lays the
+movable members of a group out on a square spiral around one centre, two grid
+steps apart; the group whose priority is highest owns a member. Before this
+step every centre sat on a square spiral one group step (at least 10 mm)
+apart around the centre of the outline's bounding box. A hundred-part module
+then started on top of the other modules, and on a concave outline that point
+need not be on the board: on CopperLightgun (a gun-shaped outline) it is in
+the notch beside the grip, 93 of the 108 `RECOIL` members and 25 of the 35
+`PWR` members were still off the board after the analytical pass, and
+legalization packed the modules, interleaved, into whatever board area was
+nearest. Refinement and escape spacing cannot undo that: the group fill and
+intrusions measured after legalization are those of the final placement.
+
+Now a group with anchors starts at them:
+
+1. Anchors: for each member the group owns, its position if it is fixed, the
+   centre of the bounding box of its named region if it has one, and the pad
+   position of every fixed non-member on its ordinary nets (the nets
+   satellite seeding uses: no plane, power-domain or decoupling return net,
+   at most 12 pads), each such pad once per net. The anchor point is their
+   mean.
+2. Size: a disc whose area is the members' courtyard area over
+   `SEED_FILL_PPM` (50 % fill).
+3. Separation, `SEPARATION_ROUNDS` (64) rounds: each pair of overlapping
+   discs is pushed apart along the line between their centres by half the
+   overlap, each group moving by the share of its own movable area (a large
+   group, whose anchor mean averages many far-apart anchors, gives way to a
+   small one, whose anchors are local; a group with no movable member stays
+   put); then each centre moves 5 % of the way back to its anchor point and
+   is kept on the board. Keeping samples the board (outline less cutouts) on
+   a 1 mm lattice with each point's distance from the outline: a centre on
+   the board whose disc fits (distance from the outline at least its radius)
+   stays; otherwise it goes to the lattice point that minimises its distance
+   plus twice the radius the point lacks to the outline (`EDGE_WEIGHT`).
+
+Two other forms were measured on CopperLightgun and dropped: the larger
+group moving less (the current source then failed both seeds on hard-macro
+physical acceptance; the older source was not run to the end), and keeping
+by disc coverage instead of edge distance (on the older source crossings 382
+to 456, estimated vias 95 to 114, `PWR` intruders 41 to 107; on the current
+source a hard macro-reservation error in decoupling access).
+
+A group without anchors keeps the spiral centre and the spiral index it had,
+so a board whose groups have no fixed member, region or fixed neighbour
+seeds exactly as before, and a board without groups is untouched. The seed
+number still shifts every member spiral and orientation; the anchored centres
+are the same in every seed.
+
+The analytical pass, legalization and everything after are unchanged; they
+work from these targets. On CopperLightgun the modules start apart and on the
+board, the rigid macros mostly find a legal pose among the nearest sites of
+their anchors' targets instead of the whole-board sweep
+(`cluster_wide:NAME`), and legalization places each module in its own area.
+
+### Exhausted joint regional reservations
+
+Regional components whose sampled domains interact are reserved jointly
+before the movable rigid clusters (`reserve_regional_components`, batches of
+`exact_repair_limit`). A batch whose joint search exhausts its budget (not
+one with an empty domain) is searched once more with `WIDE_REGION_FACTOR`
+(4) times the legalization and repair candidate allowances: four times the
+raw probes and retained sites per member, sixteen times the joint search
+checks. A whole-region domain larger than the retained-site cap is thinned to
+evenly spread sites, and a tight region can need sites the thinning dropped.
+A batch that packs on the first search never reaches the second, so boards
+whose reservations succeed today are unchanged. On CopperLightgun the
+battery, controls and power-switch connectors and the two switch resistors
+share a 53 x 22 mm region; the first search failed in every seed of the group
+seed build and in seed 0 of the committed planner on the current source, the
+wider one packs them.
+
 ## Row snapping
 
 `copper_place::rows::snap_rows` (placement structure plan, step S1) lines up

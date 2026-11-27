@@ -928,3 +928,59 @@ fn large_companion_closures_keep_a_bounded_witness_and_place_the_remaining_membe
     assert!(cluster_placement_matches(&board, &poses).unwrap());
     assert_eq!(board, original);
 }
+
+/// Six two-pad parts in one board-wide region, at `spacing` mm along x,
+/// with `repair` exact repair candidates (the joint search spends 64 checks
+/// per repair candidate at one legalization candidate).
+fn regional_six(spacing: f64, repair: i64) -> (PhysicalBoard, PlannerOptions) {
+    let (mut board, mut options) = fixture();
+    let two = footprint("two-pad", vec![pad("1", -0.5, 0.0, 0.5, 0.6), pad("2", 0.5, 0.0, 0.5, 0.6)], 1.6, 0.8);
+    board.footprints.insert(two.name.clone(), two.clone());
+    board.regions.push(PlacementRegion {
+        name: "bay".to_owned(),
+        outline: rectangle(2.0, 2.0, 38.0, 28.0),
+        side: None,
+    });
+    for index in 1..=6 {
+        let reference = format!("R{index}");
+        board.placements.push(placement(&reference, &two.name, 8.0 + spacing * index as f64, 15.0));
+        board
+            .placement_rules
+            .push(ComponentPlacementRule { region: Some("bay".to_owned()), ..ComponentPlacementRule::new(&reference) });
+    }
+    options.seed_count = Some(1);
+    options.candidate_count = 1;
+    options.analytical_iterations = 0;
+    options.exact_repair_candidates = repair;
+    (board, options)
+}
+
+fn stages(board: &PhysicalBoard, options: &PlannerOptions) -> Vec<String> {
+    let mut events = Vec::new();
+    let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
+    let _ = generate_placement_candidates_with_progress(board, options, Some(&observer));
+    drop(observer);
+    events
+}
+
+/// With one legalization candidate the joint regional search keeps four sites
+/// per part around its target. Six parts on one point exhaust 64 checks, and
+/// the batch is searched once more with four times the allowances, which packs
+/// it; parts apart pack on a first search with room, which is then the only
+/// one.
+#[test]
+fn an_exhausted_regional_batch_is_searched_once_more_with_wider_allowances() {
+    let batch = "R1,R2,R3,R4,R5,R6";
+    let (board, options) = regional_six(0.0, 1);
+    let crowded = stages(&board, &options);
+    assert!(crowded.contains(&format!("region_pack:{batch}")), "{crowded:?}");
+    assert!(crowded.contains(&format!("region_pack_wide:{batch}")), "{crowded:?}");
+    assert!(crowded.contains(&"finished".to_owned()), "{crowded:?}");
+    let (board, options) = regional_six(4.0, 28);
+    let apart = stages(&board, &options);
+    assert!(apart.contains(&format!("region_pack:{batch}")), "{apart:?}");
+    assert!(!apart.iter().any(|e| e.starts_with("region_pack_wide:")), "{apart:?}");
+    let candidates = copper_place::planner::generate_placement_candidates(&board, &options).unwrap();
+    let poses: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
+    assert!(Scene::new(&board, options.policy()).checker.placement_solution_is_legal(&poses).unwrap());
+}
