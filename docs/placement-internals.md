@@ -1013,3 +1013,94 @@ resistor cannot follow a 30-degree LED, so those channels fall back),
 whole-channel or whole-set moves after replication (a copied channel never
 moves again), swaps between channels of one class, and mirrored
 prototypes.
+
+## Plane-net terminal access
+
+`copper_place::zone_reach` makes the planner place a pad of a regional
+plane net inside that net's pour. Before it, plane nets entered placement only
+as quartered spans (`planning_wirelength`, the analytical seed, the
+legalization adjacency) and were left out of the satellite anchors, so a part
+whose only nets are plane nets (a bank fuse between a supply pour and its
+bank's pour) had no reason to sit where both pours reach it. On BysseControl-32
+with its drivers free, one bank fuse landed about 75 mm from its bank's pour and
+the bank stayed unconnected after routing.
+
+Targets. `ZoneTargets` lists, per net with declared (non-macro) zones, the
+zone outlines and holes, but only when every zone of the net is regional: a
+net with one zone whose outline covers at least four fifths of the board
+outline (holes allowed) is a plane that reaches every pad and is left out,
+with all its other zones. A pad's reach is its distance to the nearest of its
+net's areas (zero inside an outline and outside its holes, the boundary
+counting as inside); zone layers are not distinguished, since a via inside
+the outline joins an inner-layer pour. The board reach (`zone_reach_nm`) is
+the sum over placed pads; a component's reach is cached per pose.
+
+Use:
+
+- `planning_wirelength` adds the board reach in full (a pad 5 mm from its
+  pour needs a 5 mm feeder), so `fast_score`, refinement, escape spacing, row
+  snapping and the candidate ranking (`weighted_wire_length_nm`) see it. The
+  metrics report it separately as `zone_reach_nm`.
+- The analytical pass pulls each pad outside its pour toward the nearest
+  boundary point like a two-pin net (the same smooth span gradient).
+- Satellite anchors: a movable ungrouped part whose nets are all excluded
+  from the anchor computation (plane, power-domain and return nets) and that
+  has regional pads is seeded at the point found by alternating projections
+  onto its pads' zones (16 rounds, from the mean of the zones' box centres),
+  which converges onto the common boundary of two touching pours.
+- Legalization adds the candidate's reach, weighted 250 (a two-pin
+  connection's adjacency weight, quartered like a plane net), to the
+  incremental cost of ordinary (not pin-relative) components.
+- Detailed refinement offers a component with nonzero reach, per allowed
+  rotation, the 256 grid origins nearest its pose at which every regional
+  pad is inside its net's areas, next to its local moves; the usual legality
+  check and `fast_score` decide. A part bridging two pours therefore moves to
+  a free gap on their boundary even when that gap is far from where
+  legalization put it.
+
+Byte identity: a board each of whose zone nets has a board-wide plane
+(every real board of the ladder) has no targets; every term above is zero or
+skipped and the planner's output is unchanged.
+
+## Routed-length budgets in placement
+
+`copper_place::length_budget` lets placement see `max_length` routing rules.
+Their nets' estimated length is the octilinear minimum spanning tree over the
+placed pad centres (each edge the shortest path of horizontal, vertical and
+45-degree segments), held against the budget less a twentieth in reserve
+(`planning_budget`); the excess, summed over budgeted nets, is
+`length_budget_excess_nm`. The rectilinear tree is too pessimistic: on
+BysseControl-32's hand layout the switch node `SW` is 19.1 mm by it against
+its 16 mm budget, which the routed board meets. The Euclidean tree is too
+optimistic: a free variant placed at 15.3 mm by it routed at 16.12 mm, since
+the router's tracks start at pad centres and jog onto its grid.
+
+- `fast_score`'s first term is the relative constraint penalty plus this
+  excess, and the quality vector's first entry is `constraint_penalty_nm +
+  length_budget_excess_nm`. The seed's hard checks still use the relative
+  penalty alone: a candidate that cannot meet a budget is kept and reports
+  the excess. Between seeds the excess ranks first, so a seed a little
+  closer to its budget wins over one with much shorter wirelength (seen on
+  a free BysseControl-32 variant before the legalization schedule below
+  brought both seeds within budget).
+- The analytical pass weights a budgeted net by its half-perimeter over the
+  planning budget, between one and four times an ordinary net.
+- Legalization schedules the movable parts of each budgeted net together
+  (`relative_cluster_order` merges them into one unit, before the ordinary
+  order, as it does for maximum-distance units; escape spacing keeps its own
+  units), adds the excess of the nets a candidate takes part in to the
+  relative penalty of its rank (so it weighs a hundred times the incremental
+  cost for ordinary components), and, when a part's budgeted net is over its
+  planning budget with the part at its analytical target, probes up to 512
+  budget-reaching poses (below) before its ordinary domain.
+- Budget-reaching poses (`length_budget::reaching_origins`): grid origins
+  that put the part's pad within half the budget (L1) of the net's nearest
+  other placed pad or of the centroid of its other placed pads, nearest
+  first. Detailed refinement offers up to 512 per allowed rotation to a part
+  on a net over its planning budget; one-component moves alone are too local
+  to fold a chain (inductor, diode, capacitor, converter in a line) into a
+  cluster.
+
+A board without budgets plans exactly as before. On a board with budgets the
+legalization order changes even when every estimate is within its budget
+(the budgeted parts are scheduled together); the other terms are zero then.

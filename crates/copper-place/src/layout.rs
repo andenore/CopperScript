@@ -140,6 +140,8 @@ fn metrics_json(metrics: &PlacementMetrics) -> Value {
         ("power_domain_penalty_nm", int(metrics.power_domain_penalty_nm)),
         ("weighted_wire_length_nm", int(metrics.weighted_wire_length_nm)),
         ("local_connection_length_nm", int(metrics.local_connection_length_nm)),
+        ("length_budget_excess_nm", int(metrics.length_budget_excess_nm)),
+        ("zone_reach_nm", int(metrics.zone_reach_nm)),
         ("congestion_bin_count", int(metrics.congestion_bin_count)),
         ("congestion_capacity_per_bin", int(metrics.congestion_capacity_per_bin)),
         ("congestion_overflow", int(metrics.congestion_overflow)),

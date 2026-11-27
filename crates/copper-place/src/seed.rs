@@ -110,6 +110,11 @@ fn satellite_anchors(scene: &Scene, fixed: &Poses, movable: &[String]) -> Result
                     }
                 }
             }
+            if points.is_empty()
+                && let Some(point) = zone_anchor(scene, reference)
+            {
+                points.push(point);
+            }
             if !points.is_empty() {
                 let count = points.len() as i128;
                 let x: i128 = points.iter().map(|p| i128::from(p.x_nm)).sum();
@@ -126,6 +131,45 @@ fn satellite_anchors(scene: &Scene, fixed: &Poses, movable: &[String]) -> Result
     }
     Ok(anchors)
 }
+
+/// A seed point for a part whose only nets are regional plane nets (a fuse
+/// between a supply pour and a bank pour): alternating projections onto its
+/// pads' zones, from the mean of those zones' bounding-box centres, so the
+/// point converges onto their common boundary when they touch. Pad offsets
+/// are ignored (the rotation is not chosen yet). `None` without regional pads.
+fn zone_anchor(scene: &Scene, reference: &str) -> Option<Point> {
+    let targets = scene.zone_targets();
+    let pads = targets.pads.get(reference)?;
+    let mut nets: Vec<&str> = pads.iter().map(|(_, net)| net.as_str()).collect();
+    nets.dedup();
+    let centres: Vec<(f64, f64)> = nets
+        .iter()
+        .flat_map(|net| targets.nets[*net].iter())
+        .map(|area| {
+            let (x0, y0, x1, y1) = area.bounds();
+            ((x0 as f64 + x1 as f64) / 2.0, (y0 as f64 + y1 as f64) / 2.0)
+        })
+        .collect();
+    let count = centres.len() as f64;
+    let mut point = (sum(centres.iter().map(|c| c.0)) / count, sum(centres.iter().map(|c| c.1)) / count);
+    for _ in 0..ZONE_ANCHOR_ROUNDS {
+        let at = Point::new(round_int(point.0), round_int(point.1));
+        let steps: Vec<(f64, f64)> = nets
+            .iter()
+            .map(|net| match targets.nearest(net, at) {
+                Some((_, nearest)) => (nearest.x_nm as f64 - point.0, nearest.y_nm as f64 - point.1),
+                None => (0.0, 0.0),
+            })
+            .collect();
+        let steps_count = steps.len() as f64;
+        point.0 += sum(steps.iter().map(|s| s.0)) / steps_count;
+        point.1 += sum(steps.iter().map(|s| s.1)) / steps_count;
+    }
+    Some(Point::new(round_int(point.0), round_int(point.1)))
+}
+
+/// Alternating-projection rounds of [`zone_anchor`].
+const ZONE_ANCHOR_ROUNDS: usize = 16;
 
 /// `_initial_seed`: fixed poses, group spirals, satellite anchors and transformed prototype positions.
 pub fn initial_seed(scene: &Scene, source: &Poses, options: &PlannerOptions, seed: i64) -> Result<Poses> {
@@ -213,6 +257,10 @@ fn project_coordinate(
     coordinate[1] = py_min(mm(max_y), py_max(mm(min_y), coordinate[1]));
 }
 
+/// The largest factor by which a net over its length budget outweighs an
+/// ordinary net in the analytical pass.
+const BUDGET_PULL_LIMIT: f64 = 4.0;
+
 /// `_analytical_place`: momentum descent on wirelength, overlap, domain, escape and group forces.
 pub fn analytical_place(
     scene: &Scene,
@@ -244,6 +292,13 @@ pub fn analytical_place(
             }
         }
     }
+    let zone_targets = scene.zone_targets();
+    let budgets: IndexMap<usize, f64> = scene
+        .length_budgets()
+        .nets
+        .iter()
+        .map(|(net, maximum)| (*net, crate::length_budget::planning_budget(*maximum) as f64 / 1_000_000.0))
+        .collect();
     let mut offsets: IndexMap<(String, String), (f64, f64)> = IndexMap::new();
     for net in &board.nets {
         for pad in net.pads.iter().filter(|p| source.contains_key(&p.component)) {
@@ -253,7 +308,7 @@ pub fn analytical_place(
     }
     for _ in 0..options.analytical_iterations {
         let mut gradient: IndexMap<String, [f64; 2]> = source.keys().map(|r| (r.clone(), [0.0, 0.0])).collect();
-        for net in &board.nets {
+        for (net_index, net) in board.nets.iter().enumerate() {
             let pads: Vec<&copper_pcb::board::PadReference> =
                 net.pads.iter().filter(|p| source.contains_key(&p.component)).collect();
             if pads.len() < 2 {
@@ -268,11 +323,36 @@ pub fn analytical_place(
                 ys.push(coordinate[1] + offset.1);
             }
             let (gx, gy) = (smooth_span_gradient(&xs, gamma), smooth_span_gradient(&ys, gamma));
-            let weight = if scene.plane_nets.contains(&net.name) { 0.25 } else { 1.0 };
+            let mut weight = if scene.plane_nets.contains(&net.name) { 0.25 } else { 1.0 };
+            // A net over its routed-length budget pulls harder, in proportion
+            // to its half-perimeter over the budget (at most four times).
+            if let Some(maximum) = budgets.get(&net_index) {
+                let span = (xs.iter().copied().reduce(py_max).expect("pads")
+                    - xs.iter().copied().reduce(py_min).expect("pads"))
+                    + (ys.iter().copied().reduce(py_max).expect("pads")
+                        - ys.iter().copied().reduce(py_min).expect("pads"));
+                weight *= py_min(BUDGET_PULL_LIMIT, py_max(1.0, span / maximum));
+            }
             for ((pad, dx), dy) in pads.iter().zip(&gx).zip(&gy) {
                 let entry = &mut gradient[&pad.component];
                 entry[0] += dx * weight;
                 entry[1] += dy * weight;
+            }
+        }
+        // Plane-net terminal access: a pad outside its net's regional zones is
+        // pulled toward the nearest zone boundary like a two-pin connection.
+        for (reference, pads) in &zone_targets.pads {
+            let Some(coordinate) = coordinates.get(reference).copied() else { continue };
+            for (pad, net) in pads {
+                let offset = offsets[&(reference.clone(), pad.clone())];
+                let (x, y) = (coordinate[0] + offset.0, coordinate[1] + offset.1);
+                let point = Point::new(round_int(x * 1_000_000.0), round_int(y * 1_000_000.0));
+                let Some((_, target)) = zone_targets.nearest(net, point) else { continue };
+                let (tx, ty) = (target.x_nm as f64 / 1_000_000.0, target.y_nm as f64 / 1_000_000.0);
+                let (gx, gy) = (smooth_span_gradient(&[x, tx], gamma), smooth_span_gradient(&[y, ty], gamma));
+                let entry = &mut gradient[reference];
+                entry[0] += gx[0];
+                entry[1] += gy[0];
             }
         }
         for (index, left) in references.iter().enumerate() {

@@ -13,10 +13,12 @@ use copper_physical::pyfloat::{hypot, round_int};
 
 use crate::escape::EscapeSpacingModel;
 use crate::legalize::{adjacency, bounded_local_candidates, local_obstacles, relative_candidates};
+use crate::length_budget::{component_excess_nm, reaching_origins as budget_origins};
 use crate::metrics::{coarse_route, fast_score, hpwl, meaningfully_better, scoring_metrics};
 use crate::options::PlannerOptions;
 use crate::scene::{Poses, Scene, moved, posed, without};
 use crate::seed::decimal_int;
+use crate::zone_reach::{component_reach, reaching_origins};
 
 /// `_nearby_positions`: grid neighbours by L1 ring, then y, then x.
 pub fn nearby_positions(center: Point, options: &PlannerOptions) -> Vec<Point> {
@@ -125,6 +127,15 @@ pub struct Refined {
     pub feedback_passes: i64,
 }
 
+/// Long-range origins offered per rotation to a component with a pad off its
+/// regional zone ([`crate::zone_reach::reaching_origins`]).
+const ZONE_REACH_CANDIDATES: usize = 256;
+
+/// Origins offered per rotation to a component on a net over its length
+/// budget (two disks of half the budget, around the nearest other pad and the
+/// centroid of the others).
+const BUDGET_CANDIDATES: usize = 512;
+
 /// `_detailed_refine`: one-component moves among local poses, then adjacent swaps.
 pub fn detailed_refine(
     scene: &Scene,
@@ -167,6 +178,29 @@ pub fn detailed_refine(
             for point in &positions {
                 for angle in &orientations {
                     candidates.insert(posed(&current, *point, angle));
+                }
+            }
+            // A pad off its net's regional zone may need a distant move (to a
+            // gap on the zone boundary); offer the nearest origins where every
+            // such pad is inside its zone, per allowed rotation.
+            if component_reach(scene, &current)? > 0 {
+                for angle in &orientations {
+                    let turned = posed(&current, current.position, angle);
+                    for origin in reaching_origins(scene, &turned, options.grid_step_nm, ZONE_REACH_CANDIDATES)? {
+                        candidates.insert(posed(&current, origin, angle));
+                    }
+                }
+            }
+            // Likewise a part on a net over its length budget: origins that
+            // bring its pad near the net's nearest other pad or the centroid
+            // of its other pads ([`crate::length_budget::reaching_origins`]).
+            if component_excess_nm(scene, &placements, reference)? > 0 {
+                for angle in &orientations {
+                    let turned = posed(&current, current.position, angle);
+                    let grid = options.grid_step_nm;
+                    for origin in budget_origins(scene, &placements, &turned, grid, BUDGET_CANDIDATES)? {
+                        candidates.insert(posed(&current, origin, angle));
+                    }
                 }
             }
             let mut evaluated = 0;

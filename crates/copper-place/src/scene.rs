@@ -46,6 +46,10 @@ pub struct Scene<'a> {
     rows: OnceCell<crate::structure::RowCandidates>,
     /// The inferred repeat structure, derived on first use.
     repeats: OnceCell<crate::repeats::RepeatStructure>,
+    /// The regional zones plane-net pads must reach, derived on first use.
+    zone_targets: OnceCell<crate::zone_reach::ZoneTargets>,
+    /// The nets with a routed-length budget, derived on first use.
+    length_budgets: OnceCell<crate::length_budget::LengthBudgets>,
     /// The planner's `progress(stage, seed, seed_count)` observer, and the
     /// seed its phase-level stages report.
     progress: Option<PlacementProgress<'a>>,
@@ -77,6 +81,8 @@ impl<'a> Scene<'a> {
             courtyards: RefCell::new(IndexMap::new()),
             rows: OnceCell::new(),
             repeats: OnceCell::new(),
+            zone_targets: OnceCell::new(),
+            length_budgets: OnceCell::new(),
             progress: None,
             seed: Cell::new((0, 0)),
         }
@@ -116,6 +122,16 @@ impl<'a> Scene<'a> {
     /// The board's inferred repeat structure (`repeats::infer_repeats`), computed once.
     pub fn repeats(&self) -> &crate::repeats::RepeatStructure {
         self.repeats.get_or_init(|| crate::repeats::infer_repeats(self.board))
+    }
+
+    /// The board's regional zone targets (`zone_reach::ZoneTargets`), computed once.
+    pub fn zone_targets(&self) -> &crate::zone_reach::ZoneTargets {
+        self.zone_targets.get_or_init(|| crate::zone_reach::ZoneTargets::new(self.board))
+    }
+
+    /// The board's routed-length budgets (`length_budget::LengthBudgets`), computed once.
+    pub fn length_budgets(&self) -> &crate::length_budget::LengthBudgets {
+        self.length_budgets.get_or_init(|| crate::length_budget::LengthBudgets::new(self.board))
     }
 
     /// `_rules(board).get(reference)`.

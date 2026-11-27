@@ -77,6 +77,10 @@ fn component_priorities(scene: &Scene) -> IndexMap<String, i64> {
     result
 }
 
+/// The legalization weight of a pad's distance from its regional zone: a
+/// two-pin connection's adjacency weight (1000) quartered like a plane net's.
+const ZONE_REACH_WEIGHT: i64 = 250;
+
 /// `_incremental_cost`: adjacency-weighted L1 distance to placed neighbours.
 fn incremental_cost(
     reference: &str,
@@ -97,9 +101,25 @@ fn incremental_cost(
         .sum()
 }
 
-/// `_relative_cluster_order`: schedule flexible companions together, including paths through fixed ICs.
+/// `_relative_cluster_order`: schedule flexible companions together, including paths through fixed ICs,
+/// and the parts of each net with a routed-length budget.
 pub fn relative_cluster_order(scene: &Scene, movable: &[String], targets: &Poses) -> Vec<String> {
-    let units = placement_units(scene.board, &scene.relative);
+    let mut units = placement_units(scene.board, &scene.relative);
+    // The parts of a net with a routed-length budget are scheduled together
+    // too, so each can still be placed next to the others before unrelated
+    // parts fill the space (escape spacing keeps its own units).
+    for (net, _) in &scene.length_budgets().nets {
+        let merged: BTreeSet<String> = scene.board.nets[*net]
+            .pads
+            .iter()
+            .filter_map(|pad| units.get(&pad.component))
+            .flat_map(|unit| unit.iter().cloned())
+            .collect();
+        let merged = std::rc::Rc::new(merged);
+        for reference in merged.iter() {
+            units.insert(reference.clone(), merged.clone());
+        }
+    }
     let movable_set: IndexSet<&str> = movable.iter().map(String::as_str).collect();
     let order: IndexMap<&str, usize> = movable.iter().enumerate().map(|(i, r)| (r.as_str(), i)).collect();
     let area = |reference: &str| scene.footprint_area(&targets[reference]);
@@ -1495,6 +1515,48 @@ fn pack(
     Ok(result)
 }
 
+/// Poses that bring `target`'s pads on its over-budget nets (with it at its
+/// target, against what is placed) near the nets' other pads
+/// ([`crate::length_budget::reaching_origins`]), every allowed rotation,
+/// nearest the target first, at most `BUDGET_LEGALIZATION_CANDIDATES`; empty
+/// when the component takes part in no budget or its budgets hold. They are
+/// probed before the ordinary domain, which the analytical target alone puts
+/// where the part's other connections balance its budgeted one.
+fn budget_candidates(
+    scene: &Scene,
+    target: &Placement,
+    placed: &Poses,
+    options: &PlannerOptions,
+    orientations: &[Decimal],
+) -> Result<Vec<Placement>> {
+    if !scene.length_budgets().components.contains_key(&target.reference) {
+        return Ok(Vec::new());
+    }
+    let mut ranked: Vec<(i64, usize, Placement)> = Vec::new();
+    for (index, angle) in orientations.iter().enumerate() {
+        let turned = posed(target, target.position, angle);
+        let trial = with(placed, &turned);
+        let origins = crate::length_budget::reaching_origins(
+            scene,
+            &trial,
+            &turned,
+            options.grid_step_nm,
+            BUDGET_LEGALIZATION_CANDIDATES,
+        )?;
+        for origin in origins {
+            let distance = (origin.x_nm - target.position.x_nm).abs() + (origin.y_nm - target.position.y_nm).abs();
+            ranked.push((distance, index, posed(target, origin, angle)));
+        }
+    }
+    ranked.sort_by(|a, b| {
+        (a.0, a.1, a.2.position.y_nm, a.2.position.x_nm).cmp(&(b.0, b.1, b.2.position.y_nm, b.2.position.x_nm))
+    });
+    Ok(ranked.into_iter().take(BUDGET_LEGALIZATION_CANDIDATES).map(|(_, _, pose)| pose).collect())
+}
+
+/// Budget-reaching poses probed by [`best_legal_choice`] before the ordinary domain.
+const BUDGET_LEGALIZATION_CANDIDATES: usize = 512;
+
 /// `_best_legal_choice`: the best individually legal pose near its target.
 #[allow(clippy::too_many_arguments)]
 pub fn best_legal_choice(
@@ -1523,7 +1585,9 @@ pub fn best_legal_choice(
         wide_start = Some(nearest_count);
         Box::new(candidates.into_iter())
     } else {
-        general_candidates(scene, target.clone(), options, orientations)
+        let budget = budget_candidates(scene, target, placed, options, &orientations)?;
+        let general = general_candidates(scene, target.clone(), options, orientations);
+        if budget.is_empty() { general } else { Box::new(budget.into_iter().chain(general)) }
     });
     for step in [250_000, 100_000] {
         let fallback: Candidates = general.take().unwrap_or_else(|| Box::new(std::iter::empty()));
@@ -1556,8 +1620,12 @@ pub fn best_legal_choice(
                 continue;
             }
             let trial = with(placed, &candidate);
-            let penalty = scene.relative_penalty(&trial, &relative_rules)?;
-            let incremental = incremental_cost(reference, &candidate, placed, adjacency);
+            // Length budgets weigh like relative rules; zone reach like a
+            // plane-net connection (a quarter of a two-pin net's weight).
+            let penalty = scene.relative_penalty(&trial, &relative_rules)?
+                + crate::length_budget::component_excess_nm(scene, &trial, reference)?;
+            let incremental = incremental_cost(reference, &candidate, placed, adjacency)
+                + crate::zone_reach::component_reach(scene, &candidate)? * ZONE_REACH_WEIGHT;
             let deficit = if local { spacing.channels(&trial, false).iter().map(|c| c.deficit_nm()).sum() } else { 0 };
             let rank = (
                 if local { penalty } else { incremental + penalty * 100 },

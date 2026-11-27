@@ -18,6 +18,7 @@ pub mod clusters;
 pub mod escape;
 pub mod layout;
 pub mod legalize;
+pub mod length_budget;
 pub mod metrics;
 pub mod options;
 pub mod planner;
@@ -31,6 +32,7 @@ pub mod scene;
 pub mod seed;
 pub mod structure;
 pub mod summary;
+pub mod zone_reach;
 
 pub use layout::{PlacementPlan, plan_placement};
 pub use options::PlannerOptions;

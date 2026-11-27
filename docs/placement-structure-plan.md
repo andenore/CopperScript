@@ -1,10 +1,11 @@
 # Placement structure plan: grouping, rows and replication
 
-Status: proposal, 2026-11-26. S0 (`cfb5cfa1`), S1 (`e17d59e5`) and S1b
-(inferred repeat structure, `3bd2edcb`) are committed on branch
-`placement-structure`; S6 (channel replication, rebuilt as placement of
-channels as units before legalization) is implemented there (uncommitted);
-S2 to S5 are not started.
+Status: proposal, 2026-11-26. S0 (`cfb5cfa1`), S1 (`e17d59e5`), S1b
+(inferred repeat structure, `3bd2edcb`) and S6 (channel replication, rebuilt
+as placement of channels as units before legalization, `ae6dd8ce`) are
+committed on branch `placement-structure`; the S6 route-gate follow-ups
+(plane-net terminal access, length budgets, escape-aware decoupling access)
+are implemented there (uncommitted); S2 to S5 are not started.
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -348,17 +349,18 @@ syntax or selector; exact rule in
    fit) per candidate; progress `channel_replication...`. The view overlay
    is unchanged.
 
-Status (2026-11-27): implemented on branch `placement-structure`
-(uncommitted). Results are in [S6 channel replication](#s6-channel-replication)
-under Baseline.
+Status (2026-11-27): committed on branch `placement-structure`
+(`ae6dd8ce`). Results are in [S6 channel replication](#s6-channel-replication)
+under Baseline; the free variants did not yet pass the route gate, which the
+[route-gate follow-ups](#s6-route-gate-follow-ups) address.
 
 Follow-ups, still relevant: replicas at non-right angles (the LED rings), a
 whole-set move after replication (copied channels never move again, so a
 free channel keeps its first position), same-class swaps between channels,
-mirrored prototypes for symmetric parts, hub placement (the input
+mirrored prototypes for symmetric parts and hub placement (the input
 pull-downs end up in a cluster by the controller rather than in a row by
-their drivers), and zone-aware placement of plane-net terminals (a bank fuse
-outside its bank's zone leaves that bank unconnected after routing).
+their drivers). Zone-aware placement of plane-net terminals is done (see
+[route-gate follow-ups](#s6-route-gate-follow-ups)).
 
 Size: large. Risk: medium; isolated to boards with movable replica channels.
 
@@ -425,7 +427,8 @@ orientation mix.
 - CopperLightgun (with a copy of the CopperLib working tree it replaces to)
   finds no legal candidate in either build: hard-macro physical acceptance of
   `RECOIL/U_EFUSE` fails with pad DRC-SHORTs after 189 accepted placements on
-  both seeds. Its baseline needs that macro fixed first.
+  both seeds. Its baseline needs that macro fixed first. The cause is not
+  the macro: see [CopperLightgun](#copperlightgun) below.
 - full-vertical's two row sets are already aligned with one orientation, and
   the row term changes no refinement decision there.
 - asset-tracker's six row sets (5.6 mm of defect, mostly `L_LOGIC` and
@@ -609,6 +612,179 @@ quick --congestion-feedback-trials 4 --unified-set maximum_iterations=150
   Placement does not know which zone a plane-net terminal must reach; that
   is a follow-up independent of replication.
 - ledring_r places byte-identically to HEAD, so its route is HEAD's.
+
+### S6 route-gate follow-ups
+
+Measured 2026-11-27 on the same busy laptop, with the same placement and
+`copper build` options as the S6 tables. Four failures kept the free
+variants from the route gate; each was diagnosed with `copper issues` and
+`copper view` first.
+
+1. bysse_b, native verification: one dangling `V24` track end at
+   (195.25, 20) mm on F.Cu. It is the end of a three-segment `V24` jog lying
+   on the boundary between the `V24` pour (y from 20 mm) and the
+   `V24_BANK_2` pour (y up to 20 mm). Its ends sit on the pour outline,
+   which routing treats as inside the pour, but the refilled pour stops short
+   of it there (the clearance to the neighbouring pour and to a `GND` via at
+   (195.6, 20.6) mm). Native cleanup does not trim it, by rule: it skips
+   every finding on a net with a declared zone
+   (`disposable_stub_candidate`) and refuses any segment whose bounding box
+   touches a same-net zone (`declared_zone_contact`), because a zone-net
+   segment may be a feeder whose connectivity is the fill. The census
+   attributes the segment to no producer (`producer: unresolved`), and the
+   run saved no per-stage checkpoint, so which stage drew the jog is not
+   established. It is a symptom of the placement: with the bank fuses in the
+   middle of the `V24` pour, the bank rails and `V24` were routed as tracks
+   along the pour boundaries. Not changed in the router; with terminal
+   access (below) no route of either variant has a dangling end.
+2. bysse_b, `SW` 23.96 mm against its 16 mm maximum: placement. The planner
+   did not read `max_length` at all, and the buck converter's switch node
+   (`U_BUCK`, `D_BUCK`, `L_BUCK`, `C_BOOT`, all free in this variant) was
+   legalized 10 to 15 mm apart. Fixed by
+   [routed-length budgets in placement](placement-internals.md#routed-length-budgets-in-placement):
+   the octilinear spanning-tree estimate against the budget less 5 % joins
+   the first `fast_score` term and quality entry, pulls harder in the
+   analytical pass, schedules the net's parts together in legalization and
+   offers budget-reaching poses there and in refinement. Tried and dropped
+   on the way: the rectilinear tree (calls the hand layout over budget),
+   the Euclidean tree without reserve (placed at 15.3 mm, routed at
+   16.12 mm), and the budget without the legalization schedule (placed 1.1 to
+   1.9 mm over, routed at 17.9 mm).
+3. bysse_b2, `F_BANK2` outside its bank's pour, one bank unconnected:
+   placement. Plane nets entered placement only as quartered spans and were
+   left out of the satellite anchors, so a part whose only nets are plane
+   nets had no reason to be where its pours are. Fixed by
+   [plane-net terminal access](placement-internals.md#plane-net-terminal-access):
+   the distance of each pad from its net's regional pours joins the planning
+   wirelength, the analytical pull, the seed anchor (alternating projections
+   onto the pours), the legalization cost and the refinement candidates. All
+   four fuses now straddle their bank boundary in both variants, like the
+   hand layout, except bysse_b's `F_BANK2`, whose bank pad stays 5.6 mm
+   below its pour (the refinement's 256 nearest zone-reaching origins found
+   no free gap); the bank still routes and verifies.
+4. bysse_b2, escape deficit 2.28 mm against 0.15 mm at HEAD: placement, but
+   not replication. Every remaining pair but `J_SWD`/`U_MCU` was a
+   decoupler in front of its own IC's pad row (`C_SWD`/`U_SWD`,
+   `C_U_TX`/`U_TX`), put there by decoupling access, which runs after escape
+   spacing and ranks a capacitor's poses by side, outward cone and distance
+   only. Whether a seed has these pairs depends on the rotation its IC got,
+   which is why HEAD's seed happened to avoid them and why the unreplicated
+   rerun (which only looks at copied members) is the wrong trigger. A
+   deficit key in the decoupling rank (after side and cone) removed every
+   such pair on both variants (escape deficit 0.15 and 1.15 mm) but changed
+   fx10-bridge's placement (selected seed 0 to 1, HPWL 737.2 to 743.5 mm,
+   escape deficit 5.73 to 3.66 mm), and its bench route got worse: 6 instead
+   of 4 opens of 85 (completion 0.953 to 0.929), critical skew 4 to 3, same
+   crossings. It was dropped. With length budgets the buck parts now also sit
+   in each other's escape channels (`D_BUCK`, `L_BUCK`, `C_BOOT`, `C_BIN1`
+   against `U_BUCK`), so the deficit is higher than at S6; the budget ranks
+   first. Both variants route regardless.
+
+| Board | Build | HPWL | Crossings | Est. vias | Escape deficit | Zone reach | Length excess | Plan time |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| bysse_b | S6 | 5485 mm | 312 | 116 | 2.21 mm | not measured | not measured | 124-152 s |
+| bysse_b | follow-ups | 5421 mm | 297 | 105 | 5.18 mm | 6.30 mm | 0 | 135 s (S6 115 s) |
+| bysse_b2 | S6 | 5997 mm | 308 | 104 | 2.28 mm | not measured | not measured | 104-137 s |
+| bysse_b2 | follow-ups | 5810 mm | 312 | 100 | 5.38 mm | 0.75 mm | 0 | 115 s (S6 103 s) |
+
+Plan times in parentheses are S6 run back to back with the follow-up build,
+alone on the laptop (single runs; about 15 % more, within the run-to-run
+noise seen before). The placements are deterministic (two runs, same file).
+Zone reach includes 0.75 mm of channel 8's diode cathode (`D08`), whose
+copied channel ends 0.75 mm past bank 1's pour (copied members never move
+after replication, and the prototype does not see pours); on bysse_b the
+rest is `F_BANK2`'s bank pad. Routing, same command as
+the S6 table (the two variants routed at once, with plans running beside
+them):
+
+| Board | Build | Signal connections / opens | Native verification | Requirements | Vias | Routed length | `SW` length | Time |
+| --- | --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| bysse_b | S6 | 312 / 0 | fail: 1 dangling end | fail: `SW` | 446 | 4933 mm | 23.96 mm | 381 s |
+| bysse_b | follow-ups | 312 / 0 | pass (0 / 0) | pass | 439 | 5001 mm | 15.99 mm | 442 s |
+| bysse_b2 | S6 | 312 / 0 | fail: 1 violation, 1 unconnected | pass | 373 | 5178 mm | within | 379 s |
+| bysse_b2 | follow-ups | 312 / 0 | pass (0 / 0) | pass | 386 | 5122 mm | 15.14 mm | 318 s |
+
+Both builds exit 0: routing, requirements and native verification pass.
+bysse_b's `SW` routed at 15.99 mm, inside its 16 mm budget by very little.
+The explicit-copper DRC of both still lists the six plane nets as open;
+native fill resolves them (the gate's plane check).
+
+Real boards: the ten boards of the S6 identity table place byte-identically
+to `ae6dd8ce` (plan seconds: browser-routing-demo 0, browser-routing-weave
+0, hierarchical_board 1, round-led-ring 80, nrf52 75, full-vertical 27,
+fx10-bridge 34, led-ring 94, asset-tracker 148, BysseControl-32 7, single
+runs beside other jobs). Only BysseControl-32's buck switch node and
+CopperAssetTracker's RF and crystal nets carry length budgets; every zone
+net of the ladder boards has a board-wide plane, so none has terminal-access
+targets.
+
+### CopperLightgun
+
+Measured 2026-11-27 on a copy of the project (source as of 08:58 that day)
+and of the CopperLib working tree it replaces to, with its `build` block
+(four-layer JLC profile, one candidate, 1 mm grid, thorough routing).
+
+No legal placement, root cause: native DRC, not placement. The planner's
+last check (hard-macro physical acceptance in decoupling access) runs the
+copper-spacing check over the materialized board, and `RECOIL/U_EFUSE`
+(TPS259470, RPW0010A) draws its corner pins 7 and 10 as two overlapping
+lands each. Both pins are no-connects, so each land was its own unconnected
+"net" and the two lands of one pin were a `DRC-SHORT` against each other
+(`copper issues` on the failed build: `MACRO-TRIAL-REJECTED`; `copper view
+--component RECOIL/U_EFUSE` shows the doubled lands of pins 1, 4, 7 and 10).
+Seed 0 failed there after 189 accepted parts; seed 1 fails earlier for its
+own reason (joint regional reservation of the battery connector, controls
+connector and power switch parts, budget exhausted). The fix is the base
+branch's commit `83669fdb` ("Recognize overlapping copper shapes of an
+unconnected terminal", in copper-drc and copper-cam, with tests), which is
+not in this branch; it is applied here as an uncommitted change. With it,
+seed 0 is a legal candidate (`plan-layout` 1679 s, run beside a routing job).
+
+Placement (selected candidate, seed 0): HPWL 5297 mm, 400 crossings, 100
+estimated vias, escape deficit 10.0 mm over 18 pairs (largest
+`PWR/U_CHARGE`/`RECOIL/C_RAIL_NOT` 1.94 mm, `RECOIL/Q_RAIL_FAULT`/`RECOIL/U_LOCK`
+1.66 mm, `RECOIL/U_CURRENT`/`RECOIL/U_READY` 1.12 mm), constraint penalty 0,
+length budget excess 0 (budgets on `RF_50OHM` and `PWR/LOGIC_FB`), zone reach
+0 (its only zone net, `GND`, is a board-wide plane).
+
+Structure:
+
+- Groups (189 parts): four hierarchy groups, `module:RECOIL` (108
+  members, fill 16.5 %, 25 intruders), `module:PWR` (35, 12.3 %, 56),
+  `module:BATTERY_INPUT` (9, 36.3 %, 2) and `module:PWR/TS` (3, 42.1 %, 1),
+  and 86 constraint groups (proximity pairs, 172 memberships, 244
+  intrusions). Weighted fill 30.8 %, 328 intrusions in all.
+- Group rows: 14 row sets, 35.7 mm defect, 16 off-orientation members (0402
+  resistor sets of `RECOIL` and `PWR`, three SOT-23s, two 1210s).
+- Inferred repeats: 5 classes, 36 members (22 0402 capacitors, four
+  `RECOIL/C_OUTPUT` 1210s, four `R_AUX` 0402 resistors, three 0805 and
+  three 0603 capacitors); hubs `J_CONTROLS` and
+  `U_NRF`; no channels, so no replica sets; one repeat row (2 mm, one
+  off-orientation member).
+- S1 row snapping tried 11 sets in seed 0 and accepted none (every tried
+  set still has its defect or mixed orientation; the progress log names each
+  `row_snap:` trial). S6 has no replica set to work on. The row term of
+  `fast_score` (S1 and S1b) still weighs in refinement, cluster refinement and
+  escape spacing; whether it changed a decision is not measured, because the
+  switches that turn it off are test-only (`structure::without_row_structure`,
+  `replication::without_channel_replication`) and there is no option, and
+  the S0 binary predates the DRC fix, so it cannot place this board either.
+
+Routing (`copper build` with the project's `build` block, native
+verification; 4462 s, placement 1586 s of it, beside other jobs): fails.
+89 of 106 ordinary nets routed, 17 unrouted; native verification 21
+unconnected items, 4 dangling track ends and one starved thermal spoke, 5
+other violations; 6120 mm of copper, 640 vias. `copper issues` groups the
+unrouted nets: 15 are rejected by the exact commit check because another
+net's copper is in the way (most of them `RECOIL` control nets between the
+fault, lock, pulse and ready logic, plus the camera SPI and `CAMERA_ENABLE`
+crossing at the radio), one (`BATTERY_INPUT/PACK_RAW`) cannot reach its
+0402 `R_UV` pad, which is walled in by `UV_UNUSED`, `SHDN` and `GND` copper
+for a 2 mm net, and `GND` is open. The placement causes behind them are
+visible in the structure metrics: `module:RECOIL` (108 parts) fills 16.5 %
+of its box with 25 foreign courtyards inside it, so its control nets cross
+the board; that is what plan steps S3 (group shape in the score) and S4
+(group moves) are for, not S1, S1b or S6. Not fixed here.
 
 ## Out of scope
 

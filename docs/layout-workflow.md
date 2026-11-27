@@ -30,8 +30,12 @@ accepts actual copper.
 Wirelength is measured from transformed physical pads, not component centers.
 The ranking vector combines hard-constraint penalty and margin, congestion,
 crossings, estimated vias, pin-escape pressure, dense-package spacing, pad-aware HPWL, and semantic
-group spread. Identical physical IR and options produce identical candidates,
-KiCad output, and reports.
+group spread. Its first entry also carries the estimated excess of nets over
+their `max_length` routing budgets, and the wirelength term the distance of
+plane-net pads from their regional pours; see
+[placement internals](placement-internals.md#routed-length-budgets-in-placement).
+Identical physical IR and options produce identical candidates, KiCad output,
+and reports.
 
 Run it with:
 

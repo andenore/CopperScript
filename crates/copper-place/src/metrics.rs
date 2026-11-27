@@ -9,10 +9,12 @@ use copper_physical::Point;
 use copper_physical::geometry::segments_intersect;
 
 use crate::escape::EscapeSpacingModel;
+use crate::length_budget::length_budget_excess_nm;
 use crate::options::PlannerOptions;
 use crate::power::power_domain_penalty;
 use crate::scene::{Poses, Scene, point_bounds};
 use crate::structure::{StructureMetrics, row_defect_nm, structure_metrics};
+use crate::zone_reach::zone_reach_nm;
 
 /// `PlacementMetrics`.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,13 @@ pub struct PlacementMetrics {
     pub power_domain_penalty_nm: i64,
     pub weighted_wire_length_nm: i64,
     pub local_connection_length_nm: i64,
+    /// Summed excess of budgeted nets' estimated length over their
+    /// `max_length` ([`crate::length_budget`]); first quality entry, with the
+    /// constraint penalty, but never a hard rejection.
+    pub length_budget_excess_nm: i64,
+    /// Summed distance of plane-net pads from their regional zones
+    /// ([`crate::zone_reach`]); part of `weighted_wire_length_nm`.
+    pub zone_reach_nm: i64,
     /// Group fill, intrusion, row, orientation and replica measurements
     /// (placement structure plan S0). They are not part of
     /// [`PlacementMetrics::quality_vector`] or [`dominates`]; only the row
@@ -49,7 +58,7 @@ impl PlacementMetrics {
     /// The structure measurements are deliberately absent.
     pub fn quality_vector(&self) -> [i64; 10] {
         [
-            self.constraint_penalty_nm,
+            self.constraint_penalty_nm + self.length_budget_excess_nm,
             self.escape_channel_deficit_nm,
             self.congestion_overflow,
             self.crossing_count,
@@ -100,7 +109,15 @@ pub fn hpwl(scene: &Scene, placements: &Poses) -> Result<i64> {
 }
 
 /// `_planning_wirelength`: plane rails need terminal access, not a full distribution tree.
+///
+/// Terminal access to a regional zone is its pads' distance from the zone
+/// ([`zone_reach_nm`]), added in full; it is zero on a board whose zones are
+/// all board-wide planes.
 pub fn planning_wirelength(scene: &Scene, placements: &Poses) -> Result<i64> {
+    Ok(spanning_wirelength(scene, placements)? + zone_reach_nm(scene, placements)?)
+}
+
+fn spanning_wirelength(scene: &Scene, placements: &Poses) -> Result<i64> {
     let mut total = 0;
     for (index, net) in scene.board.nets.iter().enumerate() {
         let points = net_points(scene, placements, index)?;
@@ -140,13 +157,17 @@ pub fn group_spread(scene: &Scene, placements: &Poses) -> i64 {
 
 /// `_fast_score`: `(relative penalty, escape deficit, local length, weighted wirelength)`.
 ///
+/// The first term also carries the excess of budgeted nets over their
+/// maximum routed length ([`length_budget_excess_nm`]), zero on a board
+/// without budgets.
+///
 /// The last term also carries the row defect of the structure metrics
 /// (placement structure plan S1), so refinement keeps identical neighbours
 /// aligned; it is zero on a board without row candidates.
 pub fn fast_score(scene: &Scene, placements: &Poses, spacing: &EscapeSpacingModel, weight: f64) -> Result<[i64; 4]> {
     let deficit = spacing.deficit_nm(placements);
     Ok([
-        scene.penalty(placements)?,
+        scene.penalty(placements)? + length_budget_excess_nm(scene, placements)?,
         deficit,
         scene.local_connection_length(placements, &scene.relative)?,
         planning_wirelength(scene, placements)?
@@ -377,6 +398,8 @@ pub fn scoring_metrics(
         power_domain_penalty_nm: power_domain_penalty(scene, placements, options.power_domain_weight)?,
         weighted_wire_length_nm: planning_wirelength(scene, placements)?,
         local_connection_length_nm: scene.local_connection_length(placements, &scene.relative)?,
+        length_budget_excess_nm: length_budget_excess_nm(scene, placements)?,
+        zone_reach_nm: zone_reach_nm(scene, placements)?,
         structure: StructureMetrics::default(),
     })
 }
