@@ -1,8 +1,8 @@
 # Placement structure plan: grouping, rows and replication
 
-Status: proposal, 2026-11-26. S0 is committed on branch
-`placement-structure`; S1 is implemented there (uncommitted); S2 to S6 are
-not started.
+Status: proposal, 2026-11-26. S0 (`cfb5cfa1`) and S1 (`e17d59e5`) are
+committed on branch `placement-structure`; S1b (inferred repeat structure)
+is implemented there (uncommitted); S2 to S6 are not started.
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -151,8 +151,8 @@ support-bank patterns are the right home for them.
 
 Size: medium. Risk: low; purely additive and gated.
 
-Status (2026-11-26): implemented on branch `placement-structure`
-(uncommitted). The exact rule is in
+Status (2026-11-26): committed on branch `placement-structure`
+(`e17d59e5`). The exact rule is in
 [placement internals](placement-internals.md#row-snapping).
 
 - `copper_place::rows::snap_rows` runs after escape spacing and before
@@ -180,6 +180,60 @@ Status (2026-11-26): implemented on branch `placement-structure`
   15 % of a `fast_score` call (6.5 of 49.4 us).
 - Two-pad polarity is still unknown, so a polarized two-pad part may be
   turned by 180 degrees relative to its neighbours.
+
+### S1b. Inferred repeat structure
+
+S0 and S1 only see `board.placement_groups`, and 7 of the 10 boards of the
+baseline have none because their sources are flat. BysseControl-32 writes its
+32 identical output channels out by hand. Structure stays fully automatic (no
+syntax), so the placer infers repetition from connectivity:
+
+1. Detection (`copper_place::repeats`, cached on the `Scene`): bounded colour
+   refinement (Weisfeiler-Lehman) of `(footprint, value)` by pad and net
+   descriptors. A net is shared when one role (initial label, pad) occurs at
+   three or more of its pads, and is then described by its fixed role
+   multiset, not its name, so bank rails of identical banks look alike. A
+   component reaching three members of one coarse class through three of its
+   own pads is a hub (an octal driver, the controller) and is described
+   without its pins. Classes of three or more are repeat classes; non-hub
+   members joined by private nets form channels; channels with the same class
+   per slot are replicas, with a slot-by-slot correspondence for S6.
+2. Reporting: classes, channels, replica sets and the repeat-class row sets
+   (same neighbour rule as group rows) in the structure metrics, the layout
+   report and `copper view --groups` (green row boxes, orange dotted channels).
+3. Placement: repeat-class row sets are row candidates after the group
+   buckets, de-duplicated against them, in the same `fast_score` term and S1
+   pass. They are not added to `placement_groups`. Decoupling-link capacitors
+   are left out of repeat rows (each belongs to its pin).
+
+Status (2026-11-27): implemented on branch `placement-structure`
+(uncommitted), on by default. The exact rule is in
+[placement internals](placement-internals.md#inferred-repeat-structure).
+
+- BysseControl-32 is found as intended: 32 connectors, diodes, FETs, gate
+  resistors, gate pull-downs and input pull-downs (six classes of 32), four
+  drivers, four fuses and two classes of four decouplers; the drivers and the
+  controller are hubs; 32 five-part channels (connector, diode, FET, both gate
+  resistors) form one replica set, the input pull-down (attached only to hubs
+  and ground) is a class but no channel member. Every part of that board is
+  fixed, so its placement cannot change.
+- Of the ten boards measured, every placement is byte-identical to `e17d59e5`
+  with detection reported only and with repeat rows in placement: the repeat
+  row members are fixed (BysseControl-32, both LED rings, the weave demo),
+  hard-macro members (CopperAssetTracker) or decouplers (fx10-bridge). No
+  board changed placement, so no routing comparison was needed.
+- A first version kept decouplers in repeat rows; fx10-bridge's four
+  `C_CORE` capacitors then changed its placement for the worse (HPWL 737.2 to
+  751.0 mm, repeat row defect 0.48 to 1.0 mm), which is why they are excluded.
+- Rows are found with the S0 neighbour reach (three courtyard pitches). On
+  BysseControl-32 that finds the connector, diode and FET rows, but not the
+  0603 resistor rows: their 10 mm channel pitch exceeds the 0603 reach
+  (about 9 mm). S1 also snaps a row to its minimum pitch; for repeat rows
+  spread over channels a pitch that keeps the channel spacing would suit
+  better. Neither is changed here.
+- The row metric is not meaningful on a ring: the LED rings report 2-member
+  rows of neighbouring LEDs on the arc with about 8 mm defect each. Their
+  LEDs are fixed; a movable ring would rely on the acceptance rule.
 
 ### S2. Orientation consistency
 
@@ -351,6 +405,50 @@ measure. Few real boards have row candidates that S1 may move: of the ten
 that ran, only the proxy example changed. That matches the stopping rule
 "baseline shows few row candidates"; S2 (orientation) and S3 (group shape)
 address what the intrusion and fill numbers show.
+
+### S1b inferred repeat structure
+
+Measured 2026-11-27 the same way (same copies, caches and placement options;
+cm4 and CopperLightgun skipped for the reasons above). HEAD is `e17d59e5`;
+"report" is S1b with detection and reporting only; "S1b" adds repeat rows to
+the row term and row snapping (decouplers excluded). Repeat rows are row sets
+/ defect / off-orientation members; the numbers are the same in both S1b
+builds except where noted. "Same" means `placed.kicad_pcb` is byte-identical
+to HEAD in both S1b builds.
+
+| Board | Classes (members) | Channels, replica sets | Hubs | Repeat rows | Placement | Plan time HEAD / report / S1b |
+| --- | ---: | --- | --- | ---: | --- | ---: |
+| BysseControl-32 | 10 (208) | 32, one set of 32 x 5 | U_DRV1-4, U_MCU | 8 / 0 / 0 (report: 9 / 0.5 mm / 0) | same | 10.6 / 7.3 / 8.7 s |
+| led-ring (CopperLedRing) | 2 (24) | 12, one set of 12 x 2 | U1 | 8 / 58.9 mm / 8 | same | 136 / 113 / 1.9 s |
+| round-led-ring | 2 (24) | 12, one set of 12 x 2 | U1 | 8 / 58.9 mm / 8 | same | 38 / 1.3 / 1.3 s |
+| asset-tracker (CopperAssetTracker) | 4 (15) | none | none | 2 / 0 / 0 | same | 66 / 60 / 64 s |
+| fx10-bridge | 1 (4) | none | none | 0 (report: 1 / 0.48 mm / 1) | same | 118 / 12 / 12 s |
+| browser-routing-weave | 1 (8) | 4, one set of 4 x 2 | none | none | same | 0.0 / 0.1 / 0.0 s |
+| hierarchical_board (proxy) | none | none | none | none | same | 0.5 / 0.4 / 0.4 s |
+| browser-routing-demo | none | none | none | none | same | 0.0 / 0.1 / 0.0 s |
+| full-vertical | none | none | none | none | same | 31 / 35 / 33 s |
+| nrf52 | none | none | none | none | same | 11.5 / 1.7 / 2.0 s |
+
+- Times are of single back-to-back runs on a busy laptop; the large HEAD
+  times of led-ring, round-led-ring, nrf52 and fx10-bridge are first runs
+  after a long pause and are not caused by the placement, which is identical.
+- BysseControl-32's classes: 32 each of `J_SOL`, `D`, `Q`, `R_GATE`, `R_GPD`
+  and `R_IPD`; four each of `U_DRV`, `F_BANK`, the driver decouplers and the
+  controller-side 100 nF decouplers. Rows: the connectors and diodes in two
+  rows of 16 (top and bottom edge), the FETs in four rows of 8 (the fuse gap
+  between banks exceeds the SOT-23 reach), all aligned with one orientation;
+  the 0603 resistors at a 10 mm channel pitch form no rows (reach about
+  9 mm). The report-only build also counted `C_BAT`/`C_MCU` as a 0.5 mm row;
+  decouplers are no longer repeat row candidates.
+- The LED rings' repeat rows are pairs of neighbouring ring LEDs and their
+  resistors on the arc, hence the large defect and mixed orientation; every
+  one of those parts is fixed.
+- asset-tracker's two repeat rows are the `PWR/C_*_OUT` triples inside the
+  TPS63020 macros, already aligned.
+- No board's placement changed with repeat rows in placement, so there is no
+  routing comparison for S1b. Before decouplers were excluded, fx10-bridge's
+  placement did change (selected candidate HPWL 737.2 to 751.0 mm, the
+  `C_CORE` row defect 0.48 to 1.0 mm), which is the reason for the exclusion.
 
 ## Out of scope
 

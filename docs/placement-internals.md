@@ -612,7 +612,9 @@ candidate's `metrics` in the layout report and the per-group detail in its
 `quality_vector` or `dominates`. One of them, the row defect, is also a
 placement term: it is added to `fast_score` and drives row snapping (see
 [Row snapping](#row-snapping)). The rest are reported only. A board with no
-placement groups reports zeros and empty lists.
+placement groups reports zeros and empty lists for the group measures. The
+inferred repeat structure and its row sets are measured on every board; see
+[Inferred repeat structure](#inferred-repeat-structure).
 
 A group is measured when at least two of its members are placed. Its box is
 the axis-aligned bounding box of its members' placed courtyards (the body
@@ -760,3 +762,106 @@ term alone 6.5 us. That is the worst case of a board made only of row
 candidates; on CopperAssetTracker (six row sets, all in macros) a full
 `plan-layout` took 66 s with S1 and 69 s with S0 back to back, and 125 s in
 a later S1 run on the same busy laptop, so the difference is below the noise.
+
+## Inferred repeat structure
+
+`copper_place::repeats::infer_repeats` (placement structure plan, step S1b)
+finds identical parts in identical circuit roles from the physical board's
+footprints, values and nets alone. A flat source has no modules and so no
+placement groups; this is how a board that writes 32 copies of an output stage
+out by hand still gets row structure. There is no option, syntax or selector.
+The result is computed once per board and cached on the `Scene`
+(`Scene::repeats`); it does not depend on the order of placements, nets or
+pads (everything is ranked by sorted value, components by reference).
+
+Signatures. A component's initial label is its `(footprint, value)`. A pad is
+described by its number, or by nothing on a two-pad footprint (its pads are
+interchangeable: there is no polarity data, as for the orientation key). Each
+round, a component's new label is the rank of its label together with the
+sorted list of its pad descriptors; refinement stops when a round splits no
+class or after `REPEAT_ROUNDS` (4) rounds. A pad's descriptor is its pad and
+its net's descriptor:
+
+- Shared net: a net on which some role, `(initial label, pad)`, occurs at
+  `MIN_REPEAT` (3) or more pads, e.g. ground under 32 FET sources, a bank
+  rail under eight connector pins, a supply under several identical
+  decoupling capacitors. Its descriptor is the rank of the sorted multiset of
+  its endpoint roles, fixed for the whole refinement, so two bank rails with
+  the same structure look the same and no per-copy detail travels through a
+  shared net. Net names are not used: a copy's external nets differ per copy
+  (the multi-channel lesson of the plan).
+- Private net: every other net. Its descriptor is the sorted multiset of the
+  other endpoints, each `(label, pad)`, or `(initial label, no pad)` when the
+  endpoint is a hub.
+
+The threshold is not a fan-out number tuned to a board: a net is shared
+exactly when it connects at least as many copies of one role as a repeat class
+needs members, so it is shared by the repetition rather than part of one copy.
+A net that joins one pad of several different parts (a local node, a signal
+bus between distinct chips) stays private however large it is.
+
+Hubs. A shared driver (an octal buffer, the controller) connects to every copy
+through a different pin, and those pin numbers would make every copy unique.
+A component is a hub when, through private nets, it reaches at least
+`MIN_REPEAT` members of one coarse class through at least `MIN_REPEAT` of its
+own pads. Coarse classes come from a first refinement in which other
+endpoints are described by label only (no pads, no hubs). The final, pad-aware
+refinement then describes a hub endpoint by its initial label only. Two-pad
+parts are never hubs.
+
+Classes and channels. Components with at least one pad on a net with another
+pad and the same final label form a class; a class with at least
+`MIN_REPEAT` members is a repeat class (members in reference order, classes in
+order of their first member). A channel is a connected set of at least two
+non-hub repeat-class members joined by private nets; hubs and shared nets do
+not join channels. Channels with the same class of every slot (members sorted
+by class, then reference) are replicas: a replica set has at least two
+channels, its first channel is the prototype and members correspond slot by
+slot. A channel in which one part differs (another value, another
+connection) is no replica: refinement carries the difference to every part of
+that channel within the round limit, so its parts drop out of the classes.
+
+Reporting. `StructureMetrics.repeats` carries the classes, channels, replica
+sets, hubs, the shared net count and the rounds run, and per class the row
+sets of the placement: the members that are neither pin-relative targets nor
+decoupling-link capacitors, bucketed like a group's (one footprint per class;
+at least two such members), with the same neighbour rule, axis,
+defect and orientation mix as group row sets. A repeat row set with the same
+members as a group row set is counted under the group only. Each candidate's
+`metrics` gain `repeat_class_count`, `repeat_member_count`,
+`repeat_channel_count`, `repeat_replica_set_count`, `repeat_row_set_count`,
+`repeat_row_defect_nm` and `repeat_orientation_mix`; the report's
+`structure.repeats` has the detail with each row set's and channel's
+courtyard box. `copper view --groups` draws repeat row sets as solid green
+boxes labelled `cN` (the class index) and channels as dotted orange boxes
+labelled with their first member and `rN` (the replica set).
+
+Placement. The repeat row sets are row candidates alongside the group buckets
+(`RowCandidates`) and take part in the `fast_score` row term and in row
+snapping exactly like group row sets, after them in order and de-duplicated
+against them (`structure::REPEAT_ROWS_IN_PLACEMENT`). Inferred classes are not
+added to `board.placement_groups`, so group spread, the analytical seed and
+legalization order are unchanged. Fixed, rigid-cluster and hard-macro members
+are class members and form row sets, but row snapping never moves them.
+
+Decoupling-link capacitors are class members but form no repeat row sets. A
+board's identical decouplers (four 100 nF capacitors on four core pins) share
+a class by role, yet each belongs next to its own pin. With them in the row
+term, the fx10-bridge example's detailed refinement pulled its four `C_CORE`
+capacitors towards a line that decoupling access then broke again: the
+placement changed, the half-perimeter wirelength rose from 737.2 to 751.0 mm
+and the repeat row defect rose from 0.48 to 1.0 mm. Group row sets keep the
+S1 rule (only pin-relative targets are left out).
+Replication of channels (plan step S6) is not implemented; the replica sets
+and slot correspondence are its input.
+
+Cost. Detection is a few sorts per round over the pad descriptors; on a flat
+197-part board of 32 six-part channels, four drivers and a controller it takes
+under 1 ms, once per board. The row term then evaluates the repeat buckets on
+every `fast_score` call: on that board (six repeat row sets) the term alone
+costs 18 us of a 250 us `fast_score` call, about 7 % (the ignored
+`measure_the_fast_score_row_term_on_a_flat_channel_board` test in
+`tests/row_snapping.rs`, release, on a busy laptop). The grouped 60-resistor
+case of `measure_the_fast_score_row_term` now also has repeat classes (the
+interior members of its chains) and measures 14 us for the term against
+6.5 us with groups only.

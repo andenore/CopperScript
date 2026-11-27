@@ -14,8 +14,8 @@ use copper_report::paths;
 use copper_report::py::{self, Py, PyErr};
 use copper_report::scene::{Point, Scene, SceneArea, python_float};
 use copper_report::view::{
-    EMI_LOOP, GROUP_BOX, GROUP_INTRUDER, SVG_NOTE, ViewRequest, Window, align_reference, inside, layers_in_window,
-    legend, net_colors, segment_hits, svg_with_loop, window_around,
+    EMI_LOOP, GROUP_BOX, GROUP_INTRUDER, REPEAT_CHANNEL, REPEAT_ROW, SVG_NOTE, ViewRequest, Window, align_reference,
+    inside, layers_in_window, legend, net_colors, segment_hits, svg_with_loop, window_around,
 };
 
 use crate::issues::report_failure;
@@ -58,6 +58,111 @@ struct GroupOverlay {
     intruders: Vec<(String, Window)>,
 }
 
+/// The inferred repeat structure as `--groups` draws it, in millimetres.
+#[derive(Default)]
+struct RepeatOverlay {
+    /// `(label, box)` of each repeat-class row set.
+    rows: Vec<(String, Window)>,
+    /// `(label, box)` of each channel.
+    channels: Vec<(String, Window)>,
+    /// One legend line per class.
+    classes: Vec<String>,
+    replica_sets: usize,
+}
+
+impl RepeatOverlay {
+    fn corners(&self) -> Vec<Point> {
+        self.rows.iter().chain(&self.channels).flat_map(|(_, bounds)| rectangle(bounds)).collect()
+    }
+}
+
+/// The legend line of one repeat class.
+fn class_line(index: usize, members: &[String], footprint: &str, value: &str, rows: &[(i64, i64)]) -> String {
+    let shown: Vec<&str> = members.iter().take(4).map(String::as_str).collect();
+    let more = if members.len() > shown.len() { ", ..." } else { "" };
+    let defect: i64 = rows.iter().map(|r| r.0).sum();
+    let mix: i64 = rows.iter().map(|r| r.1).sum();
+    format!(
+        "  class c{index}: {} x {footprint}{} ({}{more}): {} row set(s), defect {} mm, {mix} off-orientation",
+        members.len(),
+        if value.is_empty() { String::new() } else { format!(" {value}") },
+        shown.join(", "),
+        rows.len(),
+        copper_report::scene::fixed(defect as f64 / 1_000_000.0, 3),
+    )
+}
+
+fn channel_label(members: &[String], replica_set: Option<usize>) -> String {
+    match replica_set {
+        Some(set) => format!("{} (r{set})", members[0]),
+        None => members[0].clone(),
+    }
+}
+
+/// The repeat overlay of a report's `structure.repeats` section (absent in older reports).
+fn report_repeats(repeats: Option<&Value>) -> Py<RepeatOverlay> {
+    let Some(repeats) = repeats else { return Ok(RepeatOverlay::default()) };
+    let malformed = || PyErr::value_error("malformed structure.repeats section in the layout report");
+    let integer = |value: Option<&Value>| match value {
+        Some(Value::Int(number)) => number.to_string().parse::<i64>().map_err(|_| malformed()),
+        _ => Err(malformed()),
+    };
+    let bounds = |value: Option<&Value>| -> Py<Window> {
+        let items = value.and_then(Value::as_array).filter(|items| items.len() == 4).ok_or_else(malformed)?;
+        Ok(mm_box((integer(items.first())?, integer(items.get(1))?, integer(items.get(2))?, integer(items.get(3))?)))
+    };
+    let label = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned).ok_or_else(malformed);
+    let list = |value: Option<&Value>| -> Py<Vec<String>> {
+        value.and_then(Value::as_array).ok_or_else(malformed)?.iter().map(|v| label(Some(v))).collect()
+    };
+    let mut overlay = RepeatOverlay::default();
+    for (index, class) in repeats.get("classes").and_then(Value::as_array).ok_or_else(malformed)?.iter().enumerate() {
+        let mut rows = Vec::new();
+        for row in class.get("rows").and_then(Value::as_array).ok_or_else(malformed)? {
+            overlay.rows.push((format!("c{index}"), bounds(row.get("bounds_nm"))?));
+            rows.push((integer(row.get("defect_nm"))?, integer(row.get("orientation_mix"))?));
+        }
+        overlay.classes.push(class_line(
+            index,
+            &list(class.get("members"))?,
+            &label(class.get("footprint"))?,
+            &label(class.get("value"))?,
+            &rows,
+        ));
+    }
+    for channel in repeats.get("channels").and_then(Value::as_array).ok_or_else(malformed)? {
+        let members = list(channel.get("members"))?;
+        let set = match channel.get("replica_set") {
+            Some(Value::Null) | None => None,
+            value => Some(integer(value)? as usize),
+        };
+        if let Some(Value::Array(_)) = channel.get("bounds_nm")
+            && !members.is_empty()
+        {
+            overlay.channels.push((channel_label(&members, set), bounds(channel.get("bounds_nm"))?));
+        }
+    }
+    overlay.replica_sets = repeats.get("replica_sets").and_then(Value::as_array).map_or(0, |sets| sets.len());
+    Ok(overlay)
+}
+
+/// The repeat overlay measured on a placement.
+fn measured_repeats(repeats: &copper_place::structure::RepeatMetrics) -> RepeatOverlay {
+    let mut overlay = RepeatOverlay::default();
+    for (index, class) in repeats.classes.iter().enumerate() {
+        let rows: Vec<(i64, i64)> = class.rows.iter().map(|r| (r.set.defect_nm, r.set.orientation_mix)).collect();
+        overlay.rows.extend(class.rows.iter().map(|r| (format!("c{index}"), mm_box(r.bounds_nm))));
+        overlay.classes.push(class_line(index, &class.members, &class.footprint, &class.value, &rows));
+    }
+    for channel in &repeats.channels {
+        if let Some(bounds) = channel.bounds_nm {
+            overlay.channels.push((channel_label(&channel.members, channel.replica_set), mm_box(bounds)));
+        }
+    }
+    overlay.replica_sets = repeats.replica_sets.len();
+    overlay
+}
+
 fn mm_box(bounds: (i64, i64, i64, i64)) -> Window {
     let mm = |nm: i64| nm as f64 / 1_000_000.0;
     [mm(bounds.0), mm(bounds.1), mm(bounds.2), mm(bounds.3)]
@@ -93,15 +198,19 @@ fn report_groups(groups: &[Value]) -> Py<Vec<GroupOverlay>> {
     Ok(result)
 }
 
-/// `--groups`: the placement groups of the run's layout report, or measured on
-/// a saved `PhysicalBoard` (a state file, or a run's `final-board.state.json`).
-/// A KiCad board alone carries no placement groups.
-fn group_overlays(target: &str, run: Option<&mut Run>) -> Py<Vec<GroupOverlay>> {
+/// `--groups`: the placement groups and inferred repeat structure of the run's
+/// layout report, or measured on a saved `PhysicalBoard` (a state file, or a
+/// run's `final-board.state.json`). A KiCad board alone carries neither.
+fn group_overlays(target: &str, run: Option<&mut Run>) -> Py<(Vec<GroupOverlay>, RepeatOverlay)> {
     if let Some(run) = run
         && run.report_path.is_some()
-        && let Some(groups) = run.report()?.get("structure").and_then(|s| s.get("groups")).and_then(Value::as_array)
     {
-        return report_groups(groups);
+        let report = run.report()?;
+        if let Some(structure) = report.get("structure")
+            && let Some(groups) = structure.get("groups").and_then(Value::as_array)
+        {
+            return Ok((report_groups(groups)?, report_repeats(structure.get("repeats"))?));
+        }
     }
     let board = crate::emi_check::routed_board(target).map_err(|message| {
         PyErr::value_error(format!(
@@ -111,7 +220,7 @@ fn group_overlays(target: &str, run: Option<&mut Run>) -> Py<Vec<GroupOverlay>> 
     let scene = copper_place::scene::Scene::new(&board, copper_place::PlannerOptions::default().policy());
     let poses = copper_pcb::keepouts::placement_map(&board);
     let structure = copper_place::structure::structure_metrics(&scene, &poses);
-    Ok(structure
+    let groups = structure
         .groups
         .iter()
         .map(|g| GroupOverlay {
@@ -122,7 +231,8 @@ fn group_overlays(target: &str, run: Option<&mut Run>) -> Py<Vec<GroupOverlay>> 
             bounds: mm_box(g.bounds_nm),
             intruders: g.intruders.iter().map(|i| (i.reference.clone(), mm_box(i.bounds_nm))).collect(),
         })
-        .collect())
+        .collect();
+    Ok((groups, measured_repeats(&structure.repeats)))
 }
 
 fn rectangle(bounds: &Window) -> Vec<Point> {
@@ -136,7 +246,48 @@ fn hits(bounds: &Window, window: &Window) -> bool {
 
 /// Draw the group overlays on every copper layer (each intruder once per
 /// layer) and describe the groups in the window.
-fn add_group_overlays(scene: &mut Scene, groups: &[GroupOverlay], window: &Window) -> Vec<String> {
+fn add_group_overlays(
+    scene: &mut Scene,
+    (groups, repeats): &(Vec<GroupOverlay>, RepeatOverlay),
+    window: &Window,
+) -> Vec<String> {
+    for layer in scene.copper_layers.clone() {
+        for (kind, boxes) in [(REPEAT_CHANNEL, &repeats.channels), (REPEAT_ROW, &repeats.rows)] {
+            for (label, bounds) in boxes {
+                scene.areas.push(SceneArea {
+                    net: label.clone(),
+                    layer: layer.clone(),
+                    outer: rectangle(bounds),
+                    holes: Vec::new(),
+                    kind,
+                });
+            }
+        }
+    }
+    let mut lines = group_lines(scene, groups, window);
+    if !repeats.classes.is_empty() {
+        let rows = repeats.rows.iter().filter(|(_, bounds)| hits(bounds, window)).count();
+        let channels = repeats.channels.iter().filter(|(_, bounds)| hits(bounds, window)).count();
+        lines.push(format!(
+            "inferred repeats (green boxes are row sets of a repeat class cN; orange dotted boxes are channels, rN their replica set): {} class(es), {} of {} row set(s) and {} of {} channel(s) in window, {} replica set(s)",
+            repeats.classes.len(),
+            rows,
+            repeats.rows.len(),
+            channels,
+            repeats.channels.len(),
+            repeats.replica_sets
+        ));
+        let limit = 14;
+        lines.extend(repeats.classes.iter().take(limit).cloned());
+        if repeats.classes.len() > limit {
+            lines.push(format!("  ... {} more classes", repeats.classes.len() - limit));
+        }
+    }
+    lines
+}
+
+/// Draw the group boxes and intruders and describe the groups in the window.
+fn group_lines(scene: &mut Scene, groups: &[GroupOverlay], window: &Window) -> Vec<String> {
     let mut intruders: Vec<(&str, &Window)> = Vec::new();
     for group in groups {
         for (reference, bounds) in &group.intruders {
@@ -541,10 +692,13 @@ fn view(options: &Options) -> Py<(String, Vec<String>)> {
         let corners: Vec<Point> = pads.iter().flat_map(|p| p.polygon.iter().copied()).collect();
         window = window_around(&corners, options.margin)?;
         label = component.clone();
-    } else if let Some(groups) = groups.as_ref().filter(|_| options.nets.is_empty()) {
-        let corners: Vec<Point> = groups.iter().flat_map(|g| rectangle(&g.bounds)).collect();
+    } else if let Some((groups, repeats)) = groups.as_ref().filter(|_| options.nets.is_empty()) {
+        let mut corners: Vec<Point> = groups.iter().flat_map(|g| rectangle(&g.bounds)).collect();
+        corners.extend(repeats.corners());
         if corners.is_empty() {
-            return Err(PyErr::value_error(format!("no placement group with two or more placed members in {target}")));
+            return Err(PyErr::value_error(format!(
+                "no placement group with two or more placed members and no inferred repeat structure in {target}"
+            )));
         }
         window = window_around(&corners, options.margin)?;
         label = "groups".to_owned();
@@ -669,7 +823,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Ok(None) => {
             let _ = writeln!(
                 out,
-                "{USAGE}\n\nrender a board window per copper layer: an issue, net, pad, component or explicit window\n\nWrites SVG. --filled selects the run's saved native board; it does not refill.\nSaved fills are translucent; unfilled zones are dashed outlines. Rule-area keepouts are not shown.\n--reference overlays aligned copper in magenta, matching KiCad layer names; stackup roles and side swaps are not inferred.\n--groups draws each placement group's bounding box and marks intruding courtyards (from a plan-layout report or a saved PhysicalBoard); alone it frames every group."
+                "{USAGE}\n\nrender a board window per copper layer: an issue, net, pad, component or explicit window\n\nWrites SVG. --filled selects the run's saved native board; it does not refill.\nSaved fills are translucent; unfilled zones are dashed outlines. Rule-area keepouts are not shown.\n--reference overlays aligned copper in magenta, matching KiCad layer names; stackup roles and side swaps are not inferred.\n--groups draws each placement group's bounding box and marks intruding courtyards, and draws the inferred repeat structure (row sets of repeat classes in green, channels dotted in orange), from a plan-layout report or a saved PhysicalBoard; alone it frames all of them."
             );
             crate::help::options(out, "view");
             return 0;

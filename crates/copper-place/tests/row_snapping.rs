@@ -320,3 +320,99 @@ fn measure_the_fast_score_row_term() {
     });
     println!("fast_score with row term {score:.2} us, without {bare:.2} us, row term alone {term:.2} us");
 }
+
+/// Cost of the row term on a flat BysseControl-sized board (no groups): 32
+/// channels of a connector, a FET, a flyback diode and three resistors, four
+/// octal drivers and a controller, about 200 parts; every channel part is in
+/// an inferred repeat class. `cargo test --release -p copper-place --test
+/// row_snapping -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn measure_the_fast_score_row_term_on_a_flat_channel_board() {
+    let two = two_pad();
+    let fet = footprint(
+        "test/fet",
+        vec![pad("D", 0.0, -0.6, 0.5, 0.4), pad("G", -0.5, 0.6, 0.5, 0.4), pad("S", 0.5, 0.6, 0.5, 0.4)],
+        1.6,
+        1.6,
+    );
+    let pins = |name: &str, count: usize| {
+        let pads = (0..count).map(|i| pad(&format!("{}", i + 1), -4.0 + i as f64 * 0.4, 0.0, 0.25, 0.6)).collect();
+        footprint(name, pads, 9.0, 3.0)
+    };
+    let (driver, mcu) = (pins("test/driver", 20), pins("test/mcu", 64));
+    let value = |p: Placement, v: &str| Placement { value: v.to_owned(), ..p };
+    let mut placements = vec![placement("U_MCU", &mcu.name, 100.0, 70.0)];
+    let mut nets = vec![copper_pcb::board::PhysicalNet { name: "GND".to_owned(), pads: Vec::new() }];
+    for bank in 0..4 {
+        let u = format!("U_DRV{bank}");
+        placements.push(placement(&u, &driver.name, 20.0 + bank as f64 * 36.0, 45.0));
+        let rail = format!("V24_{bank}");
+        let mut rail_pads = Vec::new();
+        for i in 0..8 {
+            let k = bank * 8 + i;
+            let x = 5.0 + k as f64 * 4.5;
+            let (j, q, d) = (format!("J{k}"), format!("Q{k}"), format!("D{k}"));
+            let (rg, rgpd, ripd) = (format!("RG{k}"), format!("RGPD{k}"), format!("RIPD{k}"));
+            placements.push(value(placement(&j, &two.name, x, 5.0), "conn"));
+            placements.push(placement(&q, &fet.name, x, 15.0 + (k % 3) as f64 * 0.2));
+            placements.push(value(placement(&d, &two.name, x, 10.0), "diode"));
+            placements.push(value(placement(&rg, &two.name, x - 1.2, 22.0), "100"));
+            placements.push(value(placement(&rgpd, &two.name, x + 1.2, 22.0), "100k"));
+            placements.push(value(placement(&ripd, &two.name, x, 28.0 + (k % 2) as f64 * 0.3), "100k"));
+            rail_pads.push((j.clone(), "1"));
+            rail_pads.push((d.clone(), "2"));
+            let (pin, mcu_pin) = (format!("{}", i + 1), format!("{}", k + 1));
+            nets.push(net(&format!("SOL{k}"), &[(j.as_str(), "2"), (d.as_str(), "1"), (q.as_str(), "D")]));
+            nets.push(net(&format!("GATE{k}"), &[(q.as_str(), "G"), (rg.as_str(), "2"), (rgpd.as_str(), "1")]));
+            nets.push(net(&format!("DRV{k}"), &[(u.as_str(), pin.as_str()), (rg.as_str(), "1")]));
+            let input = format!("{}", i + 11);
+            nets.push(net(
+                &format!("PWM{k}"),
+                &[(u.as_str(), input.as_str()), ("U_MCU", mcu_pin.as_str()), (ripd.as_str(), "1")],
+            ));
+            for (reference, pad) in [(q.as_str(), "S"), (rgpd.as_str(), "2"), (ripd.as_str(), "2")] {
+                nets[0].pads.push(copper_pcb::board::PadReference::new(reference, pad));
+            }
+        }
+        let rail_pads: Vec<(&str, &str)> = rail_pads.iter().map(|(r, p)| (r.as_str(), *p)).collect();
+        nets.push(net(&rail, &rail_pads));
+    }
+    let board = board("flat-cost", 160.0, 90.0, vec![two, fet, driver, mcu], placements, nets);
+    let options = PlannerOptions::default();
+    let scene = Scene::new(&board, options.policy());
+    let detect = Instant::now();
+    let repeats = copper_place::repeats::infer_repeats(&board);
+    let detection_ms = detect.elapsed().as_secs_f64() * 1e3;
+    let spacing = EscapeSpacingModel::new(&scene, options.escape_margin_nm, options.escape_transit_lanes).unwrap();
+    let placements = poses(&board);
+    let calls = 2_000;
+    let time = |f: &dyn Fn()| {
+        let start = Instant::now();
+        for _ in 0..calls {
+            f();
+        }
+        start.elapsed().as_secs_f64() * 1e6 / calls as f64
+    };
+    let score = time(&|| {
+        fast_score(&scene, &placements, &spacing, options.power_domain_weight).unwrap();
+    });
+    let bare = without_row_structure(|| {
+        time(&|| {
+            fast_score(&scene, &placements, &spacing, options.power_domain_weight).unwrap();
+        })
+    });
+    let term = time(&|| {
+        row_defect_nm(&scene, &placements);
+    });
+    let metrics = structure_metrics(&scene, &placements).repeats;
+    println!(
+        "{} parts, {} repeat classes ({} members), {} channels, {} repeat row sets; detection {detection_ms:.1} ms",
+        board.placements.len(),
+        repeats.classes.len(),
+        repeats.member_count(),
+        repeats.channels.len(),
+        metrics.row_set_count
+    );
+    println!("fast_score with row term {score:.2} us, without {bare:.2} us, row term alone {term:.2} us");
+}

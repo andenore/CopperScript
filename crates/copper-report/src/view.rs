@@ -24,10 +24,22 @@ pub const GROUP_BOX: &str = "group_box";
 /// `SceneArea::kind` of the courtyard box of a component intruding on a group; `net` holds its reference.
 pub const GROUP_INTRUDER: &str = "group_intruder";
 const GROUP: &str = "#1f6fd1";
+/// `SceneArea::kind` of the box of a row set of an inferred repeat class (`copper view --groups`); `net` holds its
+/// label.
+pub const REPEAT_ROW: &str = "repeat_row";
+/// `SceneArea::kind` of the box of an inferred channel (`copper view --groups`); `net` holds its label.
+pub const REPEAT_CHANNEL: &str = "repeat_channel";
+const REPEAT: &str = "#0a8f5a";
+const CHANNEL: &str = "#d9730d";
 
 /// Overlay outlines that are no copper and are drawn over it.
 fn overlay(kind: &str) -> bool {
-    kind == EMI_LOOP || kind == GROUP_BOX || kind == GROUP_INTRUDER
+    kind == EMI_LOOP || structure_overlay(kind)
+}
+
+/// The `--groups` overlays, which the copper legend does not count.
+fn structure_overlay(kind: &str) -> bool {
+    kind == GROUP_BOX || kind == GROUP_INTRUDER || kind == REPEAT_ROW || kind == REPEAT_CHANNEL
 }
 pub const SVG_NOTE: &str = "SVG view: saved fills are translucent; unfilled zones are dashed outlines. No refill or clearance check; rule-area keepouts are not shown.";
 
@@ -394,7 +406,7 @@ pub fn legend(
         .areas
         .iter()
         .filter(|a| request.layers.contains(&a.layer) && poly_hits(&a.outer, window))
-        .filter(|a| a.kind != GROUP_BOX && a.kind != GROUP_INTRUDER)
+        .filter(|a| !structure_overlay(a.kind))
         .partition(|a| a.kind == EMI_LOOP);
     let fills = areas.iter().filter(|a| a.kind == "fill").count();
     lines.push(format!("in window: {fills} saved fill polygons, {} unfilled zone outlines", areas.len() - fills));
@@ -720,12 +732,29 @@ pub fn svg_with_loop(
     )
 }
 
-/// Placement group overlays on one panel: intruding courtyard boxes in translucent red, then each group's bounding
+/// Placement group overlays on one panel: inferred channel boxes dotted in orange and repeat-class row boxes solid
+/// in green (each labelled below its box), intruding courtyard boxes in translucent red, then each group's bounding
 /// box dashed in blue with its name inside the top-left corner.
 fn group_parts(scene: &Scene, layer: &str, window: &Window, parts: &mut Vec<String>) {
     let shown = |kind: &'static str| {
         scene.areas.iter().filter(move |a| a.kind == kind && a.layer == layer && poly_hits(&a.outer, window))
     };
+    for (kind, color, dash) in [(REPEAT_CHANNEL, CHANNEL, " stroke-dasharray=\"0.1 0.15\""), (REPEAT_ROW, REPEAT, "")] {
+        for area in shown(kind) {
+            parts.push(format!(
+                "<path class=\"{kind}\" d=\"{}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"0.08\"{dash}/>",
+                area_path(&area.outer, &[])
+            ));
+            let x = area.outer.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+            let y = area.outer.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+            parts.push(format!(
+                "<text class=\"{kind}-label\" x=\"{}\" y=\"{}\" font-family=\"sans-serif\" font-size=\"0.4\" fill=\"{color}\" stroke=\"#ffffff\" stroke-width=\"0.1\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+                r(x),
+                r(y + 0.45),
+                area.net.replace('&', "&amp;").replace('<', "&lt;")
+            ));
+        }
+    }
     for area in shown(GROUP_INTRUDER) {
         parts.push(format!(
             "<path class=\"{GROUP_INTRUDER}\" d=\"{}\" fill=\"{MARKER}\" fill-opacity=\"0.18\" stroke=\"{MARKER}\" stroke-width=\"0.05\"/>",

@@ -152,6 +152,74 @@ fn metrics_json(metrics: &PlacementMetrics) -> Value {
         ("orientation_mix", int(metrics.structure.orientation_mix)),
         ("replica_count", int(metrics.structure.replica_count)),
         ("replica_deviation_nm", int(metrics.structure.replica_deviation_nm)),
+        ("repeat_class_count", int(metrics.structure.repeats.class_count)),
+        ("repeat_member_count", int(metrics.structure.repeats.member_count)),
+        ("repeat_channel_count", int(metrics.structure.repeats.channel_count)),
+        ("repeat_replica_set_count", int(metrics.structure.repeats.replica_set_count)),
+        ("repeat_row_set_count", int(metrics.structure.repeats.row_set_count)),
+        ("repeat_row_defect_nm", int(metrics.structure.repeats.row_defect_nm)),
+        ("repeat_orientation_mix", int(metrics.structure.repeats.orientation_mix)),
+    ])
+}
+
+fn row_json(r: &crate::structure::RowSet, bounds: Option<(i64, i64, i64, i64)>) -> Value {
+    let mut entries = vec![
+        ("footprint", text(&r.footprint)),
+        ("side", text(r.side.value())),
+        ("members", Value::Array(r.members.iter().map(|m| text(m)).collect())),
+        ("axis", text(r.axis)),
+        ("defect_nm", int(r.defect_nm)),
+        ("rotation_degrees", text(&r.rotation_degrees.decimal_text())),
+        ("orientation_mix", int(r.orientation_mix)),
+    ];
+    if let Some(bounds) = bounds {
+        entries.push(("bounds_nm", bounds_json(bounds)));
+    }
+    object(entries)
+}
+
+fn names(items: &[String]) -> Value {
+    Value::Array(items.iter().map(|m| text(m)).collect())
+}
+
+/// The inferred repeat structure (`structure.repeats` in the report).
+fn repeats_json(repeats: &crate::structure::RepeatMetrics) -> Value {
+    let classes = repeats
+        .classes
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            object(vec![
+                ("index", int(index as i64)),
+                ("footprint", text(&c.footprint)),
+                ("value", text(&c.value)),
+                ("members", names(&c.members)),
+                ("rows", Value::Array(c.rows.iter().map(|r| row_json(&r.set, Some(r.bounds_nm))).collect())),
+            ])
+        })
+        .collect();
+    let channels = repeats
+        .channels
+        .iter()
+        .map(|c| {
+            object(vec![
+                ("members", names(&c.members)),
+                ("classes", Value::Array(c.classes.iter().map(|i| int(*i as i64)).collect())),
+                ("replica_set", c.replica_set.map_or(Value::Null, |i| int(i as i64))),
+                ("bounds_nm", c.bounds_nm.map_or(Value::Null, bounds_json)),
+            ])
+        })
+        .collect();
+    let sets =
+        repeats.replica_sets.iter().map(|set| Value::Array(set.iter().map(|i| int(*i as i64)).collect())).collect();
+    object(vec![
+        ("min_repeat", int(crate::repeats::MIN_REPEAT as i64)),
+        ("rounds", int(repeats.rounds)),
+        ("shared_net_count", int(repeats.shared_net_count)),
+        ("hubs", names(&repeats.hubs)),
+        ("classes", Value::Array(classes)),
+        ("channels", Value::Array(channels)),
+        ("replica_sets", Value::Array(sets)),
     ])
 }
 
@@ -177,21 +245,7 @@ pub fn structure_json(structure: &StructureMetrics) -> Value {
                     ])
                 })
                 .collect();
-            let rows = g
-                .rows
-                .iter()
-                .map(|r| {
-                    object(vec![
-                        ("footprint", text(&r.footprint)),
-                        ("side", text(r.side.value())),
-                        ("members", Value::Array(r.members.iter().map(|m| text(m)).collect())),
-                        ("axis", text(r.axis)),
-                        ("defect_nm", int(r.defect_nm)),
-                        ("rotation_degrees", text(&r.rotation_degrees.decimal_text())),
-                        ("orientation_mix", int(r.orientation_mix)),
-                    ])
-                })
-                .collect();
+            let rows = g.rows.iter().map(|r| row_json(r, None)).collect();
             object(vec![
                 ("name", text(&g.name)),
                 ("source", text(&g.source)),
@@ -223,6 +277,7 @@ pub fn structure_json(structure: &StructureMetrics) -> Value {
         ("row_neighbour_pitches", int(crate::structure::ROW_NEIGHBOUR_PITCHES)),
         ("groups", Value::Array(groups)),
         ("replicas", Value::Array(replicas)),
+        ("repeats", repeats_json(&structure.repeats)),
     ])
 }
 

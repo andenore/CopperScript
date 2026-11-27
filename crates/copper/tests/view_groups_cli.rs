@@ -64,6 +64,43 @@ fn groups_of_a_saved_physical_board_are_boxed_and_intruders_marked() {
 }
 
 #[test]
+fn inferred_repeat_rows_and_channels_of_a_flat_board_are_drawn() {
+    let directory = directory("view-groups-repeats");
+    let fp = footprint("test/two-pad", vec![pad("1", -0.5, 0.0, 0.5, 0.6), pad("2", 0.5, 0.0, 0.5, 0.6)], 1.6, 0.8);
+    // Three channels R<k> + C<k> joined by a private net, both parts on GND:
+    // no placement group, but two repeat classes and three replica channels.
+    let mut placements = Vec::new();
+    let mut nets = vec![net("GND", &[])];
+    for k in 1..=3 {
+        let x = 7.0 + 3.0 * k as f64;
+        let (r, c) = (format!("R{k}"), format!("C{k}"));
+        placements.push(placement(&r, &fp.name, x, if k == 2 { 10.3 } else { 10.0 }));
+        placements.push(copper_pcb::board::Placement { value: "100nF".to_owned(), ..placement(&c, &fp.name, x, 13.0) });
+        nets[0].pads.push(copper_pcb::board::PadReference::new(&r, "1"));
+        nets[0].pads.push(copper_pcb::board::PadReference::new(&c, "1"));
+        nets.push(net(&format!("N{k}"), &[(r.as_str(), "2"), (c.as_str(), "2")]));
+    }
+    let board = board("repeats", 30.0, 20.0, vec![fp], placements, nets);
+    let state = copper_state::StateDocument::new(
+        "pcbir.physical:PhysicalBoard",
+        copper_json::Object::new(),
+        copper_route::state_codec::encode_board(&board),
+    );
+    let target = directory.join("board.state.json");
+    std::fs::write(&target, state.to_text()).unwrap();
+    let (legend, svg) = view(&target, &directory.join("repeats.svg"));
+    assert!(legend.contains("inferred repeats"), "{legend}");
+    assert!(
+        legend.contains("2 class(es), 2 of 2 row set(s) and 3 of 3 channel(s) in window, 1 replica set(s)"),
+        "{legend}"
+    );
+    assert!(legend.contains("class c1: 3 x test/two-pad (R1, R2, R3): 1 row set(s), defect 0.300 mm"), "{legend}");
+    assert_eq!(svg.matches("class=\"repeat_row\"").count(), 2);
+    assert_eq!(svg.matches("class=\"repeat_channel\"").count(), 3);
+    assert_eq!(svg.matches("class=\"group_box\"").count(), 0);
+}
+
+#[test]
 fn groups_of_a_layout_report_are_read_from_its_structure_section() {
     let directory = directory("view-groups-report");
     std::fs::write(

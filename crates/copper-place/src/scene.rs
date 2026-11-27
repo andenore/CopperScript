@@ -44,6 +44,8 @@ pub struct Scene<'a> {
     courtyards: RefCell<IndexMap<(usize, BoardSide), Vec<(Decimal, Rc<Vec<Point>>)>>>,
     /// The members that can form row sets, derived on first use.
     rows: OnceCell<crate::structure::RowCandidates>,
+    /// The inferred repeat structure, derived on first use.
+    repeats: OnceCell<crate::repeats::RepeatStructure>,
     /// The planner's `progress(stage, seed, seed_count)` observer, and the
     /// seed its phase-level stages report.
     progress: Option<PlacementProgress<'a>>,
@@ -74,6 +76,7 @@ impl<'a> Scene<'a> {
             relative: board.relative_rules.iter().collect(),
             courtyards: RefCell::new(IndexMap::new()),
             rows: OnceCell::new(),
+            repeats: OnceCell::new(),
             progress: None,
             seed: Cell::new((0, 0)),
         }
@@ -107,7 +110,12 @@ impl<'a> Scene<'a> {
 
     /// The board's row candidates (`structure::RowCandidates`), computed once.
     pub fn row_candidates(&self) -> &crate::structure::RowCandidates {
-        self.rows.get_or_init(|| crate::structure::RowCandidates::new(self.board))
+        self.rows.get_or_init(|| crate::structure::RowCandidates::new(self.board, self.repeats()))
+    }
+
+    /// The board's inferred repeat structure (`repeats::infer_repeats`), computed once.
+    pub fn repeats(&self) -> &crate::repeats::RepeatStructure {
+        self.repeats.get_or_init(|| crate::repeats::infer_repeats(self.board))
     }
 
     /// `_rules(board).get(reference)`.

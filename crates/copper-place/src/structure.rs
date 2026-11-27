@@ -8,7 +8,9 @@
 //! and [`row_sets`] are the candidate sets of row snapping (`crate::rows`,
 //! plan step S1). Nothing here feeds `quality_vector` or `dominates`. Both
 //! uses read [`RowCandidates`], computed once per board, so the metric and
-//! placement agree on what a row is. Areas are exact integer geometry
+//! placement agree on what a row is. Row sets come from placement groups and
+//! from the inferred repeat classes of `crate::repeats` (plan step S1b), which
+//! [`RepeatMetrics`] also reports. Areas are exact integer geometry
 //! (`signed_area_twice` of the placed courtyards, axis-aligned bounding boxes
 //! in nanometres); ratios are parts per million. The exact definitions are in
 //! `docs/placement-internals.md`, "Structure metrics".
@@ -23,7 +25,12 @@ use copper_physical::mechanical::signed_area_twice;
 use copper_physical::pyfloat::round_int;
 use copper_units::Decimal;
 
+use crate::repeats::RepeatStructure;
 use crate::scene::{Poses, Scene, point_bounds};
+
+/// Whether the row sets of inferred repeat classes take part in placement
+/// (the `fast_score` row term and row snapping) besides being reported.
+pub const REPEAT_ROWS_IN_PLACEMENT: bool = true;
 
 /// Two same-footprint members of a group are row neighbours when their
 /// origins are within this many pitches on both axes, where the pitch is the
@@ -60,6 +67,60 @@ pub struct StructureMetrics {
     /// Sum over compared instances of their RMS deviation from the prototype.
     pub replica_deviation_nm: i64,
     pub replicas: Vec<ReplicaDeviation>,
+    /// The inferred repeat structure (plan step S1b) and its row sets.
+    pub repeats: RepeatMetrics,
+}
+
+/// The inferred repeat classes and channels of the board
+/// (`crate::repeats::RepeatStructure`) with the row sets and boxes of this
+/// placement.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepeatMetrics {
+    pub class_count: i64,
+    /// Members over all repeat classes.
+    pub member_count: i64,
+    /// Channels of at least two members.
+    pub channel_count: i64,
+    /// Sets of at least two replica channels.
+    pub replica_set_count: i64,
+    /// Distinct row sets of repeat classes; a set with the same members as a
+    /// group row set is left out (it is counted under the group).
+    pub row_set_count: i64,
+    pub row_defect_nm: i64,
+    pub orientation_mix: i64,
+    pub classes: Vec<RepeatClassRows>,
+    pub channels: Vec<ChannelBox>,
+    /// Indices into `channels`; the first channel of each set is its prototype.
+    pub replica_sets: Vec<Vec<usize>>,
+    pub hubs: Vec<String>,
+    pub shared_net_count: i64,
+    pub rounds: i64,
+}
+
+/// One repeat class and its row sets in this placement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatClassRows {
+    pub footprint: String,
+    pub value: String,
+    pub members: Vec<String>,
+    pub rows: Vec<RepeatRow>,
+}
+
+/// A row set of a repeat class with the box of its members' courtyards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepeatRow {
+    pub set: RowSet,
+    pub bounds_nm: Bounds,
+}
+
+/// A channel with the box of its placed members' courtyards.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChannelBox {
+    /// Slot order: class, then reference.
+    pub members: Vec<String>,
+    pub classes: Vec<usize>,
+    pub replica_set: Option<usize>,
+    pub bounds_nm: Option<Bounds>,
 }
 
 /// One group's outline, fill, intruders and row sets.
@@ -177,16 +238,21 @@ pub fn without_row_structure<T>(f: impl FnOnce() -> T) -> T {
 
 /// The members of each placement group that can form a row set: members that
 /// are not targets of a pin-relative rule and share their footprint with at
-/// least one other such member, in group order, bucketed by footprint.
-/// Computed once per board (`Scene::row_candidates`); the row sets of a
-/// placement are then found among these members only.
+/// least one other such member, in group order, bucketed by footprint; and the
+/// same for each inferred repeat class (one footprint per class), in
+/// reference order. Computed once per board (`Scene::row_candidates`); the row
+/// sets of a placement are then found among these members only.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RowCandidates {
     /// One entry per `board.placement_groups` entry; empty when the group has none.
     groups: Vec<Vec<RowBucket>>,
+    /// `(class index, bucket)` for each repeat class with two candidates.
+    repeats: Vec<(usize, RowBucket)>,
+    /// No bucket takes part in placement.
     empty: bool,
-    /// Some reference is a candidate of more than one group (nested modules),
-    /// so the same set can be found twice.
+    /// Some reference is a candidate of more than one bucket that takes part
+    /// in placement (nested modules, a group member in a repeat class), so
+    /// the same set can be found twice.
     shared: bool,
     /// 0, 90, 180 and 270 degrees.
     right_angles: Vec<Decimal>,
@@ -202,8 +268,23 @@ struct RowBucket {
     right_angle_reach: i64,
 }
 
+fn row_bucket(board: &PhysicalBoard, footprint: &str, members: Vec<(usize, String)>) -> RowBucket {
+    let shape = &board.footprints[footprint];
+    let (x0, y0, x1, y1) = if shape.courtyard.is_empty() {
+        let (w, h) = ((shape.body_size.width_nm + 1).div_euclid(2), (shape.body_size.height_nm + 1).div_euclid(2));
+        (-w, -h, w, h)
+    } else {
+        point_bounds(&shape.courtyard)
+    };
+    RowBucket {
+        footprint: footprint.to_owned(),
+        members,
+        right_angle_reach: (x1 - x0).max(y1 - y0) * ROW_NEIGHBOUR_PITCHES,
+    }
+}
+
 impl RowCandidates {
-    pub fn new(board: &PhysicalBoard) -> Self {
+    pub fn new(board: &PhysicalBoard, repeats: &RepeatStructure) -> Self {
         let excluded = pin_relative_references(&board.relative_rules);
         let footprints: IndexMap<&str, &str> =
             board.placements.iter().map(|p| (p.reference.as_str(), p.footprint.as_str())).collect();
@@ -225,37 +306,55 @@ impl RowCandidates {
             let rows = buckets
                 .into_iter()
                 .map(|(footprint, members)| {
-                    let shape = &board.footprints[footprint];
-                    let (x0, y0, x1, y1) = if shape.courtyard.is_empty() {
-                        let (w, h) = (
-                            (shape.body_size.width_nm + 1).div_euclid(2),
-                            (shape.body_size.height_nm + 1).div_euclid(2),
-                        );
-                        (-w, -h, w, h)
-                    } else {
-                        point_bounds(&shape.courtyard)
-                    };
-                    RowBucket {
-                        footprint: footprint.to_owned(),
-                        members: members
-                            .into_iter()
-                            .map(|r| (order.iter().position(|o| *o == r).expect("candidate"), r.to_owned()))
-                            .collect(),
-                        right_angle_reach: (x1 - x0).max(y1 - y0) * ROW_NEIGHBOUR_PITCHES,
-                    }
+                    let members = members
+                        .into_iter()
+                        .map(|r| (order.iter().position(|o| *o == r).expect("candidate"), r.to_owned()))
+                        .collect();
+                    row_bucket(board, footprint, members)
                 })
                 .collect();
             groups.push(rows);
         }
-        let empty = groups.iter().all(Vec::is_empty);
+        // Repeat classes: one footprint each, members in reference order.
+        // Decoupling-link capacitors are left out as well: identical
+        // decouplers of different pins share a class by role, but each one's
+        // pose belongs to its own pin (the decoupling-access pass), not to a
+        // row.
+        let decouplers: IndexSet<&str> =
+            board.decoupling_links.iter().map(|link| link.capacitor.component.as_str()).collect();
+        let mut repeat_buckets = Vec::new();
+        for (class, members) in repeats.classes.iter().enumerate() {
+            if !board.footprints.contains_key(&members.footprint) {
+                continue;
+            }
+            let candidates: Vec<(usize, String)> = members
+                .members
+                .iter()
+                .filter(|r| !excluded.contains(*r) && !decouplers.contains(r.as_str()))
+                .filter(|r| footprints.get(r.as_str()) == Some(&members.footprint.as_str()))
+                .enumerate()
+                .map(|(index, r)| (index, r.clone()))
+                .collect();
+            if candidates.len() >= 2 {
+                repeat_buckets.push((class, row_bucket(board, &members.footprint, candidates)));
+            }
+        }
+        let placed_repeats: &[(usize, RowBucket)] = if REPEAT_ROWS_IN_PLACEMENT { &repeat_buckets } else { &[] };
+        let empty = groups.iter().all(Vec::is_empty) && placed_repeats.is_empty();
         let mut seen: IndexSet<&str> = IndexSet::new();
-        let shared =
-            !groups.iter().flatten().flat_map(|bucket| bucket.members.iter()).all(|(_, r)| seen.insert(r.as_str()));
+        let shared = !groups
+            .iter()
+            .flatten()
+            .chain(placed_repeats.iter().map(|(_, bucket)| bucket))
+            .flat_map(|bucket| bucket.members.iter())
+            .all(|(_, r)| seen.insert(r.as_str()));
         let right_angles = [0, 90, 180, 270].iter().map(|angle| Decimal::from_i64(*angle)).collect();
-        RowCandidates { groups, empty, shared, right_angles }
+        RowCandidates { groups, repeats: repeat_buckets, empty, shared, right_angles }
     }
 
-    /// No group has two members that could form a row.
+    /// No group and, when repeat rows take part in placement, no repeat class
+    /// has two members that could form a row: the `fast_score` row term is
+    /// zero and row snapping has nothing to do.
     pub fn is_empty(&self) -> bool {
         self.empty
     }
@@ -281,10 +380,20 @@ pub(crate) fn orientation_key(rotation: &Decimal, two_pad: bool) -> Decimal {
 
 /// `structure_metrics`: the S0 measurements of `placements`.
 pub fn structure_metrics(scene: &Scene, placements: &Poses) -> StructureMetrics {
+    let mut seen_rows: IndexSet<Vec<String>> = IndexSet::new();
+    let mut result = if scene.board.placement_groups.is_empty() {
+        StructureMetrics::default()
+    } else {
+        group_structure(scene, placements, &mut seen_rows)
+    };
+    result.repeats = repeat_metrics(scene, placements, &seen_rows);
+    result
+}
+
+/// The group part of [`structure_metrics`]; `seen_rows` receives the sorted
+/// members of every group row set.
+fn group_structure(scene: &Scene, placements: &Poses, seen_rows: &mut IndexSet<Vec<String>>) -> StructureMetrics {
     let board = scene.board;
-    if board.placement_groups.is_empty() {
-        return StructureMetrics::default();
-    }
     let mut boxes: IndexMap<&str, Bounds> = IndexMap::new();
     let mut areas_twice: IndexMap<&str, i128> = IndexMap::new();
     for (reference, pose) in placements {
@@ -293,7 +402,6 @@ pub fn structure_metrics(scene: &Scene, placements: &Poses) -> StructureMetrics 
     }
     let mut result = StructureMetrics::default();
     let (mut member_total, mut bounds_total) = (0i128, 0i128);
-    let mut seen_rows: IndexSet<Vec<String>> = IndexSet::new();
     for (index, group) in board.placement_groups.iter().enumerate() {
         let members: Vec<&str> =
             group.references.iter().map(String::as_str).filter(|r| placements.contains_key(*r)).collect();
@@ -335,6 +443,71 @@ pub fn structure_metrics(scene: &Scene, placements: &Poses) -> StructureMetrics 
     result.replicas = replica_deviations(board.placement_groups.as_slice(), placements);
     result.replica_count = result.replicas.len() as i64;
     result.replica_deviation_nm = result.replicas.iter().map(|r| r.deviation_nm).sum();
+    result
+}
+
+/// The courtyard box of the placed `members`, or `None` when none is placed.
+fn placed_bounds<'r>(
+    scene: &Scene,
+    placements: &Poses,
+    members: impl IntoIterator<Item = &'r String>,
+) -> Option<Bounds> {
+    members
+        .into_iter()
+        .filter_map(|r| placements.get(r))
+        .fold(None, |b, pose| Some(union(b, point_bounds(&scene.polygon(pose)))))
+}
+
+/// The repeat part of [`structure_metrics`]: the board's repeat classes and
+/// channels, their row sets (leaving out sets already in `group_rows`) and boxes.
+fn repeat_metrics(scene: &Scene, placements: &Poses, group_rows: &IndexSet<Vec<String>>) -> RepeatMetrics {
+    let repeats = scene.repeats();
+    if repeats.is_empty() {
+        return RepeatMetrics::default();
+    }
+    let mut classes: Vec<RepeatClassRows> = repeats
+        .classes
+        .iter()
+        .map(|c| RepeatClassRows {
+            footprint: c.footprint.clone(),
+            value: c.value.clone(),
+            members: c.members.clone(),
+            rows: Vec::new(),
+        })
+        .collect();
+    let mut result = RepeatMetrics::default();
+    let mut seen: IndexSet<Vec<String>> = group_rows.clone();
+    for (class, row) in repeat_row_sets(scene, placements) {
+        let mut key = row.members.clone();
+        key.sort();
+        if !seen.insert(key) {
+            continue;
+        }
+        result.row_set_count += 1;
+        result.row_defect_nm += row.defect_nm;
+        result.orientation_mix += row.orientation_mix;
+        let bounds = placed_bounds(scene, placements, &row.members).expect("placed row");
+        classes[class].rows.push(RepeatRow { set: row, bounds_nm: bounds });
+    }
+    result.class_count = classes.len() as i64;
+    result.member_count = repeats.member_count() as i64;
+    result.classes = classes;
+    result.channels = repeats
+        .channels
+        .iter()
+        .map(|c| ChannelBox {
+            members: c.members.clone(),
+            classes: c.classes.clone(),
+            replica_set: c.replica_set,
+            bounds_nm: placed_bounds(scene, placements, &c.members),
+        })
+        .collect();
+    result.channel_count = result.channels.len() as i64;
+    result.replica_sets = repeats.replica_sets.clone();
+    result.replica_set_count = result.replica_sets.len() as i64;
+    result.hubs = repeats.hubs.clone();
+    result.shared_net_count = repeats.shared_net_count as i64;
+    result.rounds = repeats.rounds as i64;
     result
 }
 
@@ -385,12 +558,12 @@ fn intruders(
 /// the set's footprint and side, then of the set's first member.
 fn for_each_row_set<'p>(
     scene: &Scene,
-    candidates: &'p RowCandidates,
-    group: usize,
+    candidates: &RowCandidates,
+    buckets: &'p [RowBucket],
     placements: &'p Poses,
     mut visit: impl FnMut(&'p str, BoardSide, Vec<&'p str>, (usize, usize)),
 ) {
-    for bucket in candidates.group(group) {
+    for bucket in buckets {
         let placed: Vec<(usize, &str, &Placement)> = bucket
             .members
             .iter()
@@ -482,17 +655,37 @@ fn row_set(scene: &Scene, footprint: &str, side: BoardSide, members: Vec<&str>, 
 /// The row sets of one group, given its [`RowCandidates`] entry, in group
 /// order of their footprint-and-side bucket, then of their first member.
 fn group_row_sets(scene: &Scene, group: usize, placements: &Poses) -> Vec<RowSet> {
+    let candidates = scene.row_candidates();
     let mut rows = Vec::new();
-    for_each_row_set(scene, scene.row_candidates(), group, placements, |footprint, side, members, key| {
+    for_each_row_set(scene, candidates, candidates.group(group), placements, |footprint, side, members, key| {
         rows.push((key, row_set(scene, footprint, side, members, placements)));
     });
     rows.sort_by_key(|(key, _)| *key);
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// Every distinct row set of the placement, in board group order: a set
-/// found in a module and again, with the same members, in its parent module
-/// is listed once.
+/// The row sets of every repeat class with its class index, in class order,
+/// then in the order of their first member (members are in reference order).
+/// Not de-duplicated against group row sets.
+fn repeat_row_sets(scene: &Scene, placements: &Poses) -> Vec<(usize, RowSet)> {
+    let candidates = scene.row_candidates();
+    let mut result = Vec::new();
+    for (class, bucket) in &candidates.repeats {
+        let mut rows = Vec::new();
+        let buckets = std::slice::from_ref(bucket);
+        for_each_row_set(scene, candidates, buckets, placements, |footprint, side, members, key| {
+            rows.push((key, row_set(scene, footprint, side, members, placements)));
+        });
+        rows.sort_by_key(|(key, _)| *key);
+        result.extend(rows.into_iter().map(|(_, row)| (*class, row)));
+    }
+    result
+}
+
+/// Every distinct row set that takes part in placement, in board group order,
+/// then (with [`REPEAT_ROWS_IN_PLACEMENT`]) in repeat class order: a set found
+/// in a module and again, with the same members, in its parent module or in a
+/// repeat class is listed once.
 pub fn row_sets(scene: &Scene, placements: &Poses) -> Vec<RowSet> {
     let candidates = scene.row_candidates();
     let mut seen: IndexSet<Vec<String>> = IndexSet::new();
@@ -500,13 +693,16 @@ pub fn row_sets(scene: &Scene, placements: &Poses) -> Vec<RowSet> {
     if candidates.is_empty() {
         return result;
     }
-    for index in 0..scene.board.placement_groups.len() {
-        for row in group_row_sets(scene, index, placements) {
-            let mut key = row.members.clone();
-            key.sort();
-            if seen.insert(key) {
-                result.push(row);
-            }
+    let mut rows: Vec<RowSet> =
+        (0..scene.board.placement_groups.len()).flat_map(|index| group_row_sets(scene, index, placements)).collect();
+    if REPEAT_ROWS_IN_PLACEMENT {
+        rows.extend(repeat_row_sets(scene, placements).into_iter().map(|(_, row)| row));
+    }
+    for row in rows {
+        let mut key = row.members.clone();
+        key.sort();
+        if seen.insert(key) {
+            result.push(row);
         }
     }
     result
@@ -516,7 +712,7 @@ pub fn row_sets(scene: &Scene, placements: &Poses) -> Vec<RowSet> {
 /// [`StructureMetrics`]): the `fast_score` row term. Zero, after a cached
 /// emptiness check, on a board with no row candidates, and zero inside
 /// [`without_row_structure`].
-pub fn row_defect_nm(scene: &Scene, placements: &Poses) -> i64 {
+pub fn row_defect_nm<'s>(scene: &'s Scene, placements: &'s Poses) -> i64 {
     if !row_structure_enabled() {
         return 0;
     }
@@ -524,20 +720,27 @@ pub fn row_defect_nm(scene: &Scene, placements: &Poses) -> i64 {
     if candidates.is_empty() {
         return 0;
     }
-    let mut seen: Vec<Vec<&str>> = Vec::new();
+    let mut seen: Vec<Vec<&'s str>> = Vec::new();
     let mut total = 0;
-    for index in 0..scene.board.placement_groups.len() {
-        for_each_row_set(scene, candidates, index, placements, |_, _, set, _| {
-            if candidates.shared {
-                let mut key = set.clone();
-                key.sort_unstable();
-                if seen.contains(&key) {
-                    return;
-                }
-                seen.push(key);
+    let mut visit = |set: Vec<&'s str>| {
+        if candidates.shared {
+            let mut key = set.clone();
+            key.sort_unstable();
+            if seen.contains(&key) {
+                return;
             }
-            total += axis_and_defect(placements, &set).1;
-        });
+            seen.push(key);
+        }
+        total += axis_and_defect(placements, &set).1;
+    };
+    for index in 0..scene.board.placement_groups.len() {
+        for_each_row_set(scene, candidates, candidates.group(index), placements, |_, _, set, _| visit(set));
+    }
+    if REPEAT_ROWS_IN_PLACEMENT {
+        for (_, bucket) in &candidates.repeats {
+            let buckets = std::slice::from_ref(bucket);
+            for_each_row_set(scene, candidates, buckets, placements, |_, _, set, _| visit(set));
+        }
     }
     total
 }
