@@ -2,7 +2,8 @@
 //! outline, edge clearance, keepouts (with their height limits) and fixed
 //! parts; a board whose parts would pack within the target utilisation is
 //! left exactly as the pass leaves it; a crowded board spreads into free
-//! area, its modules staying whole and the result the same every run.
+//! area, its modules staying whole and the result the same every run; the
+//! share of the displacement grows continuously with inflation and crowding.
 
 #[path = "../../copper-route/tests/support_routers/boards.rs"]
 mod boards;
@@ -12,7 +13,10 @@ use copper_pcb::board::{ComponentHeight, ComponentPlacementRule, PhysicalBoard, 
 use copper_physical::footprint::PhysicalFootprint;
 use copper_physical::{BoardOutline, BoardSide, PlacementKeepout};
 use copper_place::PlannerOptions;
-use copper_place::density::{Coordinates, DensityGrid, Spreader, without_density_spreading};
+use copper_place::density::{
+    CROWDING_FULL_PPM, Coordinates, DensityGrid, INFLATION_FULL_PPM, INFLATION_START_PPM, Spreader,
+    spread_strength_ppm, without_density_spreading,
+};
 use copper_place::escape::EscapeSpacingModel;
 use copper_place::scene::{Poses, Scene};
 use copper_place::seed::{analytical_place, initial_seed};
@@ -103,12 +107,16 @@ fn analytical(board: &PhysicalBoard, seed: i64) -> Poses {
     analytical_place(&scene, &seeded, &options, &spacing).unwrap()
 }
 
-fn crowding(board: &PhysicalBoard, placed: &Poses) -> i64 {
+fn spreader_at<T>(board: &PhysicalBoard, placed: &Poses, f: impl FnOnce(&Spreader, &Coordinates) -> T) -> T {
     let options = PlannerOptions::default();
     let scene = Scene::new(board, options.policy());
     let fixed: IndexSet<String> = scene.fixed_placements(placed, &options.fixed_references).into_keys().collect();
     let coordinates = coordinates(placed);
-    Spreader::new(&scene, placed, &fixed, &coordinates, &options).crowding_ppm(&coordinates)
+    f(&Spreader::new(&scene, placed, &fixed, &coordinates, &options), &coordinates)
+}
+
+fn crowding(board: &PhysicalBoard, placed: &Poses) -> i64 {
+    spreader_at(board, placed, |spreader, coordinates| spreader.crowding_ppm(coordinates))
 }
 
 #[test]
@@ -159,7 +167,9 @@ fn a_board_whose_parts_pack_within_the_target_is_not_spread() {
     let board = sparse_board();
     for seed in 0..2 {
         let placed = analytical(&board, seed);
-        assert!(crowding(&board, &placed) <= copper_place::density::CROWDING_THRESHOLD_PPM);
+        assert_eq!(crowding(&board, &placed), 0, "seed {seed}");
+        let (strength, _) = spreader_at(&board, &placed, |spreader, at| spreader.strength_ppm(at));
+        assert_eq!(strength, 0, "seed {seed}");
         let plain = without_density_spreading(|| analytical(&board, seed));
         assert_eq!(placed, plain, "seed {seed}");
     }
@@ -211,7 +221,8 @@ fn parts_that_ask_for_little_routing_room_are_not_spread() {
     let fixed: IndexSet<String> = scene.fixed_placements(&placed, &options.fixed_references).into_keys().collect();
     let coordinates = coordinates(&placed);
     let spreader = Spreader::new(&scene, &placed, &fixed, &coordinates, &options);
-    assert!(spreader.inflation_ppm() < copper_place::density::INFLATION_THRESHOLD_PPM, "{}", spreader.inflation_ppm());
+    assert!(spreader.inflation_ppm() <= INFLATION_START_PPM, "{}", spreader.inflation_ppm());
+    assert_eq!(spreader.strength_ppm(&coordinates), (0, None));
     assert_eq!(placed, without_density_spreading(|| analytical(&board, 0)));
 }
 
@@ -252,4 +263,77 @@ fn spread_seeds_on_worker_threads_give_the_sequential_candidates() {
     assert!(none.is_empty());
     assert_eq!(plain, without_density_spreading(|| with_sequential_seeds(plan)).0);
     assert_ne!(plain, parallel);
+}
+
+#[test]
+fn the_share_of_the_displacement_ramps_without_a_step() {
+    // Inflation up to TARGET / PACKING utilisation, or no crowding: nothing moves.
+    assert_eq!(INFLATION_START_PPM, 1_400_000);
+    assert_eq!(spread_strength_ppm(INFLATION_START_PPM, 10 * CROWDING_FULL_PPM), 0);
+    assert_eq!(spread_strength_ppm(10 * INFLATION_FULL_PPM, 0), 0);
+    // Full from both full values on.
+    assert_eq!(spread_strength_ppm(INFLATION_FULL_PPM, CROWDING_FULL_PPM), 1_000_000);
+    assert_eq!(spread_strength_ppm(2 * INFLATION_FULL_PPM, 3 * CROWDING_FULL_PPM), 1_000_000);
+    // Linear in between, the product of the two ramps.
+    let half_inflation = (INFLATION_START_PPM + INFLATION_FULL_PPM) / 2;
+    assert_eq!(spread_strength_ppm(half_inflation, CROWDING_FULL_PPM), 500_000);
+    assert_eq!(spread_strength_ppm(INFLATION_FULL_PPM, CROWDING_FULL_PPM / 4), 250_000);
+    assert_eq!(spread_strength_ppm(half_inflation, CROWDING_FULL_PPM / 2), 250_000);
+    // No step anywhere: a small change of either input changes the share
+    // by at most its proportion of the ramp.
+    let mut previous = 0;
+    for crowding in (0..=2 * CROWDING_FULL_PPM).step_by(1_000) {
+        let share = spread_strength_ppm(INFLATION_FULL_PPM, crowding);
+        assert!(share >= previous && share - previous <= 10_000, "{crowding}: {previous} -> {share}");
+        previous = share;
+    }
+    let mut previous = 0;
+    for inflation in (1_300_000..=1_700_000).step_by(1_000) {
+        let share = spread_strength_ppm(inflation, CROWDING_FULL_PPM);
+        assert!(share >= previous && share - previous <= 10_000, "{inflation}: {previous} -> {share}");
+        previous = share;
+    }
+}
+
+#[test]
+fn the_displacement_shrinks_with_the_strength() {
+    // The crowded board's modules with two-pad parts of growing body: the
+    // routing lanes stay and the courtyards grow, so the inflation falls
+    // (7.2 at 1.6 mm, 1.99 at 4 mm, about 1.44 at 6 mm, 1.31 at 7.2 mm) and
+    // the crowding with it. A seed moves when its strength is above 0, and
+    // the further the stronger: the mean distance from the unspread pass
+    // falls with the strength, to none at strength 0.
+    let mut rows: Vec<(f64, i64, i64, f64)> = Vec::new();
+    for width in [1.6, 4.0, 6.0, 7.2] {
+        let mut board = crowded_board();
+        let part = footprint(
+            "test/two-pad",
+            vec![pad("1", 0.35 - width / 2.0, 0.0, 0.5, 0.6), pad("2", width / 2.0 - 0.35, 0.0, 0.5, 0.6)],
+            width,
+            width / 2.0,
+        );
+        board.footprints.insert(part.name.clone(), part);
+        let plain = without_density_spreading(|| analytical(&board, 0));
+        let (inflation, (strength, _)) =
+            spreader_at(&board, &plain, |spreader, at| (spreader.inflation_ppm(), spreader.strength_ppm(at)));
+        let spread = analytical(&board, 0);
+        let moved = spread
+            .iter()
+            .map(|(r, p)| {
+                let q = &plain[r].position;
+                ((p.position.x_nm - q.x_nm) as f64).hypot((p.position.y_nm - q.y_nm) as f64) / 1e6
+            })
+            .sum::<f64>()
+            / spread.len() as f64;
+        rows.push((width, inflation, strength, moved));
+    }
+    let [full, partial, ramp, none] = rows[..] else { unreachable!() };
+    assert_eq!(full.2, 1_000_000, "{rows:?}");
+    assert!(0 < partial.2 && partial.2 < 1_000_000, "{rows:?}");
+    assert!(
+        INFLATION_START_PPM < ramp.1 && ramp.1 < INFLATION_FULL_PPM && 0 < ramp.2 && ramp.2 < partial.2,
+        "{rows:?}"
+    );
+    assert!(none.1 <= INFLATION_START_PPM && none.2 == 0 && none.3 == 0.0, "{rows:?}");
+    assert!(full.3 > partial.3 && partial.3 > ramp.3 && ramp.3 > 0.0, "{rows:?}");
 }

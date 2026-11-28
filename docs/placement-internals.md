@@ -577,6 +577,18 @@ test of `shapes_clear` there, so the verdict is the same. The cluster
 keepouts and the via-array check read the anchor and owner poses without
 cloning the held placements.
 
+A non-member land of a hard macro via's own net needs no clearance from it,
+but an ordinary via touching the land is via-in-pad, which physical DRC
+rejects (`DRC-VIA-PAD-OVERLAP`, "via-in-pad requires explicit
+qualification"); a filled-and-capped via is qualified for it. Placement's
+macro land check applies the same rule (`lands_meet_macro_copper`), so a
+pose that puts a same-net pad on a macro via is illegal when it is tried,
+not discarded with its whole seed at the macro acceptance preflight. On
+CopperLightgun a spread seed had placed `PWR/F_LOGIC` pad 1 on via 3 of the
+`BATTERY_INPUT/Q_OUTPUT` macro, both on the same net; the check had skipped
+same-net vias altogether. Required via arrays keep their own contact check,
+which exempts the owner land.
+
 
 ## Unrestricted bypass sides
 
@@ -808,23 +820,37 @@ packing is too dense to route while free area elsewhere stays empty
 3. Capacity of a bin: its free area times `TARGET_UTILISATION_PPM` (70 %),
    less the demand of the parts that do not spread where the pass put them
    (fixed parts' routing allowance, region-bound parts' whole demand).
-4. Gate (`Spreader::crowded`), two conditions. Inflation: the movable parts'
-   routing demand over their courtyard area must reach
-   `INFLATION_THRESHOLD_PPM` (1.5); below it the parts ask for little routing
-   room beyond their courtyards and legalization's packing routes. Crowding
-   (`Spreader::crowding_ppm`): the courtyards alone are spread by the
-   look-ahead below to `PACKING_UTILISATION_PPM` (50 %) of the free area,
-   which estimates how legalization would pack them, and the routing demand
-   over capacity there is summed on blocks of two by two bins, in parts per
-   million of the movable demand; it must exceed `CROWDING_THRESHOLD_PPM`
-   (10 %). A seed that passes both is spread (`density_spread:PPM` progress
-   event); any other seed leaves the pass exactly as it was. The plain
-   overflow where the pass leaves the parts says nothing (every board's parts
-   are in piles there, 25 to 60 % overflow on all of them), and the packed
-   estimate alone is noisy: it varies by a factor of two between seeds and
-   put BysseControl's free variant (whose legalized placement has 1.4 %
-   routing overflow) above CopperLightgun's second seed, so the inflation,
-   which does not depend on the seed, decides first.
+4. Strength (`Spreader::strength_ppm`, `spread_strength_ppm`): the share of
+   the spreading displacement a seed gets, the product of two ramps, each 0
+   at its start and 1 from its full value on.
+   - Inflation, a property of the board: the movable parts' routing demand
+     over their courtyard area, ramping from `INFLATION_START_PPM` (1.4) to
+     `INFLATION_FULL_PPM` (1.5). The start is `TARGET_UTILISATION_PPM` over
+     `PACKING_UTILISATION_PPM`: up to it, courtyards packed as legalization
+     packs them ask on average for no more routing room than the target
+     utilisation leaves, so legalization's packing routes.
+   - Crowding (`Spreader::crowding_ppm`), per seed: the courtyards alone are
+     spread by the look-ahead below to `PACKING_UTILISATION_PPM` (50 %) of
+     the free area, which estimates how legalization would pack them, and the
+     routing demand over capacity there is summed on blocks of two by two
+     bins, in parts per million of the movable demand; it ramps from 0 to
+     `CROWDING_FULL_PPM` (10 %).
+
+   A seed at strength 0 (either ramp at 0: on the ladder boards the
+   inflation, or no crowding on nrf52 and hierarchical_board) leaves the
+   pass exactly as it was. Otherwise it is spread as below
+   (`density_spread:CROWDING:STRENGTH` progress event, both in ppm), and
+   each part ends at the pass's own position plus the strength times its
+   spreading displacement; at strength 1 that is the spread position
+   itself. There is no step anywhere: a small change of a board's inflation
+   or a seed's crowding changes how far the parts move by a small amount.
+   The plain overflow where the pass leaves the
+   parts says nothing (every board's parts are in piles there, 25 to 60 %
+   overflow on all of them), and the packed estimate alone does not tell the
+   boards apart: it varies by a factor of two between seeds (CopperLightgun
+   20 % and 9.8 %) and is as high on the asset tracker (24 % and 11 %),
+   whose legalized placement routes, so the inflation, which does not depend
+   on the seed, scales it.
 5. Look-ahead (`Spreader::targets`), SimPL's look-ahead legalization (Kim,
    Lee and Markov, 2012) with the free area as capacity: every bin whose
    demand exceeds its capacity starts a window; windows that touch merge and
@@ -868,6 +894,20 @@ overflow where they had left, and modules spread into rings around empty
 cores. Placement units (rigid clusters and maximum-distance groups) as
 spreading objects: their members sit on one point in the pass, so a unit
 moved as a whole stays a pile.
+
+Also dropped, in place of the strength: spreading without any gate from the
+packed estimate (look-ahead windows of the routing demand where the
+courtyard packing overflows, only the parts in them moving, the others held
+during the spreading rounds), meant to be self-limiting. It is not: the
+look-ahead lays a whole window out again on its lattice however little it
+overflows, and the packed overflow is spread thinly over many bins, so the
+windows merge and nearly every part moves (202 of 218 on BysseControl's free
+variant at 4.6 % crowding). It changed six of the twelve ladder placements,
+all for the worse (asset tracker HPWL 1782 to 2110 mm, crossings 32 to 45;
+`bysse_b` HPWL 5421 to 9392 mm, crossings 297 to 515; full-vertical,
+fx10-bridge, hierarchical_board and `bysse_b2` HPWL up 7 to 30 %), and on
+CopperLightgun gave more crossings (375) and vias (93) than the spreading
+from the pile (310, 77).
 
 ## Row snapping
 

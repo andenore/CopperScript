@@ -650,12 +650,27 @@ pub fn lands_meet_keepout(board: &PhysicalBoard, pose: &Placement, keepout: &Cop
     Ok(false)
 }
 
-/// `_lands_meet_macro_copper`: a non-member's lands violate a hard macro's copper.
+/// `_lands_meet_macro_copper`: a non-member's lands violate a hard macro's
+/// copper: foreign-net copper within the clearance, or an ordinary via of
+/// the land's own net touching it (physical DRC's `DRC-VIA-PAD-OVERLAP`).
 pub fn lands_meet_macro_copper(
     board: &PhysicalBoard,
     pose: &Placement,
     tracks: &[TrackSegment],
     vias: &[Via],
+) -> Result<bool> {
+    lands_meet_listed_copper(board, pose, tracks, vias, true)
+}
+
+/// `lands_meet_macro_copper`, with same-net via contact checked or not.
+/// Required via arrays check it themselves (`lands_touch_required_array`),
+/// exempting their owner land.
+fn lands_meet_listed_copper(
+    board: &PhysicalBoard,
+    pose: &Placement,
+    tracks: &[TrackSegment],
+    vias: &[Via],
+    same_net_contact: bool,
 ) -> Result<bool> {
     if tracks.is_empty() && vias.is_empty() {
         return Ok(false);
@@ -671,7 +686,7 @@ pub fn lands_meet_macro_copper(
             .filter_map(|net| routing.get(net).map(|r| r.clearance_nm.unwrap_or(0)))
             .fold(board.rules.minimum_clearance_nm, i64::max)
     };
-    lands_meet_copper(board, pose, tracks, vias, required, |pad| owners.get(pad).copied())
+    lands_meet_copper(board, pose, tracks, vias, required, |pad| owners.get(pad).copied(), same_net_contact)
 }
 
 /// `lands_meet_macro_copper` against a placed macro with the cache's maps.
@@ -708,7 +723,7 @@ fn lands_meet_placed_macro(
     };
     let owners = cache.owners(board);
     let net_of = |pad: &PadReference| owners.get(pad).map(String::as_str);
-    lands_meet_copper(board, pose, &placed.geometry.tracks, &placed.geometry.vias, required, net_of)
+    lands_meet_copper(board, pose, &placed.geometry.tracks, &placed.geometry.vias, required, net_of, true)
 }
 
 /// `lands_meet_macro_copper` with the clearance a pair of nets requires and
@@ -720,6 +735,7 @@ fn lands_meet_copper<'n>(
     vias: &[Via],
     required: impl Fn(Option<&str>, &str) -> i64,
     net_of: impl Fn(&PadReference) -> Option<&'n str>,
+    same_net_contact: bool,
 ) -> Result<bool> {
     if tracks.is_empty() && vias.is_empty() {
         return Ok(false);
@@ -743,7 +759,19 @@ fn lands_meet_copper<'n>(
         }
         for via in vias {
             let span = via_span(board, via)?;
-            if Some(via.net.as_str()) == net || !layers.iter().any(|l| span.contains(l)) {
+            if !layers.iter().any(|l| span.contains(l)) {
+                continue;
+            }
+            if Some(via.net.as_str()) == net {
+                // Same net: no clearance, but physical DRC rejects an ordinary
+                // via that touches the land (`DRC-VIA-PAD-OVERLAP`: via-in-pad
+                // needs explicit qualification), so placement does too.
+                if same_net_contact
+                    && via.finish != "filled-capped"
+                    && !shapes_clear(&land, &shape(vec![via.position], via.size_nm / 2)?, 1)
+                {
+                    return Ok(true);
+                }
                 continue;
             }
             if !shapes_clear(&land, &shape(vec![via.position], via.size_nm / 2)?, required(net, &via.net))
@@ -886,6 +914,8 @@ impl MacroCache {
                 .copied()
                 .fold(board.rules.minimum_clearance_nm, i64::max)
                 .max(board.rules.minimum_hole_clearance_nm)
+                // A same-net via may not touch a land (1 nm, `lands_meet_copper`).
+                .max(1)
         })
     }
 
@@ -1147,7 +1177,7 @@ fn required_array_lands_clear(cache: &PoseCache<'_>, candidate: &Placement, plac
         for (owner_pad, vias) in cache.required_array_copper(owner)?.iter() {
             for obstacle in &obstacles {
                 if lands_touch_required_array(board, obstacle, owner_pad, vias)?
-                    || lands_meet_macro_copper(board, obstacle, &[], vias)?
+                    || lands_meet_listed_copper(board, obstacle, &[], vias, false)?
                 {
                     return Ok(false);
                 }
@@ -2031,6 +2061,42 @@ mod macro_cache_tests {
             }
         }
         assert!(touching > 0 && touching < 2 * 25 * 57, "the sweep crosses the macro copper's boundary");
+    }
+
+    /// A land of the macro via's own net needs no clearance from it, but an
+    /// ordinary via touching it is via-in-pad, which physical DRC rejects
+    /// (`DRC-VIA-PAD-OVERLAP`); a filled-and-capped via is qualified for it.
+    #[test]
+    fn a_same_net_land_may_not_touch_an_ordinary_macro_via() {
+        let mut board = fixture();
+        // C.1 joins the macro's net; its centre is 0.6 mm from C's origin.
+        board.nets[0].pads.push(PadReference::new("C", "1"));
+        board.nets[1].pads.clear();
+        let cache = MacroCache::default();
+        let anchor = board.placements[0].clone();
+        let placed = cache.placed_macro(&board, 0, &anchor).unwrap();
+        let land_on = |x: f64, board: &PhysicalBoard| {
+            let pose = rotated("C", "cap", x + 0.6, 10.0, 0);
+            let slow = lands_meet_macro_copper(board, &pose, &[], &placed.geometry.vias).unwrap();
+            let fast = lands_meet_placed_macro(board, &MacroCache::default(), &pose, &placed).unwrap();
+            assert_eq!(slow, fast, "x {x}");
+            slow
+        };
+        // The via (0.6 mm) at x = 16 mm; the 0.5 mm land on it, touching
+        // it, and 0.1 mm clear of it.
+        assert!(land_on(16.0, &board));
+        assert!(land_on(16.0 + 0.55 - 0.001, &board));
+        assert!(!land_on(16.0 + 0.55 + 0.1, &board));
+        // Same pose, foreign net: the clearance decides as before.
+        let mut foreign = fixture();
+        foreign.net_routing_rules.clear();
+        assert!(land_on(16.0, &foreign));
+        // Filled and capped: qualified via-in-pad.
+        let mut capped = board.clone();
+        capped.hard_macros[0].vias[0].finish = "filled-capped".to_owned();
+        let placed_capped = MacroCache::default().placed_macro(&capped, 0, &anchor).unwrap();
+        let pose = rotated("C", "cap", 16.6, 10.0, 0);
+        assert!(!lands_meet_macro_copper(&capped, &pose, &[], &placed_capped.geometry.vias).unwrap());
     }
 
     #[test]

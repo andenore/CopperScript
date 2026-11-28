@@ -18,11 +18,15 @@
 //!    plane-net pad a via pitch squared. Capacity is the free area times
 //!    [`TARGET_UTILISATION_PPM`], less the demand of parts that do not move
 //!    (fixed parts' routing allowance, region-bound parts).
-//! 3. Gate: the courtyards alone are spread to [`PACKING_UTILISATION_PPM`] of
-//!    the free area, an estimate of how legalization would pack them; the
+//! 3. Strength: the courtyards alone are spread to [`PACKING_UTILISATION_PPM`]
+//!    of the free area, an estimate of how legalization would pack them; the
 //!    routing demand over capacity there, on blocks of [`CROWDING_BLOCK`]
-//!    bins, is the crowding. Only a seed above [`CROWDING_THRESHOLD_PPM`] is
-//!    spread; every other one is left exactly as the pass leaves it.
+//!    bins, is the crowding. The share of the spreading displacement a seed
+//!    gets ([`spread_strength_ppm`]) ramps with the board's inflation
+//!    (routing demand over courtyard area) from [`INFLATION_START_PPM`] to
+//!    [`INFLATION_FULL_PPM`] and with the crowding from 0 to
+//!    [`CROWDING_FULL_PPM`]; a seed at strength 0 is left exactly as the pass
+//!    leaves it.
 //! 4. Look-ahead (SimPL's look-ahead legalization, Kim, Lee and Markov,
 //!    2012, with capacities from the free area): every bin whose demand
 //!    exceeds its capacity starts a window; windows that touch merge and
@@ -67,14 +71,21 @@ const PIN_LANE_MM: f64 = 6.0;
 pub const PACKING_UTILISATION_PPM: i64 = 500_000;
 
 /// Routing demand over capacity, at the packing that legalization would
-/// reach, above which a board is spread (parts per million of the demand).
-pub const CROWDING_THRESHOLD_PPM: i64 = 100_000;
+/// reach, from which a seed is spread with its full displacement (parts per
+/// million of the demand); below it the displacement shrinks in proportion,
+/// to none without overflow.
+pub const CROWDING_FULL_PPM: i64 = 100_000;
 
 /// The routing demand of the movable parts over their courtyard area, in
-/// parts per million, below which a board is never spread: its parts ask
-/// for little routing room beyond their courtyards, so legalization's
-/// packing routes.
-pub const INFLATION_THRESHOLD_PPM: i64 = 1_500_000;
+/// parts per million, up to which a board is never spread:
+/// [`TARGET_UTILISATION_PPM`] over [`PACKING_UTILISATION_PPM`]. Courtyards
+/// packed as legalization packs them then ask, on average, for no more
+/// routing room than the target utilisation leaves.
+pub const INFLATION_START_PPM: i64 = TARGET_UTILISATION_PPM * 1_000_000 / PACKING_UTILISATION_PPM;
+
+/// The inflation from which a board is spread with its full displacement;
+/// between [`INFLATION_START_PPM`] and it the displacement grows linearly.
+pub const INFLATION_FULL_PPM: i64 = 1_500_000;
 
 /// Side of the square blocks of bins the crowding is measured on.
 const CROWDING_BLOCK: usize = 2;
@@ -100,6 +111,28 @@ pub fn without_density_spreading<T>(f: impl FnOnce() -> T) -> T {
 /// Whether density spreading is on for this thread ([`without_density_spreading`]).
 pub fn density_spreading_enabled() -> bool {
     SPREADING.with(std::cell::Cell::get)
+}
+
+/// The share of the spreading displacement (ppm) for a board's inflation
+/// and a seed's crowding ([`Spreader::strength_ppm`]): the inflation ramp
+/// from [`INFLATION_START_PPM`] to [`INFLATION_FULL_PPM`] times the crowding
+/// ramp from 0 to [`CROWDING_FULL_PPM`]. Continuous in both, 0 without
+/// crowding or at an inflation up to the start.
+pub fn spread_strength_ppm(inflation_ppm: i64, crowding_ppm: i64) -> i64 {
+    let inflation = ramp_ppm(inflation_ppm - INFLATION_START_PPM, INFLATION_FULL_PPM - INFLATION_START_PPM);
+    let crowding = ramp_ppm(crowding_ppm, CROWDING_FULL_PPM);
+    (inflation as i128 * crowding as i128 / 1_000_000) as i64
+}
+
+/// `value` over `full`, clamped to 0 ..= 1, in parts per million.
+fn ramp_ppm(value: i64, full: i64) -> i64 {
+    if value <= 0 {
+        0
+    } else if value >= full {
+        1_000_000
+    } else {
+        (value as i128 * 1_000_000 / full as i128) as i64
+    }
 }
 
 fn mm(value: i64) -> f64 {
@@ -595,15 +628,20 @@ impl Spreader {
         self.inflation_ppm
     }
 
-    /// The crowding when the seed is to be spread: the parts ask for at
-    /// least [`INFLATION_THRESHOLD_PPM`] of their courtyard area and the
-    /// crowding exceeds [`CROWDING_THRESHOLD_PPM`]; `None` otherwise.
-    pub fn crowded(&self, coordinates: &Coordinates) -> Option<i64> {
-        if self.inflation_ppm < INFLATION_THRESHOLD_PPM {
-            return None;
+    /// The share of the spreading displacement this seed gets, in parts per
+    /// million, and its crowding: the product of two ramps, each 0 at its
+    /// start and 1 from its full value on. The inflation ramp runs from
+    /// [`INFLATION_START_PPM`] to [`INFLATION_FULL_PPM`] and depends only on
+    /// the board; the crowding ramp ([`Self::crowding_ppm`]) runs from 0 to
+    /// [`CROWDING_FULL_PPM`]. The crowding is only measured when the
+    /// inflation ramp is above 0 (`None` otherwise).
+    pub fn strength_ppm(&self, coordinates: &Coordinates) -> (i64, Option<i64>) {
+        let inflation = ramp_ppm(self.inflation_ppm - INFLATION_START_PPM, INFLATION_FULL_PPM - INFLATION_START_PPM);
+        if inflation == 0 {
+            return (0, None);
         }
         let crowding = self.crowding_ppm(coordinates);
-        (crowding > CROWDING_THRESHOLD_PPM).then_some(crowding)
+        (spread_strength_ppm(self.inflation_ppm, crowding), Some(crowding))
     }
 
     /// Spread targets of the routing model.

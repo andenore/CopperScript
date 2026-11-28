@@ -464,15 +464,22 @@ pub fn analytical_place(
     }
     // Density: where the parts ask for more than the target utilisation of
     // the free area, descend again with springs to look-ahead spread
-    // positions, stiffer each round (`density`).
-    let crowded = if crate::density::density_spreading_enabled() {
+    // positions, stiffer each round, and keep the strength's share of the
+    // displacement (`density`).
+    let spreading = if crate::density::density_spreading_enabled() {
         let spreader = Spreader::new(scene, source, &fixed, &coordinates, options);
-        spreader.crowded(&coordinates).map(|crowding| (spreader, crowding))
+        match spreader.strength_ppm(&coordinates) {
+            (strength, Some(crowding)) if strength > 0 => Some((spreader, strength, crowding)),
+            _ => None,
+        }
     } else {
         None
     };
-    if let Some((spreader, crowding)) = crowded {
-        scene.progress(&format!("density_spread:{crowding}"));
+    if let Some((spreader, strength, crowding)) = spreading {
+        scene.progress(&format!("density_spread:{crowding}:{strength}"));
+        // The pass's own result; the spreading's displacement from it is
+        // scaled by the strength at the end.
+        let unspread = coordinates.clone();
         for round in 0..SPREAD_ROUNDS {
             let targets = spreader.targets(&coordinates);
             let stiffness = SPREAD_STIFFNESS * (round + 1) as f64 / SPREAD_ROUNDS as f64;
@@ -488,12 +495,20 @@ pub fn analytical_place(
         // The last look-ahead from where the springs left the parts: the
         // descent has ordered them, the look-ahead meets the utilisation.
         let targets = spreader.targets(&coordinates);
+        let share = strength as f64 / 1_000_000.0;
         for reference in &references {
             if fixed.contains(*reference) {
                 continue;
             }
             let mut value = targets[*reference];
             project_coordinate(scene, &source[*reference], &mut value, options);
+            if strength < 1_000_000 {
+                // Part of the way from where the pass left the part: the
+                // displacement shrinks with the need, to none at strength 0.
+                let at = unspread[*reference];
+                value = [at[0] + share * (value[0] - at[0]), at[1] + share * (value[1] - at[1])];
+                project_coordinate(scene, &source[*reference], &mut value, options);
+            }
             coordinates[*reference] = value;
         }
     }

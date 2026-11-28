@@ -84,10 +84,17 @@ fn linear_collision(board: &PhysicalBoard, pose: &Placement, tracks: &[TrackSegm
             let position = |l: CopperLayer| stack.iter().position(|s| *s == l).expect("layer");
             let (a, b) = (position(via.from_layer), position(via.to_layer));
             let span: IndexSet<CopperLayer> = stack[a.min(b)..=a.max(b)].iter().copied().collect();
-            if Some(via.net.as_str()) == net || on.intersection(&span).next().is_none() {
+            if on.intersection(&span).next().is_none() {
                 continue;
             }
             let barrel = RoundedConvexShape::new(vec![via.position], via.size_nm / 2).expect("via");
+            if Some(via.net.as_str()) == net {
+                // An ordinary same-net via may not touch the land (DRC-VIA-PAD-OVERLAP).
+                if via.finish != "filled-capped" && !shapes_clear(&shape, &barrel, 1) {
+                    return true;
+                }
+                continue;
+            }
             let drill = RoundedConvexShape::new(vec![via.position], via.drill_nm / 2).expect("drill");
             if !shapes_clear(&shape, &barrel, clearance(net, &via.net))
                 || !shapes_clear(&shape, &drill, board.rules.minimum_hole_clearance_nm)

@@ -1109,12 +1109,12 @@ dropped term did not:
   into the nearest windows with capacity (on CopperLightgun mostly into the
   grip; the barrel west of the actuator cheek stays empty, its window never
   needed it), where the dropped term's inverse-square push only nudged them.
-- It is gated, per seed, on actual crowding: inflation (routing demand over
-  courtyard area of the movable parts, at least 1.5: CopperLightgun 1.86, the
-  asset tracker 1.16, BysseControl-32 1.28, full-vertical 1.33) and the
-  routing overflow of a courtyard-only look-ahead that stands in for
-  legalization's packing (over 10 %). Every other ladder board places
-  byte-identically.
+- It was gated, per seed, on inflation (routing demand over courtyard area
+  of the movable parts, at least 1.5) and the routing overflow of a
+  courtyard-only look-ahead that stands in for legalization's packing (over
+  10 %). The gate is now a continuous strength; see
+  [Density strength](#density-strength-instead-of-a-gate) below. Every
+  other ladder board places byte-identically.
 
 Measured 2026-11-28 on the frozen copies (current and older source) with
 the project's `build` block, selected candidate, beside other jobs.
@@ -1173,10 +1173,13 @@ hierarchical_board, round-led-ring, nrf52, full-vertical, fx10-bridge,
 led-ring, asset-tracker, BysseControl-32 and the free variants `bysse_b` and
 `bysse_b2` place byte-identically to HEAD (3D model lines aside), so their
 routes are those measured above. Their gate values: inflation below 1.5 on
-the asset tracker, BysseControl-32 and its variants and full-vertical; on
-fx10-bridge and hierarchical_board the inflation is high (few small movable
-parts) but the crowding stays at 0 to 2 %; the other boards have no
-crowding.
+the asset tracker (1.20), the free BysseControl variants (1.24 to 1.31),
+full-vertical (1.32) and fx10-bridge (1.40, crowding 1.6 to 2.2 %); on
+nrf52 (1.41) and hierarchical_board (2.55, few small movable parts) the
+crowding is 0; BysseControl-32, the LED rings and the browser demos have no
+movable part the model counts (inflation 0). (Measured on `d834efaf`'s
+model in the next section's run; the 1.28 to 1.33 quoted above were from an
+earlier demand model.)
 
 Tried and dropped on the way (details in the internals): the crowding
 measure alone as the gate (it changed the asset tracker, HPWL +8 %,
@@ -1185,6 +1188,111 @@ crossings 297 to 477, both routable already); parts sorted by their own
 centre only (`PWR` spread over 85 mm with 97 intruders); momentum carried
 between rounds (modules spread into rings, HPWL +57 %); placement units as
 spreading objects; a diffusion look-ahead.
+
+### Density strength instead of a gate
+
+The gate above was a cliff on two measures, and on CopperLightgun both sat
+at it: the inflation `d834efaf` computes for it is 1.520 (this plan gave
+1.86, measured on an earlier form of the model), 1.3 % over the 1.5
+threshold, and the second
+seed's crowding was 9.8 % against 10 %, so one seed spread and the other did
+not.
+
+Why the gate was needed. Without it, the spreading runs on every board
+whose packed estimate overflows, and that estimate overflows on most:
+crowding per seed is 24 % and 11 % on the asset tracker, 5 to 12 % on
+`bysse_b`, 3 to 8 % on `bysse_b2`, 0.4 to 4.8 % on full-vertical and 1.6 to
+2.2 % on fx10-bridge, against CopperLightgun's 20 % and 9.8 %. Ungated
+(`d834efaf`'s crowding-only build, both seeds spread):
+
+- `bysse_b` (no placement groups, a 230 x 100 mm board with its centre
+  empty): HPWL 5421 to 8143 mm, crossings 297 to 477, estimated vias 105 to
+  145; the escape deficit falls (5.2 to 2.7 mm). The look-ahead starts from
+  the analytical pass's piles, where every board overflows, grows each
+  window until it holds the pile at the target utilisation and lays every
+  pile member out on its lattice; the springs and the final step carry the
+  parts there. The `U_MCU` cluster ends scattered over the empty centre: its
+  decouplers and pull resistors far from the MCU, a column of resistors on a
+  lattice row, a pair of SOIC buffers moved west. The board's legalized
+  placement already has 1.4 % routing overflow; nothing needed room.
+- The asset tracker: HPWL 1782 to 1931 mm, crossings 32 to 39, intrusions 58
+  to 63 (escape deficit 14.1 to 12.9 mm). A large four-pad `PWR` part left
+  the `PWR` box for free area to the west and passives around the regulators
+  were reshuffled. Its parts ask for routing room only 1.20 times their
+  courtyard area.
+
+So the damage is not the demand model over-inflating those boards (their
+inflation, 1.2 to 1.32, is the lowest of all); it is the spreading moving
+parts that need no room, by as much on a lightly overflowing board as on a
+crowded one, because the look-ahead lays out a whole window again whatever
+its overflow.
+
+What changed (`Spreader::strength_ppm`, [placement internals](placement-internals.md#density-spreading)):
+the spreading algorithm is unchanged, and each part ends at the pass's own
+position plus a strength times its spreading displacement. The strength is
+the product of two ramps: the board's inflation from 1.4 (the target over
+the packing utilisation, 0.7 / 0.5: up to it legalization's packing leaves
+the routing room the target asks for) to 1.5, and the seed's crowding from
+0 to 10 %. Both are continuous, so no seed and no board sits on a step;
+strength 1 is exactly the previous spreading, strength 0 exactly no
+spreading.
+
+Measured 2026-11-28 with `plan-layout` (`--candidates 2` to keep both
+seeds in the report) on the frozen copies, beside other jobs:
+
+| Board | Seed | Crowding | Strength (gate before) | HPWL | Crossings | Est. vias | Escape deficit (pairs) | Intrusions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CopperLightgun, current | 0 (selected) | 20.4 % | 1 (spread) | 5205 mm | 310 | 77 | 4.1 mm (6) | 254 |
+| CopperLightgun, current | 1 | 9.8 % | 0.98 (not spread) | 4790 mm (3703) | 342 (337) | 85 (84) | 8.9 mm (12) (10.0 mm, 18) | 266 (341) |
+| CopperLightgun, older | 1 (selected) | 18.6 % | 1 (spread) | 5347 mm | 446 | 111 | 7.4 mm (10) | 342 |
+| CopperLightgun, older | 0 | 17.9 % | 1 (spread) | 4925 mm | 413 | 103 | 12.7 mm (15) | 398 |
+
+Both seeds of both sources are spread and both survive. Seed 1 of the
+current source, spread at full strength, used to fail the hard-macro
+preflight (`DRC-VIA-PAD-OVERLAP`: via 3 of the `BATTERY_INPUT/Q_OUTPUT`
+macro on pad 1 of `PWR/F_LOGIC`, the same net). Placement's macro land check
+skipped same-net vias, which physical DRC rejects as unqualified
+via-in-pad; it now applies the same rule ([internals](placement-internals.md#shared-hard-macro-legality-data)).
+Forcing strength 1 on both seeds with a temporary switch: without the rule
+seed 1 fails exactly so; with it seed 1 places (HPWL 4938 mm, crossings
+352, vias 88, escape deficit 9.4 mm in 14 pairs). At its actual strength,
+0.98, seed 1 does not reach that pose with or without the rule. Every
+ladder placement is unchanged by the rule. The selected placements are
+byte-identical to `d834efaf`'s, so the selected candidate does not change.
+In brackets: seed 1 unspread, as the gate left it. All twelve ladder
+placements (the S6 identity boards with `bysse_b` and `bysse_b2`) are
+byte-identical to `d834efaf`'s: their inflation keeps the strength at 0
+(fx10-bridge 1.398 is just under the ramp's start, nrf52 1.409 is inside it
+but has no crowding).
+
+Route of the current source with this build (`copper build`, the project's
+`build` block, native verification; 2810 s beside two plans and a build):
+101 of 101 ordinary nets routed, `GND` the deferred zone net the native
+fill connects, native DRC passed with 0 violations and 0 unconnected, build
+exit code 0; 6273 mm of copper and 658 vias, the same as `d834efaf`'s
+route of the same placement.
+
+`plan-layout` of the current source with no other job of this work
+running: 545 s (seeds done at 468 and 500 s), against 471 s (394 and 437 s)
+for `d834efaf` earlier in the day. Seed 0 does the same work in both (same
+placement, the spreading unchanged), so most of the difference is the
+machine; the analytical pass with the spreading ends after 4 s in each
+seed.
+
+Tried and dropped: spreading from the packed estimate without any gate,
+only the parts in its routing overflow windows moving (meant to make the
+displacement scale with the overflow). It changed six of the twelve ladder
+placements, all for the worse (asset tracker HPWL 1782 to 2110 mm,
+crossings 32 to 45; `bysse_b` HPWL 5421 to 9392 mm, crossings 297 to 515,
+vias 105 to 168; full-vertical, fx10-bridge, `bysse_b2` and
+hierarchical_board HPWL up 7 to 30 %) and gave CopperLightgun more crossings
+and vias (375, 93) than the spreading from the pile (310, 77): the packed
+overflow is thin and spread over many bins, the windows merge, and a merged
+window is laid out again whole (202 of 218 parts moved on `bysse_b` at
+4.6 % crowding). A decision on global utilisation (movable routing demand
+over the routing capacity of a side) was looked at, not built: it is
+seed-independent, but CopperLightgun's 0.33 is barely above `bysse_b`'s
+0.26.
 
 ## Out of scope
 
