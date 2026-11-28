@@ -14,7 +14,9 @@
 //!    A keepout with a height limit counts with the share of the movable
 //!    courtyard area whose known height fits under it.
 //! 2. Demand: each part's courtyard, plus per connected signal pad a lane of
-//!    one track pitch by [`PIN_LANE_MM`] per two signal layers, plus per
+//!    its net's routing lane (one track pitch for an ordinary net, the
+//!    declared width plus clearance for a wider one, [`crate::net_width`])
+//!    by [`PIN_LANE_MM`] per two signal layers, plus per
 //!    plane-net pad a via pitch squared. Capacity is the free area times
 //!    [`TARGET_UTILISATION_PPM`], less the demand of parts that do not move
 //!    (fixed parts' routing allowance, region-bound parts).
@@ -388,13 +390,14 @@ struct Demand {
 }
 
 /// The area a part asks for: its courtyard, plus for each connected signal
-/// pad a routing lane one track pitch wide and [`PIN_LANE_MM`] long per two
-/// signal layers, and for each plane-net pad one via pitch squared. Spread
-/// over the courtyard's bounding box, widened evenly.
+/// pad a routing lane [`PIN_LANE_MM`] long per two signal layers and as wide
+/// as its net's lane (one track pitch for an ordinary net, the declared width
+/// plus clearance for a wider one), and for each plane-net pad one via pitch
+/// squared. Spread over the courtyard's bounding box, widened evenly.
 fn part_demand(
     scene: &Scene,
     pose: &copper_pcb::board::Placement,
-    pins: &IndexMap<&str, (usize, usize)>,
+    pins: &IndexMap<&str, (usize, usize, i64)>,
     layers: f64,
 ) -> Demand {
     let rules = &scene.board.rules;
@@ -404,9 +407,11 @@ fn part_demand(
     let (x0, y0, x1, y1) = (mm(x0), mm(y0), mm(x1), mm(y1));
     let pitch = mm(rules.default_track_width_nm + rules.minimum_clearance_nm);
     let via_pitch = mm(rules.default_via_size_nm + rules.minimum_clearance_nm);
-    let (signal, plane) = pins.get(pose.reference.as_str()).copied().unwrap_or((0, 0));
-    let area =
-        courtyard_area + signal as f64 * pitch * PIN_LANE_MM * 2.0 / layers + plane as f64 * via_pitch * via_pitch;
+    let (signal, plane, extra) = pins.get(pose.reference.as_str()).copied().unwrap_or((0, 0, 0));
+    // The summed lane width of the signal pads; `+ 0.0` leaves an ordinary
+    // part's product exactly as it was.
+    let lanes = signal as f64 * pitch + mm(extra);
+    let area = courtyard_area + lanes * PIN_LANE_MM * 2.0 / layers + plane as f64 * via_pitch * via_pitch;
     let (w, h) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
     let scale = (area / (w * h)).max(1.0).sqrt();
     Demand { area, offset: ((x0 + x1) / 2.0, (y0 + y1) / 2.0), half: (w * scale / 2.0, h * scale / 2.0) }
@@ -426,20 +431,25 @@ pub fn signal_layers(board: &copper_pcb::board::PhysicalBoard) -> f64 {
     if count == 0 { board.stackup.copper_layers.len().max(1) as f64 } else { (total as f64 / count as f64).max(1.0) }
 }
 
-/// Connected signal pads and plane-net pads per component.
-fn pin_counts<'b>(scene: &Scene<'b>) -> IndexMap<&'b str, (usize, usize)> {
-    let mut counts: IndexMap<&str, (usize, usize)> = IndexMap::new();
-    for net in &scene.board.nets {
+/// Per component: connected signal pads, plane-net pads, and the lane width
+/// its signal pads' nets are declared with beyond the default pitch, summed
+/// (nm; [`crate::net_width`]).
+fn pin_counts<'b>(scene: &Scene<'b>) -> IndexMap<&'b str, (usize, usize, i64)> {
+    let widths = scene.net_widths();
+    let mut counts: IndexMap<&str, (usize, usize, i64)> = IndexMap::new();
+    for (index, net) in scene.board.nets.iter().enumerate() {
         let plane = scene.plane_nets.contains(&net.name);
         if !plane && net.pads.len() < 2 {
             continue;
         }
+        let extra = widths.lanes_nm[index] - widths.default_lane_nm;
         for pad in &net.pads {
-            let entry = counts.entry(pad.component.as_str()).or_insert((0, 0));
+            let entry = counts.entry(pad.component.as_str()).or_insert((0, 0, 0));
             if plane {
                 entry.1 += 1;
             } else {
                 entry.0 += 1;
+                entry.2 += extra;
             }
         }
     }

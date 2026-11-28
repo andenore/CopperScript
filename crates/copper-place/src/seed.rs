@@ -309,6 +309,7 @@ pub fn analytical_place(
         }
     }
     let zone_targets = scene.zone_targets();
+    let widths = scene.net_widths();
     let budgets: IndexMap<usize, f64> = scene
         .length_budgets()
         .nets
@@ -344,7 +345,9 @@ pub fn analytical_place(
                 ys.push(coordinate[1] + offset.1);
             }
             let (gx, gy) = (smooth_span_gradient(&xs, gamma), smooth_span_gradient(&ys, gamma));
-            let mut weight = if scene.plane_nets.contains(&net.name) { 0.25 } else { 1.0 };
+            // A net declared wider than the default track pulls by its width
+            // factor (`net_width`); plane nets by a quarter.
+            let mut weight = if scene.plane_nets.contains(&net.name) { 0.25 } else { widths.factor(net_index) };
             // A net over its routed-length budget pulls harder, in proportion
             // to its half-perimeter over the budget (at most four times).
             if let Some(maximum) = budgets.get(&net_index) {
@@ -495,14 +498,20 @@ pub fn analytical_place(
         // The last look-ahead from where the springs left the parts: the
         // descent has ordered them, the look-ahead meets the utilisation.
         let targets = spreader.targets(&coordinates);
-        let share = strength as f64 / 1_000_000.0;
         for reference in &references {
             if fixed.contains(*reference) {
                 continue;
             }
+            // A part on nets declared wider than the default track moves by
+            // the strength over its mean width factor (`net_width`): the
+            // look-ahead and the pass's position weighted one to the factor
+            // less one, so the series parts of a wide path stay between its
+            // ends. A part with ordinary connections only has factor one.
+            let factor = widths.part_factor(reference);
+            let share = strength as f64 / 1_000_000.0 / factor;
             let mut value = targets[*reference];
             project_coordinate(scene, &source[*reference], &mut value, options);
-            if strength < 1_000_000 {
+            if strength < 1_000_000 || factor > 1.0 {
                 // Part of the way from where the pass left the part: the
                 // displacement shrinks with the need, to none at strength 0.
                 let at = unspread[*reference];

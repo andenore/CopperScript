@@ -2088,6 +2088,12 @@ impl<'p, 'b> Router<'p, 'b> {
     fn open_space(&mut self, spec: &NetSpec) -> &[bool] {
         let width = if spec.neck_width != 0 { spec.neck_width } else { spec.width };
         let clearance = if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance };
+        self.open_space_at(width, clearance)
+    }
+
+    /// Per node, whether it lies in a region free for a `width` track at
+    /// `clearance` of at least the open-space area.
+    fn open_space_at(&mut self, width: i64, clearance: i64) -> &[bool] {
         let key = (width, clearance);
         if !self.open_cache.contains_key(&key) && self.lattice.is_nested() {
             let minimum = 16.max(self.options.open_space_area_nm2.div_euclid(self.pitch * self.pitch)) as f64;
@@ -2136,15 +2142,20 @@ impl<'p, 'b> Router<'p, 'b> {
     }
 
     /// `_reaches_open`: a short flood from `nodes` reaches open space.
+    ///
+    /// The flood moves as the search does: through nodes free at the net's
+    /// full width, and at the neck width only through the breakout region's
+    /// neck nodes (`spec.neck`). Open space is a region open at the full
+    /// width. A probe at the neck width throughout reported a pad as open
+    /// that only a neck longer than the breakout length could leave (a bar
+    /// pad between its package's pins), and the local escape was skipped.
     pub(crate) fn reaches_open(&mut self, nodes: &[i64], spec: &NetSpec, limit: Option<usize>) -> OpenReachOutcome {
         let limit = limit.unwrap_or(self.options.open_flood_limit as usize);
         if nodes.is_empty() {
             return OpenReachOutcome { stop: OpenReachStop::NoSources, visited: 0, limit };
         }
-        let open = self.open_space(spec).to_vec();
-        let width = if spec.neck_width != 0 { spec.neck_width } else { spec.width };
-        let clearance = if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance };
-        let owner = self.rasters.track(width, clearance).0;
+        let open = self.open_space_at(spec.width, spec.clearance).to_vec();
+        let owner = self.rasters.track(spec.width, spec.clearance).0;
         let mut stack: Vec<i64> = nodes.to_vec();
         let mut visited: IndexSet<i64> = nodes.iter().copied().collect();
         while !stack.is_empty() && visited.len() < limit {
@@ -2154,7 +2165,7 @@ impl<'p, 'b> Router<'p, 'b> {
             }
             for (other, _) in self.lattice.neighbours(node, false) {
                 let o = owner[other as usize];
-                if !visited.contains(&other) && (o == FREE || o == spec.nid) {
+                if !visited.contains(&other) && (o == FREE || o == spec.nid || spec.neck.contains(&other)) {
                     visited.insert(other);
                     stack.push(other);
                 }

@@ -112,18 +112,26 @@ pub fn hpwl(scene: &Scene, placements: &Poses) -> Result<i64> {
 ///
 /// Terminal access to a regional zone is its pads' distance from the zone
 /// ([`zone_reach_nm`]), added in full; it is zero on a board whose zones are
-/// all board-wide planes.
+/// all board-wide planes. A net declared wider than the default track counts
+/// its span times its width factor ([`crate::net_width`]).
 pub fn planning_wirelength(scene: &Scene, placements: &Poses) -> Result<i64> {
     Ok(spanning_wirelength(scene, placements)? + zone_reach_nm(scene, placements)?)
 }
 
+/// Plane nets count a quarter of their span; other nets their span times
+/// their declared routing width over the default ([`crate::net_width`]).
 fn spanning_wirelength(scene: &Scene, placements: &Poses) -> Result<i64> {
+    let widths = scene.net_widths();
     let mut total = 0;
     for (index, net) in scene.board.nets.iter().enumerate() {
         let points = net_points(scene, placements, index)?;
         if points.len() >= 2 {
             let span = span(&points);
-            total += if scene.plane_nets.contains(&net.name) { span.div_euclid(4) } else { span };
+            total += if scene.plane_nets.contains(&net.name) {
+                span.div_euclid(4)
+            } else {
+                widths.weighted_span(index, span)
+            };
         }
     }
     Ok(total)

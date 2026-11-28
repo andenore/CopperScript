@@ -50,6 +50,8 @@ pub struct Scene<'a> {
     zone_targets: OnceCell<crate::zone_reach::ZoneTargets>,
     /// The nets with a routed-length budget, derived on first use.
     length_budgets: OnceCell<crate::length_budget::LengthBudgets>,
+    /// Each net's declared routing lane, derived on first use.
+    net_widths: OnceCell<crate::net_width::NetWidths>,
     /// The planner's `progress(stage, seed, seed_count)` observer, and the
     /// seed its phase-level stages report.
     progress: Option<PlacementProgress<'a>>,
@@ -83,6 +85,7 @@ impl<'a> Scene<'a> {
             repeats: OnceCell::new(),
             zone_targets: OnceCell::new(),
             length_budgets: OnceCell::new(),
+            net_widths: OnceCell::new(),
             progress: None,
             seed: Cell::new((0, 0)),
         }
@@ -132,6 +135,11 @@ impl<'a> Scene<'a> {
     /// The board's routed-length budgets (`length_budget::LengthBudgets`), computed once.
     pub fn length_budgets(&self) -> &crate::length_budget::LengthBudgets {
         self.length_budgets.get_or_init(|| crate::length_budget::LengthBudgets::new(self.board))
+    }
+
+    /// The board's declared net lanes (`net_width::NetWidths`), computed once.
+    pub fn net_widths(&self) -> &crate::net_width::NetWidths {
+        self.net_widths.get_or_init(|| crate::net_width::NetWidths::new(self.board, &self.plane_nets))
     }
 
     /// `_rules(board).get(reference)`.

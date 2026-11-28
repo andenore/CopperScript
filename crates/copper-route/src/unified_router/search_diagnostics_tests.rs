@@ -399,10 +399,8 @@ fn open_probe_distinguishes_real_open_region_from_optimistic_flood_cutoff() {
     let board = pad_board(&[("A", &[(3.0, 10.0), (17.0, 10.0)])], 2, vec![]);
     let mut router = router_all(&board, &options());
     let spec = router.specs[0].clone();
-    let key = (
-        if spec.neck_width != 0 { spec.neck_width } else { spec.width },
-        if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance },
-    );
+    // The probe judges open space at the net's full width.
+    let key = (spec.width, spec.clearance);
     let node = xy(&router, 10.0, 10.0);
     router.open_cache.insert(key, vec![true; router.lattice.size as usize]);
     let absent = router.reaches_open(&[], &spec, Some(10));

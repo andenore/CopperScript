@@ -22,6 +22,7 @@ pub mod layout;
 pub mod legalize;
 pub mod length_budget;
 pub mod metrics;
+pub mod net_width;
 pub mod options;
 pub mod planner;
 pub mod power;

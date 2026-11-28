@@ -811,7 +811,9 @@ packing is too dense to route while free area elsewhere stays empty
    area on that side whose known height fits under it; a part of unknown height
    does not fit, as in exact legality.
 2. Demand of a part: its courtyard area, plus per connected signal pad a lane
-   one track pitch (default width plus minimum clearance) wide and
+   as wide as its net's routing lane (one track pitch, default width plus
+   minimum clearance, for an ordinary net; the declared width plus clearance
+   for a wider one, see [Declared net width](#declared-net-width)) and
    `PIN_LANE_MM` (6 mm) long per two signal layers (the mean count of layers
    the board's signal nets may use, dedicated planes and per-net layer limits
    excluded), plus per plane-net pad one via pitch squared. It is spread over
@@ -841,8 +843,9 @@ packing is too dense to route while free area elsewhere stays empty
    pass exactly as it was. Otherwise it is spread as below
    (`density_spread:CROWDING:STRENGTH` progress event, both in ppm), and
    each part ends at the pass's own position plus the strength times its
-   spreading displacement; at strength 1 that is the spread position
-   itself. There is no step anywhere: a small change of a board's inflation
+   spreading displacement (over its width factor for a part on wide nets,
+   [Declared net width](#declared-net-width)); at strength 1 that is the
+   spread position itself for a part with ordinary connections. There is no step anywhere: a small change of a board's inflation
    or a seed's crowding changes how far the parts move by a small amount.
    The plain overflow where the pass leaves the
    parts says nothing (every board's parts are in piles there, 25 to 60 %
@@ -1337,3 +1340,90 @@ the router's tracks start at pad centres and jog onto its grid.
 A board without budgets plans exactly as before. On a board with budgets the
 legalization order changes even when every estimate is within its budget
 (the budgeted parts are scheduled together); the other terms are zero then.
+
+## Declared net width
+
+`copper_place::net_width` lets placement see a net's declared routing width.
+Before it, every net counted alike: the planning wirelength, the analytical
+gradient and the spreading weighted a 2 mm battery net like a 0.18 mm logic
+net, and the density model gave every signal pad one default track pitch.
+
+Lane and factor (`NetWidths`, cached on the `Scene`). A net's lane is its
+widest nonzero routing-rule `width` (the default track width without one), at
+least the board's minimum track width, plus its largest nonzero rule
+clearance, at least the minimum clearance; a net without either is exactly the
+default lane, the default track width plus the minimum clearance (the track
+pitch of the density model and the coarse routing estimate). Lanes below the
+default count as the default. The factor is lane over default lane: on a
+JLCPCB board (0.2 mm default, 0.09 mm clearance) a 1 mm net is 1.09 / 0.29 =
+3.76 default tracks, a 0.3 mm net 1.34. It is the routing room the net takes
+per millimetre in units of an ordinary track, the quantity the density model
+already counts in, so there is one derived factor and no tuned constant.
+
+Pull. The pull factor is the factor, except for plane nets (quartered span,
+as before) and supply-domain nets (`supply` declarations), whose pull factor
+is one: the power-domain term pulls those ([supply-domain
+placement](#supply-domain-placement)), normalised per consumer so that a
+large rail does not overwhelm the signals, and a width factor on a rail's
+bounding box undoes that normalisation. On the free BysseControl variant
+`bysse_b` the 17-pad 1 mm `V5` rail pulled by its factor moved the drivers
+together: crossings 297 to 338, estimated vias 105 to 117; with supply nets
+excluded the variant plans as before. The pull factor enters:
+
+- `planning_wirelength`: the net's span times its factor (exact integer,
+  `span * lane / default lane`), so `fast_score`, refinement, cluster
+  refinement, escape spacing, row snapping and the candidate ranking
+  (`weighted_wire_length_nm`) see it. `half_perimeter_wire_length_nm` stays
+  the unweighted measure.
+- The analytical pass: the net's smooth span gradient times its factor,
+  together with the length-budget factor.
+- Density spreading: a part moves by the strength over its part factor, the
+  mean pull factor over its connected signal pads
+  (`NetWidths::part_factor`), that is the look-ahead and the pass's own
+  position weighted one to the factor less one. The look-ahead places parts
+  by their order along each cut, not by their nets, so a part whose wide
+  path runs along the bottom of a pile is laid out with the rest of that
+  edge, into whatever free area lies beyond it; the share keeps it near the
+  line between its path's ends. A part with ordinary connections has factor
+  one and moves as before.
+
+Demand. In the density model each connected signal pad's routing lane is its
+net's lane wide instead of one default pitch (supply nets included: the
+copper is as wide whatever pulls the net); plane-net pads keep their via
+pitch. This raises the inflation of boards with wide nets.
+
+Escape spacing already used each net's rule width and clearance for its
+depth and transit lanes; it is unchanged. Two-terminal passives still demand
+no via banks. Legalization's adjacency weights and ordering are unchanged.
+
+A board whose nets are all declared at or below the default lane (no rule,
+or a narrower one) plans exactly as before: every factor is one and every
+expression reduces to the old one.
+
+### Hard-macro copper, mechanical holes and other macros' reservations
+
+A hard macro's tracks and vias move with its anchor. Placement checked them
+against other parts' lands but not against the board's mechanical holes and
+slots, which physical DRC does (`DRC-HOLE-CLEARANCE`, and
+`DRC-DRILL-SPACING` for a via drill): a pose that put macro copper on a slot
+was only caught by the macro acceptance preflight, which discards the whole
+seed. The legality check now rejects an anchor pose whose macro copper
+(tracks as capsules, vias at their copper diameter) comes within the hole
+clearance of a mechanical hole or slot; the result is cached with the
+macro's copper per anchor pose. On the frozen CopperLightgun copy with
+width-aware placement, seed 1 had placed `RECOIL/U_DRIVER`'s macro with via
+42 on the `RECOIL_KEY_REAR` slot and was discarded at the preflight.
+
+The same gap existed between macros: placement kept a macro's protected
+regions clear of other parts' courtyards, but not of another macro's tracks
+and vias, which hard-macro acceptance rejects as a hard error ("hard-macro
+copper intrudes into another macro reservation", raised in the global stage
+after placement, so the whole route failed). When the candidate is a macro's
+anchor, legality now also rejects the pose if its tracks or vias meet a
+placed macro's protected regions, or that macro's copper meets its own,
+with the predicate acceptance uses (`hard_macros::copper_meets_regions`:
+tracks on a region's layer, vias spanning one, 1 nm). Disjoint bounding
+boxes skip the exact test. Macro polygons are not checked there; acceptance
+still checks them. The
+width-aware placement of the CopperLightgun `board_r2` source reached such a
+pose and failed this way before the check.
