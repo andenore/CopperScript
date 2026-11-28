@@ -671,10 +671,63 @@ pub fn lands_meet_macro_copper(
             .filter_map(|net| routing.get(net).map(|r| r.clearance_nm.unwrap_or(0)))
             .fold(board.rules.minimum_clearance_nm, i64::max)
     };
+    lands_meet_copper(board, pose, tracks, vias, required, |pad| owners.get(pad).copied())
+}
+
+/// `lands_meet_macro_copper` against a placed macro with the cache's maps.
+/// When the lands' bounds stay farther than the largest required clearance
+/// from all of the macro's copper, every pair passes its own bounds test in
+/// `shapes_clear`, so the verdict is `false` without visiting the pairs.
+fn lands_meet_placed_macro(
+    board: &PhysicalBoard,
+    cache: &MacroCache,
+    pose: &Placement,
+    placed: &PlacedMacro,
+) -> Result<bool> {
+    let Some(copper) = placed.copper_bounds else { return Ok(false) };
+    let lands = land_shapes(board, pose);
+    if let Some(first) = lands.first() {
+        let mut reach = first.1.bounds;
+        for (_, land) in &lands[1..] {
+            reach.min_x = reach.min_x.min(land.bounds.min_x);
+            reach.min_y = reach.min_y.min(land.bounds.min_y);
+            reach.max_x = reach.max_x.max(land.bounds.max_x);
+            reach.max_y = reach.max_y.max(land.bounds.max_y);
+        }
+        if !reach.intersects_expanded(copper, cache.largest_clearance(board)) {
+            return Ok(false);
+        }
+    }
+    let clearances = cache.clearances(board);
+    let required = |first: Option<&str>, second: &str| {
+        [first, Some(second)]
+            .into_iter()
+            .flatten()
+            .filter_map(|net| clearances.get(net).copied())
+            .fold(board.rules.minimum_clearance_nm, i64::max)
+    };
+    let owners = cache.owners(board);
+    let net_of = |pad: &PadReference| owners.get(pad).map(String::as_str);
+    lands_meet_copper(board, pose, &placed.geometry.tracks, &placed.geometry.vias, required, net_of)
+}
+
+/// `lands_meet_macro_copper` with the clearance a pair of nets requires and
+/// each pad's net given.
+fn lands_meet_copper<'n>(
+    board: &PhysicalBoard,
+    pose: &Placement,
+    tracks: &[TrackSegment],
+    vias: &[Via],
+    required: impl Fn(Option<&str>, &str) -> i64,
+    net_of: impl Fn(&PadReference) -> Option<&'n str>,
+) -> Result<bool> {
+    if tracks.is_empty() && vias.is_empty() {
+        return Ok(false);
+    }
     let stack = &board.stackup.copper_layers;
     let side = side_layer(pose.side);
     for (pad, land) in land_shapes(board, pose) {
-        let net = owners.get(&PadReference::new(&pose.reference, &pad.number)).copied();
+        let net = net_of(&PadReference::new(&pose.reference, &pad.number));
         let layers: Vec<CopperLayer> = if pad.kind == PadKind::Smd { vec![side] } else { stack.clone() };
         for track in tracks {
             if layers.contains(&track.layer)
@@ -783,6 +836,102 @@ fn memoized<T>(memo: &PoseMemo<T>, pose: &Placement, compute: impl FnOnce() -> R
     let value = Rc::new(compute()?);
     memo.borrow_mut().insert(pose.reference.clone(), (pose.clone(), value.clone()));
     Ok(value)
+}
+
+/// A hard macro's copper at one anchor pose, with the bounds of all of it.
+struct PlacedMacro {
+    geometry: copper_pcb::hard_macros::MacroGeometry,
+    /// The union of the track and via shapes' bounds (vias at the larger of
+    /// copper and drill); `None` without tracks or vias.
+    copper_bounds: Option<copper_physical::Bounds>,
+}
+
+/// What a [`Checker`]'s hard-macro checks reuse between checks: board-derived
+/// maps, and each macro's copper at the anchor pose last asked about. Every
+/// entry is a function of the board (a macro's copper of its anchor's pose),
+/// so reusing it changes no verdict; it only avoids rebuilding the same data
+/// for every macro of every check. It owns its data so the checker keeps its
+/// lifetime variance.
+#[derive(Default)]
+struct MacroCache {
+    /// Each net's routing clearance, the last rule of a net winning.
+    clearances: OnceCell<IndexMap<String, i64>>,
+    /// Each pad's net, the last net of a pad winning.
+    owners: OnceCell<IndexMap<PadReference, String>>,
+    largest: OnceCell<i64>,
+    /// Per hard macro: its cluster's index and member references.
+    members: OnceCell<Vec<(usize, IndexSet<String>)>>,
+    macros: RefCell<IndexMap<usize, (Placement, Rc<PlacedMacro>)>>,
+}
+
+impl MacroCache {
+    fn clearances(&self, board: &PhysicalBoard) -> &IndexMap<String, i64> {
+        self.clearances.get_or_init(|| {
+            board.net_routing_rules.iter().map(|r| (r.net.clone(), r.clearance_nm.unwrap_or(0))).collect()
+        })
+    }
+
+    fn owners(&self, board: &PhysicalBoard) -> &IndexMap<PadReference, String> {
+        self.owners.get_or_init(|| {
+            board.nets.iter().flat_map(|n| n.pads.iter().map(|p| (p.clone(), n.name.clone()))).collect()
+        })
+    }
+
+    /// The largest clearance between a land and macro copper: the board
+    /// minimum, every net's routing clearance and the hole clearance.
+    fn largest_clearance(&self, board: &PhysicalBoard) -> i64 {
+        *self.largest.get_or_init(|| {
+            self.clearances(board)
+                .values()
+                .copied()
+                .fold(board.rules.minimum_clearance_nm, i64::max)
+                .max(board.rules.minimum_hole_clearance_nm)
+        })
+    }
+
+    /// Each hard macro's cluster index and member set, in `board.hard_macros` order.
+    fn members(&self, board: &PhysicalBoard) -> &[(usize, IndexSet<String>)] {
+        self.members.get_or_init(|| {
+            board
+                .hard_macros
+                .iter()
+                .map(|hard| {
+                    let index =
+                        board.rigid_clusters.iter().position(|c| c.name == hard.cluster).expect("macro cluster");
+                    (index, board.rigid_clusters[index].members.iter().map(|m| m.reference.clone()).collect())
+                })
+                .collect()
+        })
+    }
+
+    /// `resolved_macro_geometry` of hard macro `index` with its anchor at `anchor`.
+    fn placed_macro(&self, board: &PhysicalBoard, index: usize, anchor: &Placement) -> Result<Rc<PlacedMacro>> {
+        if let Some((held, value)) = self.macros.borrow().get(&index)
+            && held == anchor
+        {
+            return Ok(value.clone());
+        }
+        let hard = &board.hard_macros[index];
+        let key = board.rigid_clusters[self.members(board)[index].0].anchor_reference.clone();
+        let poses: Poses = [(key, anchor.clone())].into_iter().collect();
+        let geometry = resolved_macro_geometry(board, hard, &poses)?;
+        let mut boxes: Vec<copper_physical::Bounds> = Vec::new();
+        for track in &geometry.tracks {
+            boxes.push(shape(vec![track.start, track.end], track.width_nm / 2)?.bounds);
+        }
+        for via in &geometry.vias {
+            boxes.push(shape(vec![via.position], via.size_nm.max(via.drill_nm) / 2)?.bounds);
+        }
+        let copper_bounds = (!boxes.is_empty()).then(|| copper_physical::Bounds {
+            min_x: boxes.iter().map(|b| b.min_x).min().expect("boxes"),
+            min_y: boxes.iter().map(|b| b.min_y).min().expect("boxes"),
+            max_x: boxes.iter().map(|b| b.max_x).max().expect("boxes"),
+            max_y: boxes.iter().map(|b| b.max_y).max().expect("boxes"),
+        });
+        let value = Rc::new(PlacedMacro { geometry, copper_bounds });
+        self.macros.borrow_mut().insert(index, (anchor.clone(), value.clone()));
+        Ok(value)
+    }
 }
 
 /// Board-derived maps and per-pose geometry for the hole and via-array checks.
@@ -973,14 +1122,28 @@ fn required_array_lands_clear(cache: &PoseCache<'_>, candidate: &Placement, plac
     if owners.is_empty() {
         return Ok(true);
     }
-    let mut poses = placed.clone();
-    poses.insert(candidate.reference.clone(), candidate.clone());
     for reference in owners {
-        let Some(owner) = poses.get(*reference) else { continue };
+        // The poses are `placed` with the candidate's entry set to the candidate.
+        let owner = if *reference == candidate.reference {
+            candidate
+        } else {
+            match placed.get(*reference) {
+                Some(owner) => owner,
+                None => continue,
+            }
+        };
         // Moving an owner must recheck every held neighbor; moving a neighbor
         // only needs its own lands checked against each held owner's array.
-        let obstacles: Vec<&Placement> =
-            if *reference == candidate.reference { poses.values().collect() } else { vec![candidate] };
+        let obstacles: Vec<&Placement> = if *reference == candidate.reference {
+            placed
+                .iter()
+                .filter(|(key, _)| **key != candidate.reference)
+                .map(|(_, pose)| pose)
+                .chain(std::iter::once(candidate))
+                .collect()
+        } else {
+            vec![candidate]
+        };
         for (owner_pad, vias) in cache.required_array_copper(owner)?.iter() {
             for obstacle in &obstacles {
                 if lands_touch_required_array(board, obstacle, owner_pad, vias)?
@@ -1115,6 +1278,8 @@ pub struct Checker<'a> {
     internal_gaps: IndexMap<(&'a str, &'a str), i64>,
     corridors: std::cell::OnceCell<Result<Vec<ReservedCorridor>>>,
     automatic: std::cell::OnceCell<Result<Vec<ReservedCorridor>>>,
+    /// Hard-macro data shared by every check of this checker.
+    macros: MacroCache,
 }
 
 impl<'a> Checker<'a> {
@@ -1143,6 +1308,7 @@ impl<'a> Checker<'a> {
             internal_gaps,
             corridors: std::cell::OnceCell::new(),
             automatic: std::cell::OnceCell::new(),
+            macros: MacroCache::default(),
         }
     }
 
@@ -1289,20 +1455,25 @@ impl<'a> Checker<'a> {
             }
         }
         if !board.hard_macros.is_empty() {
-            let mut macro_poses = placed.clone();
-            macro_poses.insert(candidate.reference.clone(), candidate.clone());
-            for hard in &board.hard_macros {
-                let cluster = board.rigid_clusters.iter().find(|c| c.name == hard.cluster).expect("macro cluster");
-                if !macro_poses.contains_key(&cluster.anchor_reference) {
-                    continue;
-                }
-                let members: IndexSet<&str> = cluster.members.iter().map(|m| m.reference.as_str()).collect();
+            for (index, (cluster, members)) in self.macros.members(board).iter().enumerate() {
+                let cluster = &board.rigid_clusters[*cluster];
+                // The macro's frame is its anchor's pose: the candidate's when
+                // it is the anchor, else the held one.
+                let anchor = if candidate.reference == cluster.anchor_reference {
+                    candidate
+                } else {
+                    match placed.get(&cluster.anchor_reference) {
+                        Some(anchor) => anchor,
+                        None => continue,
+                    }
+                };
                 let outsiders: Vec<&Placement> = if members.contains(candidate.reference.as_str()) {
                     placed.iter().filter(|(r, _)| !members.contains(r.as_str())).map(|(_, p)| p).collect()
                 } else {
                     vec![candidate]
                 };
-                let geometry = resolved_macro_geometry(board, hard, &macro_poses)?;
+                let placed_macro = self.macros.placed_macro(board, index, anchor)?;
+                let geometry = &placed_macro.geometry;
                 for region in &geometry.regions {
                     for outsider in &outsiders {
                         if region.layers.contains(&side_layer(outsider.side))
@@ -1313,7 +1484,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 for outsider in &outsiders {
-                    if lands_meet_macro_copper(board, outsider, &geometry.tracks, &geometry.vias)? {
+                    if lands_meet_placed_macro(board, &self.macros, outsider, &placed_macro)? {
                         return Ok(false);
                     }
                 }
@@ -1348,9 +1519,10 @@ impl<'a> Checker<'a> {
             Some(keepouts) => keepouts,
             None if board.rigid_clusters.is_empty() => &[],
             None => {
-                let mut macro_poses = placed.clone();
-                macro_poses.insert(candidate.reference.clone(), candidate.clone());
-                resolved = resolved_cluster_keepouts(board, &macro_poses);
+                // The anchors' poses: `placed` with the candidate's entry set to the candidate.
+                resolved = copper_pcb::keepouts::resolved_cluster_keepouts_by(board, |reference| {
+                    if reference == candidate.reference { Some(candidate) } else { placed.get(reference) }
+                });
                 &resolved[..]
             }
         };
@@ -1771,4 +1943,108 @@ pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) ->
         unique.push("pose violates a represented physical constraint".to_owned());
     }
     Ok(unique)
+}
+
+#[cfg(test)]
+#[path = "../../copper-route/tests/support_routers/boards.rs"]
+mod test_boards;
+
+#[cfg(test)]
+mod macro_cache_tests {
+    use super::test_boards::*;
+    use super::*;
+    use copper_physical::CopperLayer::{Back, Front};
+    use copper_physical::footprint::footprint_geometry_digest;
+
+    /// A one-pad anchor `A` carrying a macro with a track and a via, and a
+    /// two-pad part `C` to move around it.
+    fn fixture() -> PhysicalBoard {
+        let fp = one_pad();
+        let cap = footprint("cap", vec![pad("1", -0.6, 0.0, 0.5, 0.5), pad("2", 0.6, 0.0, 0.5, 0.5)], 1.8, 1.0);
+        let mut board = board(
+            "macro-cache",
+            40.0,
+            30.0,
+            vec![fp.clone(), cap.clone()],
+            vec![placement("A", &fp.name, 10.0, 10.0), placement("C", &cap.name, 30.0, 20.0)],
+            vec![net("A_NET", &[("A", "1")]), net("C_NET", &[("C", "1")]), net("GND", &[("C", "2")])],
+        );
+        let mut wide = rule("A_NET");
+        wide.clearance_nm = Some(mm(0.4));
+        board.net_routing_rules.push(wide);
+        board.rigid_clusters.push(RigidPlacementCluster {
+            name: "A".to_owned(),
+            anchor_reference: "A".to_owned(),
+            anchor_pad: None,
+            members: vec![
+                RigidPlacementMember::new(
+                    "A",
+                    &fp.name,
+                    &footprint_geometry_digest(&fp),
+                    pt(0.0, 0.0),
+                    &Decimal::from_i64(0),
+                )
+                .unwrap(),
+            ],
+            source: "macro cache regression".to_owned(),
+            allowed_rotations: vec![Decimal::from_i64(0)],
+            keepouts: Vec::new(),
+            internal_clearance_nm: None,
+            edge_openings: Vec::new(),
+        });
+        board.hard_macros.push(PhysicalHardMacro {
+            cluster: "A".to_owned(),
+            asset_sha256: "a".repeat(64),
+            tracks: vec![track("A_NET", (0.0, 0.0), (6.0, 0.0), 0.3, Front)],
+            vias: vec![via("A_NET", (6.0, 0.0), 0.6, 0.3, Front, Back)],
+            ports: Vec::new(),
+            protected_regions: Vec::new(),
+            required_layers: vec![Front],
+            pad_bindings: vec![(PadReference::new("A", "1"), "A_NET".to_owned())],
+            isolated_pads: Vec::new(),
+            zones: Vec::new(),
+            plane_returns: Vec::new(),
+            polygons: Vec::new(),
+            width_contracts: Vec::new(),
+        });
+        board
+    }
+
+    #[test]
+    fn placed_macro_check_matches_the_pairwise_check() {
+        let board = fixture();
+        let cache = MacroCache::default();
+        let anchor = board.placements[0].clone();
+        let mut touching = 0;
+        for angle in [0, 90] {
+            for dy in -12..=12 {
+                for dx in -16..=40 {
+                    let mut pose = rotated("C", "cap", 10.0 + dx as f64 * 0.25, 10.0 + dy as f64 * 0.25, angle);
+                    pose.side = BoardSide::Front;
+                    let placed = cache.placed_macro(&board, 0, &anchor).unwrap();
+                    let fast = lands_meet_placed_macro(&board, &cache, &pose, &placed).unwrap();
+                    let slow =
+                        lands_meet_macro_copper(&board, &pose, &placed.geometry.tracks, &placed.geometry.vias).unwrap();
+                    assert_eq!(fast, slow, "{pose:?}");
+                    touching += usize::from(slow);
+                }
+            }
+        }
+        assert!(touching > 0 && touching < 2 * 25 * 57, "the sweep crosses the macro copper's boundary");
+    }
+
+    #[test]
+    fn a_reused_checker_gives_the_verdicts_of_fresh_ones() {
+        let board = fixture();
+        let reused = Checker::new(&board, Policy::default());
+        let anchors = [placement("A", "test/one-pad", 10.0, 10.0), placement("A", "test/one-pad", 20.0, 12.0)];
+        for anchor in &anchors {
+            let held: Poses = [("A".to_owned(), anchor.clone())].into_iter().collect();
+            for dx in -8..=32 {
+                let pose = placement("C", "cap", 10.0 + dx as f64 * 0.5, 10.5);
+                let fresh = Checker::new(&board, Policy::default()).legal(&pose, &held, None).unwrap();
+                assert_eq!(reused.legal(&pose, &held, None).unwrap(), fresh, "{pose:?} with {anchor:?}");
+            }
+        }
+    }
 }

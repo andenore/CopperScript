@@ -244,7 +244,6 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
         }
         accepted.insert(reference.clone(), pose.clone());
     }
-    let spacing = EscapeSpacingModel::new(&scene, options.escape_margin_nm, options.escape_transit_lanes)?;
     let seeds = options.seed_count.unwrap_or(2.max(options.candidate_count));
     let mut attempts: Vec<Candidate> = Vec::new();
     let mut closest_rejected: Option<(i64, i64, Poses)> = None;
@@ -266,58 +265,8 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
             });
         }
     };
-    for seed in 0..seeds {
-        scene.progress_at("analytical", seed, seeds);
-        let continuous = initial_seed(&scene, &placements, options, seed)?;
-        let continuous = analytical_place(&scene, &continuous, options, &spacing)?;
-        let (mut outcome, replication) = run_seed(&scene, &placements, &continuous, options, &spacing, seed, true)?;
-        if let Some(mut report) = replication {
-            // A replicated seed must not be worse on the hard terms than the
-            // unreplicated path: when it failed, or its replicated members
-            // take part in an escape deficit, run the seed without
-            // replication and keep that result if it is better.
-            let attributable = match &outcome {
-                SeedOutcome::Candidate { poses, .. } => spacing
-                    .channels(poses, false)
-                    .iter()
-                    .filter(|c| report.members.contains(&c.left) || report.members.contains(&c.right))
-                    .map(|c| c.deficit_nm())
-                    .sum::<i64>(),
-                _ => 0,
-            };
-            let failed = !matches!(outcome, SeedOutcome::Candidate { .. });
-            if !report.members.is_empty() && (failed || attributable > 0) {
-                scene.progress("channel_replication_check");
-                let (plain, _) = run_seed(&scene, &placements, &continuous, options, &spacing, seed, false)?;
-                let reason = match (&outcome, &plain) {
-                    (SeedOutcome::Candidate { metrics: kept, .. }, SeedOutcome::Candidate { metrics: other, .. }) => {
-                        let hard = |m: &PlacementMetrics| [m.constraint_penalty_nm, m.escape_channel_deficit_nm];
-                        let (a, b) = (hard(other), hard(kept));
-                        let better = a[0] < b[0] || (a[0] == b[0] && b[1] - a[1] >= ESCAPE_TIE_NM);
-                        better
-                            .then(|| format!("escape deficit {} nm replicated against {} nm unreplicated", b[1], a[1]))
-                    }
-                    (_, SeedOutcome::Candidate { .. }) => {
-                        Some("the replicated seed found no legal candidate".to_owned())
-                    }
-                    _ => None,
-                };
-                if let Some(reason) = reason {
-                    report.report.unreplicated = Some(reason);
-                    for set in &mut report.report.sets {
-                        set.fallen_back += set.applied;
-                        set.applied = 0;
-                    }
-                    outcome = plain;
-                } else if failed {
-                    // Neither path found a candidate: report today's failure.
-                    outcome = plain;
-                }
-            }
-            if let SeedOutcome::Candidate { metrics, .. } = &mut outcome {
-                metrics.structure.repeats.replication = report.report;
-            }
-        }
+    let outcomes = seed_outcomes(&scene, &placements, options, seeds)?;
+    for (seed, outcome) in (0..seeds).zip(outcomes) {
         match outcome {
             SeedOutcome::LegalizationFailed { failure, targets } => {
                 remember(seed, &failure, &targets);
@@ -422,6 +371,194 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
     Ok(frontier)
 }
 
+/// One seed's pipeline from its initial seed: analytical placement,
+/// [`run_seed`], and the unreplicated rerun when replication made it worse.
+fn seed_outcome(
+    scene: &Scene,
+    placements: &Poses,
+    options: &PlannerOptions,
+    spacing: &EscapeSpacingModel,
+    seed: i64,
+    seeds: i64,
+) -> Result<SeedOutcome> {
+    scene.progress_at("analytical", seed, seeds);
+    let continuous = initial_seed(scene, placements, options, seed)?;
+    let continuous = analytical_place(scene, &continuous, options, spacing)?;
+    let (mut outcome, replication) = run_seed(scene, placements, &continuous, options, spacing, seed, true)?;
+    if let Some(mut report) = replication {
+        // A replicated seed must not be worse on the hard terms than the
+        // unreplicated path: when it failed, or its replicated members
+        // take part in an escape deficit, run the seed without
+        // replication and keep that result if it is better.
+        let attributable = match &outcome {
+            SeedOutcome::Candidate { poses, .. } => spacing
+                .channels(poses, false)
+                .iter()
+                .filter(|c| report.members.contains(&c.left) || report.members.contains(&c.right))
+                .map(|c| c.deficit_nm())
+                .sum::<i64>(),
+            _ => 0,
+        };
+        let failed = !matches!(outcome, SeedOutcome::Candidate { .. });
+        if !report.members.is_empty() && (failed || attributable > 0) {
+            scene.progress("channel_replication_check");
+            let (plain, _) = run_seed(scene, placements, &continuous, options, spacing, seed, false)?;
+            let reason = match (&outcome, &plain) {
+                (SeedOutcome::Candidate { metrics: kept, .. }, SeedOutcome::Candidate { metrics: other, .. }) => {
+                    let hard = |m: &PlacementMetrics| [m.constraint_penalty_nm, m.escape_channel_deficit_nm];
+                    let (a, b) = (hard(other), hard(kept));
+                    let better = a[0] < b[0] || (a[0] == b[0] && b[1] - a[1] >= ESCAPE_TIE_NM);
+                    better.then(|| format!("escape deficit {} nm replicated against {} nm unreplicated", b[1], a[1]))
+                }
+                (_, SeedOutcome::Candidate { .. }) => Some("the replicated seed found no legal candidate".to_owned()),
+                _ => None,
+            };
+            if let Some(reason) = reason {
+                report.report.unreplicated = Some(reason);
+                for set in &mut report.report.sets {
+                    set.fallen_back += set.applied;
+                    set.applied = 0;
+                }
+                outcome = plain;
+            } else if failed {
+                // Neither path found a candidate: report today's failure.
+                outcome = plain;
+            }
+        }
+        if let SeedOutcome::Candidate { metrics, .. } = &mut outcome {
+            metrics.structure.repeats.replication = report.report;
+        }
+    }
+    Ok(outcome)
+}
+
+thread_local! {
+    static SEQUENTIAL_SEEDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Test hook, not a user option: run `f` with this thread's seeds run one
+/// after another on it, as before seeds ran on worker threads.
+#[doc(hidden)]
+pub fn with_sequential_seeds<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SEQUENTIAL_SEEDS.with(|sequential| sequential.set(self.0));
+        }
+    }
+    let _restore = Restore(SEQUENTIAL_SEEDS.with(|sequential| sequential.replace(true)));
+    f()
+}
+
+/// Stack of a seed worker thread, as the `copper` binary gives its command
+/// thread: the placement pipeline is deep in unoptimized builds.
+const SEED_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// A stage observer on a worker thread: forwards `(stage, seed, seed_count)`
+/// to the calling thread, which owns the real observer.
+struct ForwardStages(std::sync::mpsc::Sender<(String, i64, i64)>);
+
+impl crate::scene::StageSink for ForwardStages {
+    fn stage(&self, stage: &str, seed: i64, seed_count: i64) {
+        let _ = self.0.send((stage.to_owned(), seed, seed_count));
+    }
+}
+
+/// Every seed's outcome, in seed order. Seeds are independent: each starts
+/// from the same source poses with its own seed number, and nothing one seed
+/// computes reaches another (a scene's caches only memoise functions of the
+/// board and the poses asked about). So they run on worker threads, at most
+/// one per available core, each with its own scene, and the outcomes are
+/// those of running the seeds one after another. An error is the one the
+/// first failing seed in seed order gives. Stage progress is forwarded to
+/// `scene`'s observer on this thread as it happens, so the events of
+/// different seeds interleave (each names its seed).
+fn seed_outcomes(scene: &Scene, placements: &Poses, options: &PlannerOptions, seeds: i64) -> Result<Vec<SeedOutcome>> {
+    let count = usize::try_from(seeds).unwrap_or(0);
+    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(count);
+    if workers <= 1 || SEQUENTIAL_SEEDS.with(std::cell::Cell::get) {
+        let spacing = EscapeSpacingModel::new(scene, options.escape_margin_nm, options.escape_transit_lanes)?;
+        return (0..seeds).map(|seed| seed_outcome(scene, placements, options, &spacing, seed, seeds)).collect();
+    }
+    // The structure test hooks are thread-local; the workers inherit this thread's.
+    let replication = crate::replication::channel_replication_enabled();
+    let rows = crate::structure::row_structure_enabled();
+    let observed = scene.observed();
+    let board = scene.board;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    // After an error no worker claims another seed: the seeds before it are
+    // all claimed already, so the first error in seed order is still found.
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let mut results: Vec<Option<Result<SeedOutcome>>> = (0..count).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel::<(String, i64, i64)>();
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let sink = ForwardStages(sender.clone());
+                let (next, failed) = (&next, &failed);
+                std::thread::Builder::new()
+                    .name("placement-seed".to_owned())
+                    .stack_size(SEED_STACK_BYTES)
+                    .spawn_scoped(scope, move || {
+                        let work = || {
+                            let local = Scene::new(board, options.policy()).with_progress(if observed {
+                                Some(&sink)
+                            } else {
+                                None
+                            });
+                            let spacing =
+                                EscapeSpacingModel::new(&local, options.escape_margin_nm, options.escape_transit_lanes);
+                            let mut done: Vec<(usize, Result<SeedOutcome>)> = Vec::new();
+                            loop {
+                                if failed.load(std::sync::atomic::Ordering::SeqCst) {
+                                    break;
+                                }
+                                let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                if index >= count {
+                                    break;
+                                }
+                                let outcome = match &spacing {
+                                    Ok(spacing) => {
+                                        seed_outcome(&local, placements, options, spacing, index as i64, seeds)
+                                    }
+                                    Err(error) => Err(error.clone()),
+                                };
+                                if outcome.is_err() {
+                                    failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                done.push((index, outcome));
+                            }
+                            done
+                        };
+                        let work = || if rows { work() } else { crate::structure::without_row_structure(work) };
+                        if replication { work() } else { crate::replication::without_channel_replication(work) }
+                    })
+                    .expect("a placement seed worker starts")
+            })
+            .collect();
+        drop(sender);
+        for (stage, seed, seed_count) in receiver {
+            scene.progress_at(&stage, seed, seed_count);
+        }
+        for handle in handles {
+            match handle.join() {
+                Ok(done) => {
+                    for (index, outcome) in done {
+                        results[index] = Some(outcome);
+                    }
+                }
+                Err(panic) => std::panic::resume_unwind(panic),
+            }
+        }
+    });
+    let mut outcomes = Vec::with_capacity(count);
+    for outcome in results {
+        // Only seeds after an error can be missing.
+        outcomes.push(outcome.expect("every seed before an error ran")?);
+    }
+    Ok(outcomes)
+}
+
 /// Escape-deficit differences below this are ties when a replicated seed is
 /// compared with its unreplicated run (`metrics::meaningfully_better`'s band).
 const ESCAPE_TIE_NM: i64 = 100_000;
@@ -520,10 +657,12 @@ fn run_seed(
                 return Ok((SeedOutcome::LegalizationFailed { failure, targets: continuous }, replication));
             }
         };
+    scene.progress("relative_repair");
     let (legalized, relative_before) = repair_relative_constraints(scene, &legalized, &phase, spacing)?;
     scene.progress("refinement");
     let refined = detailed_refine(scene, &legalized, &phase, spacing)?;
     let (mut moves, swaps, feedback_passes) = (refined.moves, refined.swaps, refined.feedback_passes);
+    scene.progress("relative_repair");
     let (refined, relative_after) = repair_relative_constraints(scene, &refined.placements, &phase, spacing)?;
     // A bounded relative repair can leave an infeasible seed; keep it as diagnostic evidence.
     let penalty = scene.penalty(&refined)?;
@@ -560,6 +699,7 @@ fn run_seed(
     if options.package_support_trials != 0 {
         return copper_pcb::not_implemented("package-support placement trials");
     }
+    scene.progress("metrics");
     let metrics = placement_metrics(scene, &refined, options, spacing)?;
     if metrics.constraint_penalty_nm != 0 || !scene.checker.placement_solution_is_legal(&refined)? {
         let penalty = metrics.constraint_penalty_nm;

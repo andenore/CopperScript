@@ -165,6 +165,12 @@ thread_local! {
     static REPLICATION: Cell<bool> = const { Cell::new(true) };
 }
 
+/// Whether channel replication runs on this thread: always true outside
+/// [`without_channel_replication`].
+pub(crate) fn channel_replication_enabled() -> bool {
+    REPLICATION.with(Cell::get)
+}
+
 /// Test hook, not a user option: run `f` with channel replication off, which
 /// is the planner as it was before plan step S6.
 #[doc(hidden)]
@@ -849,7 +855,7 @@ pub(crate) fn replicate_channels(
     phase: &PlannerOptions,
     spacing: &EscapeSpacingModel,
 ) -> Result<Option<Replicated>> {
-    if !REPLICATION.with(Cell::get) || scene.repeats().replica_sets.is_empty() {
+    if !channel_replication_enabled() || scene.repeats().replica_sets.is_empty() {
         return Ok(None);
     }
     let fixed = scene.fixed_placements(original, &phase.fixed_references);

@@ -35,5 +35,5 @@ pub mod structure;
 pub mod summary;
 pub mod zone_reach;
 
-pub use layout::{PlacementPlan, plan_placement};
+pub use layout::{PlacementPlan, plan_placement, plan_placement_with_progress};
 pub use options::PlannerOptions;

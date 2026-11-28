@@ -344,6 +344,10 @@ pub const COMMANDS: &[Command] = &[
             Opt { flag: "--report REPORT", help: "write the layout readiness report JSON and its summary" },
             Opt { flag: "--no-check", help: "plan even when ERC reports errors" },
             Opt {
+                flag: "--progress",
+                help: "print the planner's flushed per-seed stage events to stderr, as route-board --progress does",
+            },
+            Opt {
                 flag: "--footprint-root FOOTPRINT_ROOT",
                 help: "extra KiCad footprint root for footprint identifiers the source does not bind; may repeat",
             },

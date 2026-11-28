@@ -11,8 +11,8 @@ use copper_physical::pyfloat::hypot;
 use crate::escape::{EscapeChannel, EscapeSpacingModel};
 use crate::metrics::PlacementMetrics;
 use crate::options::PlannerOptions;
-use crate::planner::{Candidate, generate_placement_candidates, select_placement_candidate};
-use crate::scene::{Poses, Scene};
+use crate::planner::{Candidate, generate_placement_candidates_with_progress, select_placement_candidate};
+use crate::scene::{PlacementProgress, Poses, Scene};
 use crate::seed::{py_max, py_min, true_div};
 use crate::structure::StructureMetrics;
 
@@ -459,7 +459,17 @@ impl LayoutReport {
 
 /// `plan_placement`: deterministic Pareto candidates and the selected legal placement.
 pub fn plan_placement(board: &PhysicalBoard, options: &PlannerOptions) -> Result<PlacementPlan> {
-    let candidates = generate_placement_candidates(board, options)?;
+    plan_placement_with_progress(board, options, None)
+}
+
+/// `plan_placement` with the planner's `(stage, seed, seed_count)` stages
+/// observed by `progress` (telemetry only; the plan does not depend on it).
+pub fn plan_placement_with_progress(
+    board: &PhysicalBoard,
+    options: &PlannerOptions,
+    progress: Option<PlacementProgress<'_>>,
+) -> Result<PlacementPlan> {
+    let candidates = generate_placement_candidates_with_progress(board, options, progress)?;
     let selected = select_placement_candidate(&candidates)?;
     let mut planned = board.clone();
     planned.placements = selected.placements.clone();

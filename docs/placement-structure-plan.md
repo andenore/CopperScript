@@ -7,8 +7,10 @@ committed on branch `placement-structure`; the S6 route-gate follow-ups
 (plane-net terminal access, length budgets, escape-aware decoupling access)
 are committed there too (`0e8db439`). The seed part of S3 (group seed
 centres) and a wider second search for exhausted joint regional
-reservations are implemented on the branch (uncommitted); the S3 score
-terms, S2, S4 and S5 are not started (see S3's status for why).
+reservations are committed (`4fe9e258`); seeds on worker threads and shared
+hard-macro legality data (plan time, below) are implemented on the branch
+(uncommitted). The S3 score terms, S2, S4 and S5 are not started (see S3's
+status for why).
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -970,6 +972,121 @@ placer reports), alone on the laptop except where noted.
   against the translated keepouts at each of up to 6144 poses, and
   refinement spends its time in per-candidate legality checks, not in the
   score. Both would need an incremental legality structure; not attempted.
+
+Measured again on `4fe9e258` with `plan-layout --progress` (new: the
+`placement_seed` events of `route-board --progress` on stderr, plus
+`cluster:NAME`, `relative_repair` and `metrics` stage events), the current
+source alone on the laptop except for one single-threaded job of another
+session. Seconds are summed per stage over both seeds; "placement" is the
+wall time from the first seed event to the end of the candidates, "plan" the
+whole command.
+
+| Build | Rigid clusters (`cluster*`) | Legalization | Refinement | Escape spacing | Regional packs | Decoupling access | Seed 0 / seed 1 | Placement | Plan |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HEAD (sequential seeds) | 337 s | 361 s | 472 s | 121 s | 129 s | 85 s | 841 / 759 s | 1600 s | 1768 s |
+| shared macro data, seeds on threads | 126 s | 290 s | 376 s | 94 s | 59 s | 79 s | 569 / 523 s | 569 s | 630 s |
+
+The placement and the report are byte-identical. Two changes, both with
+identical results ([placement internals](placement-internals.md#seeds-on-worker-threads)):
+
+- Every legality check against a hard macro cloned the held placements,
+  rebuilt every placed macro's copper and, per macro, the whole board's
+  pad-to-net map. On this board (nine hard macros) that was the macro sweep:
+  `cluster_witness:LOGIC_CONTROL:4` to the next event took 142 s in seed 0,
+  now 3 s (`LOGIC_CONTROL`) plus 38 s (`POWER_RECOIL_SENSE`). The checker now
+  keeps each macro's copper at its anchor's last pose and the maps, and skips
+  a part whose lands are farther from all of a macro's copper than any
+  clearance. It speeds every stage that checks legality.
+- The seeds run on worker threads, so the plan takes the longest seed
+  instead of the sum, and a seed rejected late (the older source's seed 0,
+  rejected for a relative penalty after refinement) no longer adds to it.
+  Detecting that rejection before refinement was not attempted: refinement
+  ranks the penalty first and may clear it, and the parallel seeds already
+  hide its cost.
+
+Older source, same binaries: HEAD placed in 2019 s (earlier run, beside a
+route); now seed 0 runs 614 s to its rejection beside seed 1's 827 s, so
+placement takes 828 s (plan 1225 s, beside another session's job), with the
+same selected candidate (seed 1, byte-identical `placed.kicad_pcb`).
+
+Route (`copper build` with the build block and native verification, current
+source): the placement and critical-input checkpoints have the same content
+digests as HEAD's route, and every finished routing event up to where the run
+was stopped (313 events, through the first routing pass, the congestion
+screen and twelve iterations of the second pass) matches HEAD's route except
+in its timings; placement ended at 592 s instead of 1652 s and the
+congestion screen at 2148 s instead of 3077 s. The rest of that route was not
+run.
+
+Ladder boards (`placed.kicad_pcb` byte-identical to HEAD's for all ten
+boards of the S6 identity table and for `bysse_b` and `bysse_b2`; 3D model
+lines aside). Back to back alone: nrf52 87 to 34 s, full-vertical (three
+seeds) 122 to 43 s. The identity run itself ran beside a route and other
+sessions' jobs, so its times (asset-tracker 677 s, BysseControl-32 192 s)
+are not comparable.
+
+### CopperLightgun remaining opens and density
+
+The current source's route on `4fe9e258` (97 of 101 ordinary nets) leaves
+four unconnected items in native verification, each looked at with `copper
+issues` and `copper view`:
+
+- `CAMERA_MOSI`, `CAMERA_SCK` (board source, then congestion at the radio).
+  `U_NRF` is fixed at (176.5, 19.6) mm, turned 90 degrees, and the camera SPI
+  is on P0.11 to P0.14 (pads 14 to 17, top to bottom SCK, MOSI, MISO, CS at
+  x = 179.45 mm): the east edge, facing away from `J_CAMERA`, whose region
+  puts it 145 mm west at the front of the barrel. All six pairs of the four
+  nets cross on one layer (`ESCAPE-CROSSING` J_CAMERA/U_NRF). MISO and CS
+  escape with vias next to their pads; MOSI and SCK never leave the east side
+  and are rejected at the exact commit check (MOSI blocked by `CAMERA_MISO`
+  copper on B.Cu at (128.9, 8.3) mm, SCK by an immutable macro region at
+  (148.05, 45.75) mm). Placement cannot change either end. A source change
+  would: SPI pins on the side of the radio that faces the connector, or in
+  the connector's order.
+- `RECOIL/CUTOFF_BASE` (`R_CUTOFF_BASE.2`) and `RECOIL/FAULT_N`
+  (`U_BOOST_FAULT.6`): routing congestion in the `RECOIL` logic between the
+  actuator cheek and the rear carrier post (x 103 to 150 mm), where 93
+  `RECOIL` parts sit. Each unified commit round ends with about 22
+  conflicted nets after 35 iterations; the first round left eight other
+  `RECOIL` nets unrouted (`ARMED`, `BOOSTGOOD`, `BOOST_ENABLE`,
+  `CUTOFF_GATE`, `PULSE_OUT`, `RAIL_NOT_GOOD`, `RECOIL_REQUEST`, ...), the
+  one congestion-feedback move and the second round left these two, each
+  blocked by a neighbour's copper (`RECOIL/PERMIT` on F.Cu at (133.4,
+  24.9) mm, `RECOIL/NTC_OPEN` on B.Cu at (126.3, 38.6) mm). Which nets fail
+  depends on the negotiation; the cause is the density, a placement matter.
+- `GND` is not open: the explicit-copper DRC lists the deferred zone net,
+  and the native fill connects it (no `GND` unconnected item, no island).
+
+Where the density is set: footprints per 15 mm cell after each stage of seed
+0 (stage dumps of the previous run) show all but two parts already east of
+x = 105 mm after the analytical pass (38 parts in one 15 mm cell), and
+legalization only spreading the overflow locally; the final placement is the
+same. The analytical pass pulls connected parts together and repels only
+overlapping courtyards, and the group seed's disc fill sets only where a
+group starts, not its spread (members start on a 2 mm spiral). The west of
+the barrel is mostly not free for parts: the actuator cheek keepout covers x
+73.5 to 102.5 mm, y 7.5 to 31.5 mm, the carrier posts, lid and floor take
+more, and the optical bore limits heights; the free areas are x 53 to 73 mm
+above the floor, the strip below the floor (y 33.5 to 46 mm) and the grip
+(y 46 to 145 mm, under 6.2 mm). The source's regions put the battery,
+controls, switch and power connectors and the battery protection between x
+146 and 200 mm, beside the fixed radio and USB connector.
+
+Tried and dropped: a free-area density term in the analytical pass (bins of
+4 mm with the free area of each, outside cutouts and keepouts without a
+height allowance; courtyard area over half of it repels parts with an
+inverse-square falloff). At weight 1 the current source placed with HPWL
+3594 mm (-3 %), 269 crossings (-20 %), 67 estimated vias, the same escape
+deficit (10.0 mm, 18 pairs) and more intrusions (415 against 341), but
+barely moved parts into the free areas, and its route found one terminal
+without local access (global route unreachable, the start of the ten
+placement trials that cost the older source's route 2560 s); stopped there.
+At weight 0.3 both seeds failed hard-macro physical acceptance
+(`DRC-VIA-PAD-OVERLAP` at `PWR/F_LOGIC`). Neither is a measured improvement,
+and the term would change every ladder board, so it is not in the branch.
+The opens therefore remain; reaching the free areas needs a placement that
+knows routing demand (the coarse congestion estimate reports 0 overflow and
+35 % utilisation for this board while the router ends with 22 conflicts).
 
 ## Out of scope
 

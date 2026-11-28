@@ -547,6 +547,36 @@ record. When all attempts fail,
 the final error retains all bounded reasons and the deepest accepted-count
 message (earliest seed on a tie). Finite attempts never prove infeasibility.
 
+### Seeds on worker threads
+
+Seeds are independent: each starts from the same source poses and its own
+seed number, and nothing one seed computes reaches another. They run on
+worker threads (at most one per available core, each with its own `Scene`
+and escape model, whose caches only memoise functions of the board and the
+poses asked about), and the outcomes are taken in seed order exactly as if
+the seeds had run one after another: the same candidates, the same failed
+seed attempts, the same diagnostic, and the error of the first failing seed
+in seed order. Stage progress is forwarded to the caller's observer as it
+happens, so the `placement_seed` events of different seeds interleave (each
+names its seed). The thread-local structure test hooks
+(`without_row_structure`, `without_channel_replication`) carry over to the
+workers; `planner::with_sequential_seeds` runs the seeds on the calling
+thread for tests. A board with one seed runs on the calling thread.
+
+### Shared hard-macro legality data
+
+`Checker` keeps, for all its checks, each hard macro's copper at the anchor
+pose last asked about, the pad-to-net and net-clearance maps, and each
+macro's member set (`MacroCache`). Before this, every legality check cloned
+the held placements and rebuilt every placed macro's copper, and every
+macro's land check rebuilt the pad-to-net map of the whole board. A land
+check against a macro also returns early when the union of the part's land
+bounds is farther than the largest clearance any pair can require from the
+union of the macro's track and via bounds; every pair would pass the bounds
+test of `shapes_clear` there, so the verdict is the same. The cluster
+keepouts and the via-array check read the anchor and owner poses without
+cloning the held placements.
+
 
 ## Unrestricted bypass sides
 

@@ -146,6 +146,7 @@ pub(crate) fn try_place_rigid_clusters(
     let mut reserved = false;
     let mut broad_reserved = false;
     for cluster in clusters {
+        scene.progress(&format!("cluster:{}", cluster.name));
         if !reserved && !cluster.members.iter().any(|m| fixed.contains_key(&m.reference)) {
             if let Some(failure) =
                 reserve_regions(scene, &regions, &mut targets, &mut placed, &mut reservations, options, spacing)?

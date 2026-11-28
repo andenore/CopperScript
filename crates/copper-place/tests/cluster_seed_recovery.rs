@@ -19,7 +19,8 @@ use copper_place::clusters::place_rigid_clusters;
 use copper_place::escape::EscapeSpacingModel;
 use copper_place::legalize::{Legalized, legalize};
 use copper_place::planner::{
-    generate_placement_candidates_with_diagnostics, generate_placement_candidates_with_progress,
+    generate_placement_candidates, generate_placement_candidates_with_diagnostics,
+    generate_placement_candidates_with_progress, with_sequential_seeds,
 };
 use copper_place::scene::{Poses, Scene};
 use copper_units::Decimal;
@@ -126,6 +127,8 @@ fn exhausting_every_rigid_seed_reports_all_attempts_without_accepting_a_partial_
         .to_string();
     drop(observer);
 
+    // Seeds run on worker threads; their events may arrive in either order.
+    visited.sort();
     assert_eq!(visited, vec![0, 1]);
     assert!(error.contains("cannot legalize rigid cluster 'pair' within its candidate budget"), "{error}");
     assert!(error.contains("seed 0: A after 0 accepted placements"), "{error}");
@@ -146,10 +149,17 @@ fn a_fixed_group_collision_remains_fatal_instead_of_consuming_more_seeds() {
             visited.push(seed);
         }
     });
-    let error = generate_placement_candidates_with_progress(&board, &options, Some(&observer))
-        .expect_err("no seed can move the fixed group")
-        .to_string();
+    // Sequentially no later seed is tried; on worker threads the other seeds
+    // may have started, but the error is the same.
+    let error = with_sequential_seeds(|| {
+        generate_placement_candidates_with_progress(&board, &options, Some(&observer))
+            .expect_err("no seed can move the fixed group")
+            .to_string()
+    });
     drop(observer);
+    let parallel =
+        generate_placement_candidates(&board, &options).expect_err("no seed can move the fixed group").to_string();
+    assert_eq!(parallel, error);
 
     assert_eq!(visited, vec![0]);
     assert!(error.contains("fixed rigid cluster 'pair'"), "{error}");

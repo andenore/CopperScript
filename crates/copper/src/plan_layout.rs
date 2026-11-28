@@ -1,5 +1,5 @@
 //! `copper plan-layout BOARD [--locked] [--offline] [-o OUTPUT] [--report REPORT]
-//! [--no-check] [--footprint-root DIR]... [--allow-proxy-footprints]
+//! [--no-check] [--progress] [--footprint-root DIR]... [--allow-proxy-footprints]
 //! [--layers {2,4,6}] [--fab-profile PROFILE] [--candidates N]
 //! [--placement-grid-mm MM] [--escape-margin-mm MM] [--escape-transit-lanes N]
 //! [--power-domain-weight W] [--support-pattern-trials N] [--package-support-trials N]
@@ -24,7 +24,7 @@ use crate::option_parser::{self, Spec, flag, python_float, python_int, short_val
 use crate::pypath;
 
 const USAGE: &str = "usage: copper plan-layout [-h] [--locked] [--offline] [-o OUTPUT] [--report REPORT] [--no-check] \
-[--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers {2,4,6}] \
+[--progress] [--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers {2,4,6}] \
 [--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--candidates CANDIDATES] \
 [--placement-grid-mm PLACEMENT_GRID_MM] [--escape-margin-mm ESCAPE_MARGIN_MM] \
 [--escape-transit-lanes ESCAPE_TRANSIT_LANES] [--power-domain-weight POWER_DOMAIN_WEIGHT] \
@@ -34,7 +34,7 @@ const USAGE: &str = "usage: copper plan-layout [-h] [--locked] [--offline] [-o O
 [--width-mm WIDTH_MM] [--height-mm HEIGHT_MM] [--hard-macro HARD_MACRO] \
 [--placement-templates PLACEMENT_TEMPLATES] board";
 
-const FLAGS: [&str; 5] = ["--help", "--locked", "--offline", "--no-check", "--allow-proxy-footprints"];
+const FLAGS: [&str; 6] = ["--help", "--locked", "--offline", "--no-check", "--progress", "--allow-proxy-footprints"];
 const VALUED: [&str; 20] = [
     "--output",
     "--report",
@@ -341,7 +341,16 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             Err(OptionsError::Value(message)) => return Err(Stop::Layout(message)),
             Err(OptionsError::Crash(message)) => return Err(Stop::Crash(message)),
         };
-        let plan = copper_place::plan_placement(&board_physical, &planner_options).map_err(Stop::Error)?;
+        let plan = if parsed.flag("--progress") {
+            // Telemetry on stderr: the `placement_seed` events of `route-board --progress`.
+            let mut console = copper_route::progress::ConsoleProgress::new(std::io::stderr());
+            let mut callback: Option<copper_route::progress::ProgressCallback<'_>> = Some(&mut console);
+            let observe = std::cell::RefCell::new(copper_route::progress::placement_progress(&mut callback));
+            copper_place::plan_placement_with_progress(&board_physical, &planner_options, Some(&observe))
+        } else {
+            copper_place::plan_placement(&board_physical, &planner_options)
+        }
+        .map_err(Stop::Error)?;
         let materialized = copper_drc::macros::materialize_hard_macros(plan.board.clone()).map_err(Stop::Error)?;
         let manifest = kicad_pcb::generate(&materialized).map_err(Stop::Error)?;
         Ok((manifest, plan))

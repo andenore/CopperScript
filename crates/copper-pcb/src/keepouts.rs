@@ -26,9 +26,17 @@ pub fn resolved_cluster_keepouts(
     board: &PhysicalBoard,
     placements: &IndexMap<String, Placement>,
 ) -> Vec<CopperKeepout> {
+    resolved_cluster_keepouts_by(board, |reference| placements.get(reference))
+}
+
+/// `resolved_cluster_keepouts` with each anchor's pose from `pose_of`.
+pub fn resolved_cluster_keepouts_by<'p>(
+    board: &PhysicalBoard,
+    pose_of: impl Fn(&str) -> Option<&'p Placement>,
+) -> Vec<CopperKeepout> {
     let mut result = Vec::new();
     for cluster in &board.rigid_clusters {
-        let Some(anchor) = placements.get(&cluster.anchor_reference) else { continue };
+        let Some(anchor) = pose_of(&cluster.anchor_reference) else { continue };
         let frame = cluster_frame(&cluster.members, anchor);
         for keepout in &cluster.keepouts {
             result.push(CopperKeepout {
