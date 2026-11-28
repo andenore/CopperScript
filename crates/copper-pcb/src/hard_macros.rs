@@ -1063,6 +1063,47 @@ fn disk(position: Point, diameter_nm: i64) -> Result<RoundedConvexShape> {
     Ok(RoundedConvexShape::new(vec![position], diameter_nm.div_euclid(2))?)
 }
 
+/// Which kind of a macro's copper meets a reservation region first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroCopperKind {
+    Track,
+    Via,
+}
+
+/// The first of `tracks` (on a region's layer) or `vias` (spanning one)
+/// that touches one of `regions`, checked as hard-macro acceptance checks a
+/// macro's copper against another macro's reservations; `None` when all
+/// clear. Placement legality uses it so that a pose acceptance would reject
+/// is rejected when it is tried.
+pub fn copper_meets_regions(
+    board: &PhysicalBoard,
+    tracks: &[TrackSegment],
+    vias: &[Via],
+    regions: &[CopperKeepout],
+) -> Result<Option<MacroCopperKind>> {
+    if regions.is_empty() {
+        return Ok(None);
+    }
+    for track in tracks {
+        let shape = capsule(track)?;
+        for region in regions.iter().filter(|r| r.layers.contains(&track.layer)) {
+            if !shapes_clear(&shape, &region_shape(region)?, 1) {
+                return Ok(Some(MacroCopperKind::Track));
+            }
+        }
+    }
+    for via in vias {
+        let span = via_span(board, via)?;
+        let shape = disk(via.position, via.size_nm)?;
+        for region in regions.iter().filter(|r| r.layers.iter().any(|l| span.contains(l))) {
+            if !shapes_clear(&shape, &region_shape(region)?, 1) {
+                return Ok(Some(MacroCopperKind::Via));
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn region_shape(region: &CopperKeepout) -> Result<RoundedConvexShape> {
     Ok(RoundedConvexShape::new(region.vertices.clone(), 0)?)
 }
@@ -1203,22 +1244,10 @@ fn validate_materialized(board: &PhysicalBoard) -> Result<()> {
         for other in materialized.iter().filter(|m| m.cluster != owner.cluster) {
             other_regions.extend(resolved_macro_geometry(board, other, &poses)?.regions);
         }
-        for track in &geometry.tracks {
-            let shape = capsule(track)?;
-            for region in other_regions.iter().filter(|r| r.layers.contains(&track.layer)) {
-                if !shapes_clear(&shape, &region_shape(region)?, 1) {
-                    return fail("hard-macro copper intrudes into another macro reservation");
-                }
-            }
-        }
-        for via in &geometry.vias {
-            let span = via_span(board, via)?;
-            let shape = disk(via.position, via.size_nm)?;
-            for region in other_regions.iter().filter(|r| r.layers.iter().any(|l| span.contains(l))) {
-                if !shapes_clear(&shape, &region_shape(region)?, 1) {
-                    return fail("hard-macro via intrudes into another macro reservation");
-                }
-            }
+        match copper_meets_regions(board, &geometry.tracks, &geometry.vias, &other_regions)? {
+            Some(MacroCopperKind::Track) => return fail("hard-macro copper intrudes into another macro reservation"),
+            Some(MacroCopperKind::Via) => return fail("hard-macro via intrudes into another macro reservation"),
+            None => {}
         }
         for polygon in resolved_macro_polygons(board, owner, &poses)? {
             for region in other_regions.iter().filter(|r| r.layers.contains(&polygon.layer)) {

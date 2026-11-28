@@ -12,7 +12,7 @@ use indexmap::{IndexMap, IndexSet};
 
 use copper_lang::mechanical::assembly::body_outline;
 use copper_pcb::board::*;
-use copper_pcb::hard_macros::{cluster_placement_matches, resolved_macro_geometry, via_span};
+use copper_pcb::hard_macros::{cluster_placement_matches, copper_meets_regions, resolved_macro_geometry, via_span};
 use copper_pcb::keepouts::{placement_map, resolved_cluster_keepouts};
 use copper_pcb::pad_via_arrays::{array_sites, array_via, net_by_pad, owner_net, via_in_pad_array_vias};
 use copper_pcb::transform::{placed_pad_shape, transform_local, transformed_local_point};
@@ -872,6 +872,19 @@ struct PlacedMacro {
     /// The union of the track and via shapes' bounds (vias at the larger of
     /// copper and drill); `None` without tracks or vias.
     copper_bounds: Option<copper_physical::Bounds>,
+    /// Whether every track and via clears the board's mechanical holes and
+    /// slots by the hole clearance.
+    clears_board_holes: bool,
+    /// The union of the protected regions' bounds; `None` without regions.
+    region_bounds: Option<copper_physical::Bounds>,
+}
+
+/// Whether two optional boxes overlap (touching counts).
+fn boxes_meet(a: Option<copper_physical::Bounds>, b: Option<copper_physical::Bounds>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.min_x <= b.max_x && b.min_x <= a.max_x && a.min_y <= b.max_y && b.min_y <= a.max_y,
+        _ => false,
+    }
 }
 
 /// What a [`Checker`]'s hard-macro checks reuse between checks: board-derived
@@ -958,7 +971,35 @@ impl MacroCache {
             max_x: boxes.iter().map(|b| b.max_x).max().expect("boxes"),
             max_y: boxes.iter().map(|b| b.max_y).max().expect("boxes"),
         });
-        let value = Rc::new(PlacedMacro { geometry, copper_bounds });
+        // Copper to mechanical holes and slots, as physical DRC checks them
+        // (`DRC-HOLE-CLEARANCE`; a via's copper clearing the hole also clears
+        // its drill, `DRC-DRILL-SPACING`).
+        let clearance = board.rules.minimum_hole_clearance_nm;
+        let holes: Vec<RoundedConvexShape> =
+            board.mechanical_holes.iter().map(hole_shape).chain(board.mechanical_slots.iter().map(slot_shape)).collect();
+        let mut clears_board_holes = true;
+        'holes: for hole in &holes {
+            for track in &geometry.tracks {
+                if !shapes_clear(&shape(vec![track.start, track.end], track.width_nm / 2)?, hole, clearance) {
+                    clears_board_holes = false;
+                    break 'holes;
+                }
+            }
+            for via in &geometry.vias {
+                if !shapes_clear(&shape(vec![via.position], via.size_nm.max(via.drill_nm) / 2)?, hole, clearance) {
+                    clears_board_holes = false;
+                    break 'holes;
+                }
+            }
+        }
+        let points: Vec<Point> = geometry.regions.iter().flat_map(|r| r.vertices.iter().copied()).collect();
+        let region_bounds = (!points.is_empty()).then(|| copper_physical::Bounds {
+            min_x: points.iter().map(|p| p.x_nm).min().expect("points"),
+            min_y: points.iter().map(|p| p.y_nm).min().expect("points"),
+            max_x: points.iter().map(|p| p.x_nm).max().expect("points"),
+            max_y: points.iter().map(|p| p.y_nm).max().expect("points"),
+        });
+        let value = Rc::new(PlacedMacro { geometry, copper_bounds, clears_board_holes, region_bounds });
         self.macros.borrow_mut().insert(index, (anchor.clone(), value.clone()));
         Ok(value)
     }
@@ -1503,6 +1544,33 @@ impl<'a> Checker<'a> {
                     vec![candidate]
                 };
                 let placed_macro = self.macros.placed_macro(board, index, anchor)?;
+                // A macro's own copper moves with its anchor: it must clear the
+                // board's mechanical holes and slots wherever the anchor goes.
+                if candidate.reference == cluster.anchor_reference {
+                    if !placed_macro.clears_board_holes {
+                        return Ok(false);
+                    }
+                    // Nor may it meet another placed macro's reservations, or
+                    // that macro's copper its own, as hard-macro acceptance
+                    // checks them.
+                    for (other, (other_cluster, _)) in self.macros.members(board).iter().enumerate() {
+                        let other_anchor = &board.rigid_clusters[*other_cluster].anchor_reference;
+                        if other == index || *other_anchor == candidate.reference {
+                            continue;
+                        }
+                        let Some(other_pose) = placed.get(other_anchor) else { continue };
+                        let other_macro = self.macros.placed_macro(board, other, other_pose)?;
+                        let (own, theirs) = (&placed_macro.geometry, &other_macro.geometry);
+                        // Disjoint boxes cannot meet; the exact check decides the rest.
+                        if (boxes_meet(placed_macro.copper_bounds, other_macro.region_bounds)
+                            && copper_meets_regions(board, &own.tracks, &own.vias, &theirs.regions)?.is_some())
+                            || (boxes_meet(other_macro.copper_bounds, placed_macro.region_bounds)
+                                && copper_meets_regions(board, &theirs.tracks, &theirs.vias, &own.regions)?.is_some())
+                        {
+                            return Ok(false);
+                        }
+                    }
+                }
                 let geometry = &placed_macro.geometry;
                 for region in &geometry.regions {
                     for outsider in &outsiders {
@@ -2097,6 +2165,72 @@ mod macro_cache_tests {
         let placed_capped = MacroCache::default().placed_macro(&capped, 0, &anchor).unwrap();
         let pose = rotated("C", "cap", 16.6, 10.0, 0);
         assert!(!lands_meet_macro_copper(&capped, &pose, &[], &placed_capped.geometry.vias).unwrap());
+    }
+
+    /// A hard macro's own copper moves with its anchor and must clear the
+    /// board's mechanical holes and slots by the hole clearance, as physical
+    /// DRC checks it (`DRC-HOLE-CLEARANCE`, `DRC-DRILL-SPACING`).
+    #[test]
+    fn a_macro_anchor_may_not_put_its_copper_on_a_mechanical_hole() {
+        let mut board = fixture();
+        // A 2 mm hole at (16, 20) mm; the macro via sits 6 mm east of the anchor.
+        board.mechanical_holes.push(copper_physical::MechanicalHole::new("H", pt(16.0, 20.0), mm(2.0), 0).unwrap());
+        let checker = Checker::new(&board, Policy::default());
+        let held = Poses::new();
+        let legal = |x: f64, y: f64| checker.legal(&placement("A", "test/one-pad", x, y), &held, None).unwrap();
+        assert!(legal(10.0, 10.0));
+        // The via on the hole, the track through it, and the via just inside
+        // the hole clearance (1 mm hole radius + 0.3 mm via radius).
+        assert!(!legal(10.0, 20.0));
+        assert!(!legal(13.0, 20.0));
+        let clearance = board.rules.minimum_hole_clearance_nm as f64 / 1e6;
+        assert!(!legal(10.0, 20.0 - 1.3 - clearance + 0.05));
+        assert!(legal(10.0, 20.0 - 1.3 - clearance - 0.05));
+        // A slot counts the same.
+        let mut slotted = fixture();
+        slotted.mechanical_slots.push(
+            copper_physical::MechanicalSlot::new("S", pt(14.0, 20.0), pt(18.0, 20.0), mm(1.0)).unwrap(),
+        );
+        let checker = Checker::new(&slotted, Policy::default());
+        assert!(checker.legal(&placement("A", "test/one-pad", 10.0, 10.0), &held, None).unwrap());
+        assert!(!checker.legal(&placement("A", "test/one-pad", 10.0, 20.0), &held, None).unwrap());
+    }
+
+    /// Two hard macros: neither's copper may enter the other's protected
+    /// region, as hard-macro acceptance requires ("hard-macro copper
+    /// intrudes into another macro reservation").
+    #[test]
+    fn a_macro_anchor_may_not_put_its_copper_in_another_macros_reservation() {
+        let mut board = fixture();
+        let fp = one_pad();
+        board.placements.push(placement("B", &fp.name, 20.0, 20.0));
+        board.nets.push(net("B_NET", &[("B", "1")]));
+        let mut cluster = board.rigid_clusters[0].clone();
+        cluster.name = "B".to_owned();
+        cluster.anchor_reference = "B".to_owned();
+        cluster.members[0].reference = "B".to_owned();
+        board.rigid_clusters.push(cluster);
+        // B reserves 2 x 4 mm on the front, 2 to 4 mm east of its anchor.
+        let mut hard = board.hard_macros[0].clone();
+        hard.cluster = "B".to_owned();
+        hard.tracks.clear();
+        hard.vias.clear();
+        hard.protected_regions = vec![copper_keepout("B-private", &[Front], rect(2.0, -2.0, 4.0, 2.0))];
+        hard.pad_bindings = vec![(PadReference::new("B", "1"), "B_NET".to_owned())];
+        board.hard_macros.push(hard);
+        let checker = Checker::new(&board, Policy::default());
+        let b: Poses = [("B".to_owned(), placement("B", "test/one-pad", 20.0, 20.0))].into_iter().collect();
+        let legal = |x: f64, y: f64| checker.legal(&placement("A", "test/one-pad", x, y), &b, None).unwrap();
+        // A's front track runs 6 mm east of A; at y = 20 mm from x = 17 mm it
+        // crosses B's region (x 22 to 24, y 18 to 22 mm); 1 mm below it, clear.
+        assert!(legal(10.0, 10.0));
+        assert!(!legal(17.0, 20.0));
+        assert!(legal(17.0, 23.0));
+        // The other way round: B's region moved onto A's held track (y = 10
+        // mm, x 10 to 16 mm), B's own pad clear of it.
+        let a: Poses = [("A".to_owned(), placement("A", "test/one-pad", 10.0, 10.0))].into_iter().collect();
+        assert!(!checker.legal(&placement("B", "test/one-pad", 11.0, 11.8), &a, None).unwrap());
+        assert!(checker.legal(&placement("B", "test/one-pad", 11.0, 14.5), &a, None).unwrap());
     }
 
     #[test]

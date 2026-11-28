@@ -1337,3 +1337,30 @@ the router's tracks start at pad centres and jog onto its grid.
 A board without budgets plans exactly as before. On a board with budgets the
 legalization order changes even when every estimate is within its budget
 (the budgeted parts are scheduled together); the other terms are zero then.
+
+## Hard-macro copper, mechanical holes and other macros' reservations
+
+A hard macro's tracks and vias move with its anchor. Placement checked them
+against other parts' lands but not against the board's mechanical holes and
+slots, which physical DRC does (`DRC-HOLE-CLEARANCE`, and
+`DRC-DRILL-SPACING` for a via drill): a pose that put macro copper on a slot
+was only caught by the macro acceptance preflight, which discards the whole
+seed. The legality check now rejects an anchor pose whose macro copper
+(tracks as capsules, vias at their copper diameter) comes within the hole
+clearance of a mechanical hole or slot; the result is cached with the
+macro's copper per anchor pose. A trial placement of CopperLightgun had put
+`RECOIL/U_DRIVER`'s macro with via 42 on the `RECOIL_KEY_REAR` slot and was
+discarded at the preflight.
+
+The same gap existed between macros: placement kept a macro's protected
+regions clear of other parts' courtyards, but not of another macro's tracks
+and vias, which hard-macro acceptance rejects as a hard error ("hard-macro
+copper intrudes into another macro reservation", raised in the global stage
+after placement, so the whole route failed). When the candidate is a macro's
+anchor, legality now also rejects the pose if its tracks or vias meet a
+placed macro's protected regions, or that macro's copper meets its own,
+with the predicate acceptance uses (`hard_macros::copper_meets_regions`:
+tracks on a region's layer, vias spanning one, 1 nm). Disjoint bounding
+boxes skip the exact test. Macro polygons are not checked there; acceptance
+still checks them. A trial placement of CopperLightgun reached such a pose
+and failed this way before the check.
