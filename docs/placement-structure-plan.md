@@ -1088,6 +1088,104 @@ The opens therefore remain; reaching the free areas needs a placement that
 knows routing demand (the coarse congestion estimate reports 0 overflow and
 35 % utilisation for this board while the router ends with 22 conflicts).
 
+### Density spreading
+
+The analytical pass now spreads a crowded seed to a target utilisation of
+the free area before legalization ([placement internals](placement-internals.md#density-spreading)):
+free area per 5 mm bin (outline, edge clearance, keepouts with their height
+limits, holes and fixed parts taken out), each part's demand its courtyard
+plus a routing lane per connected signal pad scaled by the board's signal
+layers, look-ahead targets by capacity bisection that keeps modules whole,
+and springs to them ramped over ten extra rounds. What made it work where the
+dropped term did not:
+
+- Demand counts pins per signal layer, not courtyard area. Windowed over the
+  legalized placements, courtyard area does not tell CopperLightgun from the
+  asset tracker (both reach about 100 % of the free area at the 99th
+  percentile of 10 mm windows); connected pins do (0.33 per mm2 against
+  0.22, 0.15 on BysseControl-32, 0.17 on full-vertical), and CopperLightgun
+  routes its signals on 1.9 layers on average against 2.6 to 2.8.
+- The force is long range. The look-ahead moves parts whole bins at a time
+  into the nearest windows with capacity (on CopperLightgun mostly into the
+  grip; the barrel west of the actuator cheek stays empty, its window never
+  needed it), where the dropped term's inverse-square push only nudged them.
+- It is gated, per seed, on actual crowding: inflation (routing demand over
+  courtyard area of the movable parts, at least 1.5: CopperLightgun 1.86, the
+  asset tracker 1.16, BysseControl-32 1.28, full-vertical 1.33) and the
+  routing overflow of a courtyard-only look-ahead that stands in for
+  legalization's packing (over 10 %). Every other ladder board places
+  byte-identically.
+
+Measured 2026-11-28 on the frozen copies (current and older source) with
+the project's `build` block, selected candidate, beside other jobs.
+
+| Source | Build | Candidate | HPWL | Crossings | Est. vias | Escape deficit (pairs) | `RECOIL` | `PWR` | `BATTERY_INPUT` | Weighted fill, intrusions (constraint groups) |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| current | HEAD | seed 0 | 3703 mm | 337 | 84 | 10.0 mm (18) | 19 % / 6 | 17 % / 44 | 35 % / 8 | 28.8 %, 341 (282) |
+| current | spreading | seed 0 (spread; seed 1 not crowded enough, 9.8 %) | 5205 mm | 310 | 77 | 4.1 mm (6) | 12 % / 23 | 28 % / 22 | 38 % / 4 | 28.9 %, 254 (204) |
+| older | HEAD | seed 1 | 4086 mm | 382 | 95 | 31.5 mm (37) | 19 % / 14 | 18 % / 41 | 38 % / 9 | 30.6 %, 376 (310) |
+| older | spreading | seed 1 (both spread) | 5347 mm | 446 | 111 | 7.4 mm (10) | 14 % / 21 | 30 % / 19 | 36 % / 13 | 25.4 %, 342 (288) |
+
+Footprints per 15 mm cell (current source): the barrel between the
+actuator cheek and the rear carrier post (x 105 to 150 mm, y 0 to 45 mm) held
+73 parts and holds 39; the grip below the barrel (y 45 mm down) held 23 and
+holds 60. The routing demand over capacity of the final placement, on 10 mm
+blocks, falls from 13.6 % (seed 0) to 8.2 %. `RECOIL` now reaches into the grip
+(its box to y = 98 mm), so its fill falls and its intruders rise; `PWR`,
+`BATTERY_INPUT` and the constraint groups gain, and the total intrusions fall
+by a quarter. The wirelength rises by 41 %, the price of using the grip;
+crossings and estimated vias fall. On the older source the escape deficit
+falls from 31.5 to 7.4 mm, but crossings and estimated vias rise.
+
+Routing, `copper build` with the project's `build` block and native
+verification:
+
+| Source | Build | Ordinary nets routed / unrouted | Native verification | Copper | Vias | Time |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| current | HEAD (`4fe9e258`) | 97 / 4 | 4 unconnected | 4466 mm | 541 | 4260 s (beside another route) |
+| current | spreading | 101 / 0 | DRC passed: 0 violations, 0 unconnected | 6273 mm | 658 | 2784 s (beside another route and tests) |
+| older | HEAD (`4fe9e258`) | 94 / 12 | 14 unconnected, 2 dangling ends, 2 other | 4987 mm | 594 | 7147 s |
+| older | spreading | 99 / 7 | 7 unconnected | 6323 mm | 680 | 2996 s (beside the other route) |
+
+On the current source every ordinary net routes, the camera SPI nets
+included (their pin assignment is unchanged and still crosses on one layer,
+`ESCAPE-CROSSING` J_CAMERA/U_NRF; why they now find a path was not
+analysed), `GND` is the deferred zone net
+the native fill connects, the build gate passes, and the global route
+succeeds on the first placement (no terminal without local access, no
+placement trials). The first unified round left two nets
+(`RECOIL/BOOST_ENABLE`, `RECOIL/USB_BASE`); the one congestion-feedback move
+cleared them. Placement took 468 s of the route (HEAD 592 s); `plan-layout`
+alone, back to back, takes 471 s against HEAD's 519 s (the analytical pass
+with the spreading takes under 2 s per seed; where the rest of the time went
+was not broken down).
+
+On the older source 7 ordinary nets stay unrouted instead of 12, plus
+`GND`: `BATTERY_INPUT/PACK_RAW` (the `Q_INPUT` pad walled in by
+`BATTERY_INPUT/GATES` copper, as on HEAD), `RECOIL/BOOST12` (the
+`RECOIL/U_EFUSE` pad 5 walled in), `RECOIL_ENABLE`, `RELOAD`, `START`, `CC2`
+(blocked at the USB connector by `TYPEC_OUT1`) and `SWDIO`. Its global route
+also succeeds on the first placement, so the 2560 s of placement trials of
+HEAD's route are gone.
+
+Other boards: browser-routing-demo, browser-routing-weave,
+hierarchical_board, round-led-ring, nrf52, full-vertical, fx10-bridge,
+led-ring, asset-tracker, BysseControl-32 and the free variants `bysse_b` and
+`bysse_b2` place byte-identically to HEAD (3D model lines aside), so their
+routes are those measured above. Their gate values: inflation below 1.5 on
+the asset tracker, BysseControl-32 and its variants and full-vertical; on
+fx10-bridge and hierarchical_board the inflation is high (few small movable
+parts) but the crowding stays at 0 to 2 %; the other boards have no
+crowding.
+
+Tried and dropped on the way (details in the internals): the crowding
+measure alone as the gate (it changed the asset tracker, HPWL +8 %,
+crossings 32 to 39, and BysseControl's free variant `bysse_b`, HPWL +50 %,
+crossings 297 to 477, both routable already); parts sorted by their own
+centre only (`PWR` spread over 85 mm with 97 intruders); momentum carried
+between rounds (modules spread into rings, HPWL +57 %); placement units as
+spreading objects; a diffusion look-ahead.
+
 ## Out of scope
 
 - Symmetry and common-centroid placement.

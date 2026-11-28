@@ -15,6 +15,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod clusters;
+pub mod density;
 pub mod escape;
 pub mod group_seed;
 pub mod layout;

@@ -12,6 +12,7 @@ use copper_pcb::board::PlacementGroup;
 use copper_physical::Point;
 use copper_physical::pyfloat::{round_int, sum};
 
+use crate::density::{Coordinates, Spreader};
 use crate::escape::EscapeSpacingModel;
 use crate::metrics::fast_score;
 use crate::options::PlannerOptions;
@@ -268,6 +269,14 @@ fn project_coordinate(
 /// ordinary net in the analytical pass.
 const BUDGET_PULL_LIMIT: f64 = 4.0;
 
+/// Density rounds of the analytical pass, momentum steps per round, and the
+/// spring stiffness to the spread targets in the last round (per millimetre
+/// of distance, in the units of the wirelength gradient; round `k` of `n`
+/// uses `k / n` of it).
+const SPREAD_ROUNDS: usize = 10;
+const SPREAD_ITERATIONS: usize = 5;
+const SPREAD_STIFFNESS: f64 = 4.0;
+
 /// `_analytical_place`: momentum descent on wirelength, overlap, domain, escape and group forces.
 pub fn analytical_place(
     scene: &Scene,
@@ -313,7 +322,12 @@ pub fn analytical_place(
             offsets.insert((pad.component.clone(), pad.pad.clone()), offset);
         }
     }
-    for _ in 0..options.analytical_iterations {
+    // One momentum step; `anchor` adds springs of the given stiffness to
+    // spread targets (the density rounds below).
+    let iterate = |coordinates: &mut Coordinates,
+                   velocity: &mut Coordinates,
+                   anchor: Option<(&Coordinates, f64)>|
+     -> Result<()> {
         let mut gradient: IndexMap<String, [f64; 2]> = source.keys().map(|r| (r.clone(), [0.0, 0.0])).collect();
         for (net_index, net) in board.nets.iter().enumerate() {
             let pads: Vec<&copper_pcb::board::PadReference> =
@@ -419,6 +433,14 @@ pub fn analytical_place(
                 entry[1] += (coordinate[1] - center_y) * strength;
             }
         }
+        if let Some((targets, stiffness)) = anchor {
+            for reference in &references {
+                let (at, to) = (coordinates[*reference], targets[*reference]);
+                let entry = &mut gradient[*reference];
+                entry[0] += (at[0] - to[0]) * stiffness;
+                entry[1] += (at[1] - to[1]) * stiffness;
+            }
+        }
         for reference in &references {
             if fixed.contains(*reference) {
                 continue;
@@ -432,6 +454,45 @@ pub fn analytical_place(
             coordinate[0] += step[0];
             coordinate[1] += step[1];
             let mut value = *coordinate;
+            project_coordinate(scene, &source[*reference], &mut value, options);
+            coordinates[*reference] = value;
+        }
+        Ok(())
+    };
+    for _ in 0..options.analytical_iterations {
+        iterate(&mut coordinates, &mut velocity, None)?;
+    }
+    // Density: where the parts ask for more than the target utilisation of
+    // the free area, descend again with springs to look-ahead spread
+    // positions, stiffer each round (`density`).
+    let crowded = if crate::density::density_spreading_enabled() {
+        let spreader = Spreader::new(scene, source, &fixed, &coordinates, options);
+        spreader.crowded(&coordinates).map(|crowding| (spreader, crowding))
+    } else {
+        None
+    };
+    if let Some((spreader, crowding)) = crowded {
+        scene.progress(&format!("density_spread:{crowding}"));
+        for round in 0..SPREAD_ROUNDS {
+            let targets = spreader.targets(&coordinates);
+            let stiffness = SPREAD_STIFFNESS * (round + 1) as f64 / SPREAD_ROUNDS as f64;
+            // Each round starts at rest, so momentum does not carry parts
+            // past their targets into the next round's look-ahead.
+            for speed in velocity.values_mut() {
+                *speed = [0.0, 0.0];
+            }
+            for _ in 0..SPREAD_ITERATIONS {
+                iterate(&mut coordinates, &mut velocity, Some((&targets, stiffness)))?;
+            }
+        }
+        // The last look-ahead from where the springs left the parts: the
+        // descent has ordered them, the look-ahead meets the utilisation.
+        let targets = spreader.targets(&coordinates);
+        for reference in &references {
+            if fixed.contains(*reference) {
+                continue;
+            }
+            let mut value = targets[*reference];
             project_coordinate(scene, &source[*reference], &mut value, options);
             coordinates[*reference] = value;
         }

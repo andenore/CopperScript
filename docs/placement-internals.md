@@ -780,6 +780,95 @@ share a 53 x 22 mm region; the first search failed in every seed of the group
 seed build and in seed 0 of the committed planner on the current source, the
 wider one packs them.
 
+## Density spreading
+
+`copper_place::density` spreads a crowded board in the analytical pass
+(`seed::analytical_place`), after its wirelength iterations and before the
+orientations are chosen. The pass pulls connected parts together and repels
+only overlapping courtyards, so it leaves every module in a pile, and
+legalization packs that pile at courtyard density, spreading only its overflow
+locally. On a board of many small, pin-dense parts with few signal layers that
+packing is too dense to route while free area elsewhere stays empty
+(CopperLightgun: [placement structure plan](placement-structure-plan.md#density-spreading)).
+
+1. Free area, per side on a grid of congestion bins (`congestion_bin_nm`,
+   10 x 10 samples per bin): on the outline, off its cutouts, at least the edge
+   clearance from the outline and cutouts, outside mechanical holes (radius
+   and head clearance), fixed parts' courtyards and keepouts on that side. A
+   keepout with a height limit counts with the share of the movable courtyard
+   area on that side whose known height fits under it; a part of unknown height
+   does not fit, as in exact legality.
+2. Demand of a part: its courtyard area, plus per connected signal pad a lane
+   one track pitch (default width plus minimum clearance) wide and
+   `PIN_LANE_MM` (6 mm) long per two signal layers (the mean count of layers
+   the board's signal nets may use, dedicated planes and per-net layer limits
+   excluded), plus per plane-net pad one via pitch squared. It is spread over
+   the courtyard's bounding box, widened evenly. Courtyard area alone does not
+   tell the crowded board from the others; pins per signal layer do.
+3. Capacity of a bin: its free area times `TARGET_UTILISATION_PPM` (70 %),
+   less the demand of the parts that do not spread where the pass put them
+   (fixed parts' routing allowance, region-bound parts' whole demand).
+4. Gate (`Spreader::crowded`), two conditions. Inflation: the movable parts'
+   routing demand over their courtyard area must reach
+   `INFLATION_THRESHOLD_PPM` (1.5); below it the parts ask for little routing
+   room beyond their courtyards and legalization's packing routes. Crowding
+   (`Spreader::crowding_ppm`): the courtyards alone are spread by the
+   look-ahead below to `PACKING_UTILISATION_PPM` (50 %) of the free area,
+   which estimates how legalization would pack them, and the routing demand
+   over capacity there is summed on blocks of two by two bins, in parts per
+   million of the movable demand; it must exceed `CROWDING_THRESHOLD_PPM`
+   (10 %). A seed that passes both is spread (`density_spread:PPM` progress
+   event); any other seed leaves the pass exactly as it was. The plain
+   overflow where the pass leaves the parts says nothing (every board's parts
+   are in piles there, 25 to 60 % overflow on all of them), and the packed
+   estimate alone is noisy: it varies by a factor of two between seeds and
+   put BysseControl's free variant (whose legalized placement has 1.4 %
+   routing overflow) above CopperLightgun's second seed, so the inflation,
+   which does not depend on the seed, decides first.
+5. Look-ahead (`Spreader::targets`), SimPL's look-ahead legalization (Kim,
+   Lee and Markov, 2012) with the free area as capacity: every bin whose
+   demand exceeds its capacity starts a window; windows that touch merge and
+   each grows a bin per side until its capacity holds the demand of the parts
+   whose centres it contains. Each window is cut in half by recursive
+   bisection and its parts divided in proportion to the halves' capacity, in
+   their order along the cut. The order is by the centroids of the part's
+   placement groups (largest group first), then by its own centre, and a
+   window holding more than one top-level group is cut across the axis along
+   which the groups are most distinct (the larger share of the variance of the
+   centres between the groups' means), so a module moves or stretches into
+   free area as a whole. A lone part already in its final window stays; the
+   others take evenly spaced points over their window's bins. Parts outside
+   every window keep their positions.
+6. Descent: `SPREAD_ROUNDS` (10) rounds of `SPREAD_ITERATIONS` (5) momentum
+   steps with all the pass's forces plus springs to the look-ahead of the
+   round's start, the stiffness ramped to `SPREAD_STIFFNESS` (4 per mm) in the
+   last round, each round starting at rest so momentum does not carry parts
+   past their targets. The pass then ends at the look-ahead of where the
+   springs left the parts, projected to each part's domain: the descent
+   orders the parts by wirelength, the look-ahead meets the utilisation.
+
+Fixed, region-bound and rigid-macro geometry is unchanged: fixed and
+region-bound parts are never spread, rigid clusters still legalize as wholes
+at their anchor's target, and legalization, its exact checks and every later
+stage work from the new targets as before. Each seed computes its own model;
+the result depends only on the board and the seed, so sequential and
+parallel seeds agree (`density::without_density_spreading` is the test hook
+that turns the spreading off, carried to the seed workers like the structure
+hooks).
+
+Tried and dropped: a diffusion look-ahead (the demand over capacity, floored
+at one, diffusing between open bins, parts moving with the flow): it keeps a
+module's topology, but the pass leaves parts in coincident piles, and points
+at one place move alike, so the piles did not separate. Parts sorted by their
+own centre only, and windows always cut across their longer side: two
+modules side by side ended interleaved where a window held both, and on
+CopperLightgun `PWR` spread over 85 mm with 97 intruders. Carrying momentum
+between rounds: parts overshot the round's targets, the next look-ahead saw no
+overflow where they had left, and modules spread into rings around empty
+cores. Placement units (rigid clusters and maximum-distance groups) as
+spreading objects: their members sit on one point in the pass, so a unit
+moved as a whole stays a pile.
+
 ## Row snapping
 
 `copper_place::rows::snap_rows` (placement structure plan, step S1) lines up

@@ -480,9 +480,10 @@ fn seed_outcomes(scene: &Scene, placements: &Poses, options: &PlannerOptions, se
         let spacing = EscapeSpacingModel::new(scene, options.escape_margin_nm, options.escape_transit_lanes)?;
         return (0..seeds).map(|seed| seed_outcome(scene, placements, options, &spacing, seed, seeds)).collect();
     }
-    // The structure test hooks are thread-local; the workers inherit this thread's.
+    // The structure and density test hooks are thread-local; the workers inherit this thread's.
     let replication = crate::replication::channel_replication_enabled();
     let rows = crate::structure::row_structure_enabled();
+    let spreading = crate::density::density_spreading_enabled();
     let observed = scene.observed();
     let board = scene.board;
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -530,6 +531,7 @@ fn seed_outcomes(scene: &Scene, placements: &Poses, options: &PlannerOptions, se
                             }
                             done
                         };
+                        let work = || if spreading { work() } else { crate::density::without_density_spreading(work) };
                         let work = || if rows { work() } else { crate::structure::without_row_structure(work) };
                         if replication { work() } else { crate::replication::without_channel_replication(work) }
                     })
