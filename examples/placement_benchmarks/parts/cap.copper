@@ -1,0 +1,7 @@
+// Synthetic benchmark part: a 0402 chip capacitor (no value or rating claimed).
+part Cap {
+    category = "passive.capacitor";
+    footprint = "../footprints/PB_C_0402.kicad_mod";
+    pin 1 { number = "1"; domains = "power"; directions = "passive"; }
+    pin 2 { number = "2"; domains = "power"; directions = "passive"; }
+}

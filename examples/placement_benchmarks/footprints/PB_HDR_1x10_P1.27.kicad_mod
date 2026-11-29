@@ -1,0 +1,59 @@
+(footprint "PB_HDR_1x10_P1.27"
+  (version 20240108)
+  (generator "CopperScript-placement-benchmarks")
+  (layer "F.Cu")
+  (descr "Synthetic ten-contact 1.27 mm SMD header land pattern for placement benchmarks")
+  (attr smd)
+  (fp_rect
+    (start -6.6 -1.5)
+    (end 6.6 1.5)
+    (stroke (width 0.1) (type default))
+    (fill none)
+    (layer "F.Fab"))
+  (fp_rect
+    (start -7 -1.8)
+    (end 7 1.8)
+    (stroke (width 0.05) (type default))
+    (fill none)
+    (layer "F.CrtYd"))
+  (pad "1" smd rect
+    (at -5.715 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "2" smd rect
+    (at -4.445 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "3" smd rect
+    (at -3.175 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "4" smd rect
+    (at -1.905 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "5" smd rect
+    (at -0.635 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "6" smd rect
+    (at 0.635 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "7" smd rect
+    (at 1.905 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "8" smd rect
+    (at 3.175 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "9" smd rect
+    (at 4.445 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+  (pad "10" smd rect
+    (at 5.715 0)
+    (size 0.76 2.5)
+    (layers "F.Cu" "F.Paste" "F.Mask"))
+)

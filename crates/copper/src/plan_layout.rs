@@ -5,7 +5,8 @@
 //! [--power-domain-weight W] [--support-pattern-trials N] [--package-support-trials N]
 //! [--decoupling-placement-trials N] [--placement-seeds N]
 //! [--placement-refinement-passes N] [--escape-spacing-passes N]
-//! [--width-mm MM] [--height-mm MM] [--hard-macro SCENE]... [--placement-templates SCENE]`.
+//! [--width-mm MM] [--height-mm MM] [--hard-macro SCENE]... [--placement-templates SCENE]
+//! [--placement-ablate FEATURES]`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use copper_lang::paths;
 use copper_pcb::physicalize::{Footprints, physicalize};
 use copper_pcb::{Error, hard_macros, kicad_pcb, project, templates};
 use copper_place::PlannerOptions;
+use copper_place::options::PlacementAblation;
 
 use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::option_parser::{self, Spec, flag, python_float, python_int, short_value, value};
@@ -32,10 +34,10 @@ const USAGE: &str = "usage: copper plan-layout [-h] [--locked] [--offline] [-o O
 [--decoupling-placement-trials DECOUPLING_PLACEMENT_TRIALS] [--placement-seeds PLACEMENT_SEEDS] \
 [--placement-refinement-passes PLACEMENT_REFINEMENT_PASSES] [--escape-spacing-passes ESCAPE_SPACING_PASSES] \
 [--width-mm WIDTH_MM] [--height-mm HEIGHT_MM] [--hard-macro HARD_MACRO] \
-[--placement-templates PLACEMENT_TEMPLATES] board";
+[--placement-templates PLACEMENT_TEMPLATES] [--placement-ablate PLACEMENT_ABLATE] board";
 
 const FLAGS: [&str; 6] = ["--help", "--locked", "--offline", "--no-check", "--progress", "--allow-proxy-footprints"];
-const VALUED: [&str; 20] = [
+const VALUED: [&str; 21] = [
     "--output",
     "--report",
     "--footprint-root",
@@ -56,6 +58,7 @@ const VALUED: [&str; 20] = [
     "--height-mm",
     "--hard-macro",
     "--placement-templates",
+    "--placement-ablate",
 ];
 
 /// The parsed command line of plan-layout and route-global.
@@ -102,6 +105,7 @@ pub(crate) struct PlannerArguments {
     seeds: Option<i64>,
     refinement_passes: i64,
     spacing_passes: i64,
+    ablation: PlacementAblation,
 }
 
 pub(crate) fn planner_arguments(parsed: &Arguments) -> Result<PlannerArguments, String> {
@@ -136,6 +140,12 @@ pub(crate) fn planner_arguments(parsed: &Arguments) -> Result<PlannerArguments, 
         Some(text) => python_float(text)
             .ok_or_else(|| format!("argument --power-domain-weight: invalid float value: '{text}'"))?,
     };
+    let ablation = match parsed.value("--placement-ablate") {
+        None => PlacementAblation::default(),
+        Some(text) => {
+            PlacementAblation::parse(text).map_err(|message| format!("argument --placement-ablate: {message}"))?
+        }
+    };
     Ok(PlannerArguments {
         candidates: int("--candidates", 3)?,
         grid_mm,
@@ -148,6 +158,7 @@ pub(crate) fn planner_arguments(parsed: &Arguments) -> Result<PlannerArguments, 
         seeds,
         refinement_passes: nonnegative("--placement-refinement-passes", 2)?,
         spacing_passes: nonnegative("--escape-spacing-passes", 2)?,
+        ablation,
     })
 }
 
@@ -196,6 +207,7 @@ pub(crate) fn planner_options(arguments: &PlannerArguments) -> Result<PlannerOpt
         seed_count: arguments.seeds,
         refinement_passes: arguments.refinement_passes,
         escape_spacing_passes: arguments.spacing_passes,
+        ablation: arguments.ablation,
         ..PlannerOptions::default()
     }
     .validated()

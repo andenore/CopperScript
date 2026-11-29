@@ -1,0 +1,118 @@
+// Placement benchmark: local congestion. A fine-pitch QFN-32 front end with
+// sixteen input RC filters, five decouplers and two pull-ups forms a dense
+// cluster of short nets next to open board area. Synthetic geometry, not a
+// qualified circuit.
+//
+// Input k: series resistor R<k> from header pin AIN<k> to node F<k>, filter
+// capacitor CF<k> from F<k> to ground, F<k> on converter input AIN<k>. The
+// two input headers are fixed on the left edge, the serial header on the
+// right edge 70 mm away; every other part is movable. On two signal layers
+// the parts ask for much more routing room than their courtyards, so
+// density spreading has something to do here.
+board PlacementDenseCluster {
+    import p "./parts";
+
+    component J_A: p.InputHeader;
+    component J_B: p.InputHeader;
+    component J_C: p.InputHeader;
+    component U1: p.Afe16;
+    component C_AVDD: p.Cap { value = 100nF; role = decoupling; decouples = U1.AVDD; }
+    component C_AVDD2: p.Cap { value = 100nF; role = decoupling; decouples = U1.AVDD2; }
+    component C_DVDD: p.Cap { value = 100nF; role = decoupling; decouples = U1.DVDD; }
+    component C_VIO: p.Cap { value = 100nF; role = decoupling; decouples = U1.VIO; }
+    component C_REF: p.Cap { value = 100nF; role = decoupling; decouples = U1.REFP; }
+    component R_DRDY: p.Res { value = 10kohm; }
+    component R_RST: p.Res { value = 10kohm; }
+    component R1: p.Res { value = 1kohm; }
+    component R2: p.Res { value = 1kohm; }
+    component R3: p.Res { value = 1kohm; }
+    component R4: p.Res { value = 1kohm; }
+    component R5: p.Res { value = 1kohm; }
+    component R6: p.Res { value = 1kohm; }
+    component R7: p.Res { value = 1kohm; }
+    component R8: p.Res { value = 1kohm; }
+    component R9: p.Res { value = 1kohm; }
+    component R10: p.Res { value = 1kohm; }
+    component R11: p.Res { value = 1kohm; }
+    component R12: p.Res { value = 1kohm; }
+    component R13: p.Res { value = 1kohm; }
+    component R14: p.Res { value = 1kohm; }
+    component R15: p.Res { value = 1kohm; }
+    component R16: p.Res { value = 1kohm; }
+    component CF1: p.Cap { value = 1nF; }
+    component CF2: p.Cap { value = 1nF; }
+    component CF3: p.Cap { value = 1nF; }
+    component CF4: p.Cap { value = 1nF; }
+    component CF5: p.Cap { value = 1nF; }
+    component CF6: p.Cap { value = 1nF; }
+    component CF7: p.Cap { value = 1nF; }
+    component CF8: p.Cap { value = 1nF; }
+    component CF9: p.Cap { value = 1nF; }
+    component CF10: p.Cap { value = 1nF; }
+    component CF11: p.Cap { value = 1nF; }
+    component CF12: p.Cap { value = 1nF; }
+    component CF13: p.Cap { value = 1nF; }
+    component CF14: p.Cap { value = 1nF; }
+    component CF15: p.Cap { value = 1nF; }
+    component CF16: p.Cap { value = 1nF; }
+
+    supply VCC { voltage = 3.3V; external = true; }
+    supply GND { voltage = 0V; external = true; }
+
+    net VCC { J_A.VCC; J_B.VCC; J_C.VCC; U1.AVDD; U1.AVDD2; U1.DVDD; U1.VIO; C_AVDD.1; C_AVDD2.1; C_DVDD.1; C_VIO.1; R_DRDY.1; R_RST.1; }
+    net REF { U1.REFP; C_REF.1; }
+    net GND {
+        J_A.GND; J_B.GND; J_C.GND; U1.AGND; U1.DGND; U1.EP;
+        C_AVDD.2; C_AVDD2.2; C_DVDD.2; C_VIO.2; C_REF.2;
+        CF1.2; CF2.2; CF3.2; CF4.2; CF5.2; CF6.2; CF7.2; CF8.2; CF9.2; CF10.2; CF11.2; CF12.2; CF13.2; CF14.2; CF15.2; CF16.2;
+    }
+    net AIN1 { J_A.S1; R1.1; }
+    net AIN2 { J_A.S2; R2.1; }
+    net AIN3 { J_A.S3; R3.1; }
+    net AIN4 { J_A.S4; R4.1; }
+    net AIN5 { J_A.S5; R5.1; }
+    net AIN6 { J_A.S6; R6.1; }
+    net AIN7 { J_A.S7; R7.1; }
+    net AIN8 { J_A.S8; R8.1; }
+    net AIN9 { J_B.S1; R9.1; }
+    net AIN10 { J_B.S2; R10.1; }
+    net AIN11 { J_B.S3; R11.1; }
+    net AIN12 { J_B.S4; R12.1; }
+    net AIN13 { J_B.S5; R13.1; }
+    net AIN14 { J_B.S6; R14.1; }
+    net AIN15 { J_B.S7; R15.1; }
+    net AIN16 { J_B.S8; R16.1; }
+    net F1 { R1.2; CF1.1; U1.AIN1; }
+    net F2 { R2.2; CF2.1; U1.AIN2; }
+    net F3 { R3.2; CF3.1; U1.AIN3; }
+    net F4 { R4.2; CF4.1; U1.AIN4; }
+    net F5 { R5.2; CF5.1; U1.AIN5; }
+    net F6 { R6.2; CF6.1; U1.AIN6; }
+    net F7 { R7.2; CF7.1; U1.AIN7; }
+    net F8 { R8.2; CF8.1; U1.AIN8; }
+    net F9 { R9.2; CF9.1; U1.AIN9; }
+    net F10 { R10.2; CF10.1; U1.AIN10; }
+    net F11 { R11.2; CF11.1; U1.AIN11; }
+    net F12 { R12.2; CF12.1; U1.AIN12; }
+    net F13 { R13.2; CF13.1; U1.AIN13; }
+    net F14 { R14.2; CF14.1; U1.AIN14; }
+    net F15 { R15.2; CF15.1; U1.AIN15; }
+    net F16 { R16.2; CF16.1; U1.AIN16; }
+    net SCK { J_C.S1; U1.SCK; }
+    net SDI { J_C.S2; U1.SDI; }
+    net SDO { J_C.S3; U1.SDO; }
+    net CS { J_C.S4; U1.CS; }
+    net DRDY { J_C.S5; U1.DRDY; R_DRDY.2; }
+    net RST { J_C.S6; U1.RST; R_RST.2; }
+    net START { J_C.S7; U1.START; }
+    net CLKIN { J_C.S8; U1.CLKIN; }
+    no_connect U1.CLKOUT { reason = "clock output unused"; }
+
+    constraint fixed_placement(J_A) { x = 4mm; y = 14mm; rotation = 90; side = front; }
+    constraint fixed_placement(J_B) { x = 4mm; y = 36mm; rotation = 90; side = front; }
+    constraint fixed_placement(J_C) { x = 86mm; y = 25mm; rotation = 90; side = front; }
+
+    mechanical {
+        outline rectangle { width = 90mm; height = 50mm; }
+    }
+}

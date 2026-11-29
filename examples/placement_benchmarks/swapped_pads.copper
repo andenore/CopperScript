@@ -1,0 +1,97 @@
+// Placement benchmark: eight free three-part LED channels in which the series
+// resistor is wired end for end in some channels. Synthetic geometry, not a
+// qualified circuit.
+//
+// Channel k: series resistor R<k> from the shared LED supply VCC to node A<k>,
+// LED<k> from A<k> to K<k>, low-side switch Q<k> from K<k> to ground, gated
+// directly by driver output OUT<k>. In channels 3, 6 and 8 resistor pad 2,
+// not pad 1, is on VCC. The repeat inference treats a two-pad part as the
+// same either way round, so all eight channels are one replica set and
+// replication copies one arrangement onto both wirings. Only the control
+// header is fixed.
+board PlacementSwappedPads {
+    import p "./parts";
+
+    component J_IN: p.InputHeader;
+    component U1: p.OctalDriver;
+    component C_U1: p.Cap { value = 100nF; role = decoupling; decouples = U1.VCC; }
+    component R_EN: p.Res { value = 10kohm; }
+    component R_FLT: p.Res { value = 10kohm; }
+    component R1: p.Res { value = 330ohm; }
+    component R2: p.Res { value = 330ohm; }
+    component R3: p.Res { value = 330ohm; }
+    component R4: p.Res { value = 330ohm; }
+    component R5: p.Res { value = 330ohm; }
+    component R6: p.Res { value = 330ohm; }
+    component R7: p.Res { value = 330ohm; }
+    component R8: p.Res { value = 330ohm; }
+    component LED1: p.Led;
+    component LED2: p.Led;
+    component LED3: p.Led;
+    component LED4: p.Led;
+    component LED5: p.Led;
+    component LED6: p.Led;
+    component LED7: p.Led;
+    component LED8: p.Led;
+    component Q1: p.NFet;
+    component Q2: p.NFet;
+    component Q3: p.NFet;
+    component Q4: p.NFet;
+    component Q5: p.NFet;
+    component Q6: p.NFet;
+    component Q7: p.NFet;
+    component Q8: p.NFet;
+
+    supply VCC { voltage = 5V; external = true; }
+    supply GND { voltage = 0V; external = true; }
+
+    net VCC {
+        J_IN.VCC; U1.VCC; C_U1.1; R_EN.1; R_FLT.1;
+        R1.1; R2.1; R3.2; R4.1; R5.1; R6.2; R7.1; R8.2;
+    }
+    net GND { J_IN.GND; U1.GND; C_U1.2; Q1.S; Q2.S; Q3.S; Q4.S; Q5.S; Q6.S; Q7.S; Q8.S; }
+    net EN { U1.EN; R_EN.2; }
+    net FAULT { U1.FAULT; R_FLT.2; }
+
+    net IN1 { J_IN.S1; U1.IN1; }
+    net IN2 { J_IN.S2; U1.IN2; }
+    net IN3 { J_IN.S3; U1.IN3; }
+    net IN4 { J_IN.S4; U1.IN4; }
+    net IN5 { J_IN.S5; U1.IN5; }
+    net IN6 { J_IN.S6; U1.IN6; }
+    net IN7 { J_IN.S7; U1.IN7; }
+    net IN8 { J_IN.S8; U1.IN8; }
+
+    net DRV1 { U1.OUT1; Q1.G; }
+    net DRV2 { U1.OUT2; Q2.G; }
+    net DRV3 { U1.OUT3; Q3.G; }
+    net DRV4 { U1.OUT4; Q4.G; }
+    net DRV5 { U1.OUT5; Q5.G; }
+    net DRV6 { U1.OUT6; Q6.G; }
+    net DRV7 { U1.OUT7; Q7.G; }
+    net DRV8 { U1.OUT8; Q8.G; }
+
+    net A1 { R1.2; LED1.A; }
+    net A2 { R2.2; LED2.A; }
+    net A3 { R3.1; LED3.A; }
+    net A4 { R4.2; LED4.A; }
+    net A5 { R5.2; LED5.A; }
+    net A6 { R6.1; LED6.A; }
+    net A7 { R7.2; LED7.A; }
+    net A8 { R8.1; LED8.A; }
+
+    net K1 { LED1.K; Q1.D; }
+    net K2 { LED2.K; Q2.D; }
+    net K3 { LED3.K; Q3.D; }
+    net K4 { LED4.K; Q4.D; }
+    net K5 { LED5.K; Q5.D; }
+    net K6 { LED6.K; Q6.D; }
+    net K7 { LED7.K; Q7.D; }
+    net K8 { LED8.K; Q8.D; }
+
+    constraint fixed_placement(J_IN) { x = 4mm; y = 20mm; rotation = 90; side = front; }
+
+    mechanical {
+        outline rectangle { width = 60mm; height = 40mm; }
+    }
+}

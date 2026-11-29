@@ -2673,36 +2673,40 @@ fn e_frozenset_of<T>(items: impl IntoIterator<Item = T>, encode: impl Fn(T) -> S
 
 /// `encode(options)`: the `PlacementPlannerOptions` dataclass.
 pub fn encode_planner_options(o: &copper_place::PlannerOptions) -> StateValue {
-    dc(
-        "pcbir.placement:PlacementPlannerOptions",
-        vec![
-            ("grid_step_nm", i(o.grid_step_nm)),
-            ("edge_clearance_nm", i(o.edge_clearance_nm)),
-            ("component_clearance_nm", i(o.component_clearance_nm)),
-            ("congestion_bin_nm", i(o.congestion_bin_nm)),
-            ("analytical_iterations", i(o.analytical_iterations)),
-            ("satellite_seeding", b(o.satellite_seeding)),
-            ("auto_pair_corridors", b(o.auto_pair_corridors)),
-            ("analytical_step_mm", f(o.analytical_step_mm)),
-            ("analytical_momentum", f(o.analytical_momentum)),
-            ("refinement_passes", i(o.refinement_passes)),
-            ("refinement_radius_steps", i(o.refinement_radius_steps)),
-            ("candidate_count", i(o.candidate_count)),
-            ("legalization_candidates", i(o.legalization_candidates)),
-            ("exact_repair_limit", i(o.exact_repair_limit)),
-            ("exact_repair_candidates", i(o.exact_repair_candidates)),
-            ("fixed_references", e_frozenset_of(&o.fixed_references, |r| s(r))),
-            ("escape_margin_nm", i(o.escape_margin_nm)),
-            ("escape_transit_lanes", i(o.escape_transit_lanes)),
-            ("escape_spacing_passes", i(o.escape_spacing_passes)),
-            ("escape_max_movement_nm", i(o.escape_max_movement_nm)),
-            ("power_domain_weight", f(o.power_domain_weight)),
-            ("support_pattern_trials", i(o.support_pattern_trials)),
-            ("package_support_trials", i(o.package_support_trials)),
-            ("decoupling_placement_trials", i(o.decoupling_placement_trials)),
-            ("seed_count", opt_int(o.seed_count)),
-        ],
-    )
+    let mut fields = vec![
+        ("grid_step_nm", i(o.grid_step_nm)),
+        ("edge_clearance_nm", i(o.edge_clearance_nm)),
+        ("component_clearance_nm", i(o.component_clearance_nm)),
+        ("congestion_bin_nm", i(o.congestion_bin_nm)),
+        ("analytical_iterations", i(o.analytical_iterations)),
+        ("satellite_seeding", b(o.satellite_seeding)),
+        ("auto_pair_corridors", b(o.auto_pair_corridors)),
+        ("analytical_step_mm", f(o.analytical_step_mm)),
+        ("analytical_momentum", f(o.analytical_momentum)),
+        ("refinement_passes", i(o.refinement_passes)),
+        ("refinement_radius_steps", i(o.refinement_radius_steps)),
+        ("candidate_count", i(o.candidate_count)),
+        ("legalization_candidates", i(o.legalization_candidates)),
+        ("exact_repair_limit", i(o.exact_repair_limit)),
+        ("exact_repair_candidates", i(o.exact_repair_candidates)),
+        ("fixed_references", e_frozenset_of(&o.fixed_references, |r| s(r))),
+        ("escape_margin_nm", i(o.escape_margin_nm)),
+        ("escape_transit_lanes", i(o.escape_transit_lanes)),
+        ("escape_spacing_passes", i(o.escape_spacing_passes)),
+        ("escape_max_movement_nm", i(o.escape_max_movement_nm)),
+        ("power_domain_weight", f(o.power_domain_weight)),
+        ("support_pattern_trials", i(o.support_pattern_trials)),
+        ("package_support_trials", i(o.package_support_trials)),
+        ("decoupling_placement_trials", i(o.decoupling_placement_trials)),
+        ("seed_count", opt_int(o.seed_count)),
+    ];
+    // A diagnostic ablation is part of what a placement checkpoint applies
+    // to; it is absent when nothing is switched off, so default checkpoints
+    // and their digests are those of the dataclass without it.
+    if !o.ablation.is_none() {
+        fields.push(("ablation", StateValue::Tuple(o.ablation.names().into_iter().map(s).collect())));
+    }
+    dc("pcbir.placement:PlacementPlannerOptions", fields)
 }
 
 /// `encode(options)`: the `GlobalRouterOptions` dataclass.

@@ -1,0 +1,8 @@
+// Synthetic benchmark part: a SOT-23 N-channel low-side switch.
+part NFet {
+    category = "semiconductor.transistor.mosfet";
+    footprint = "../footprints/PB_SOT_23.kicad_mod";
+    pin G { number = "1"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin S { number = "2"; domains = "ground"; directions = "passive"; }
+    pin D { number = "3"; domains = "power"; directions = "passive"; }
+}

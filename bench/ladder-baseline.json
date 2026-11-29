@@ -517,6 +517,646 @@
       ],
       "status": "skipped",
       "reason": "missing /home/runner/work/CopperScript/CopperScript/boards/CopperProbe/board.copper"
+    },
+    {
+      "name": "placement-free-channels",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 0,
+      "elapsed_s": 3.9,
+      "command": [
+        "route-board",
+        "free_channels.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-free-channels/route-report.json",
+        "-o",
+        "build/bench/placement-free-channels/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "pass",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 1039.597,
+          "tracks": 435,
+          "vias": 57
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "pass",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": true,
+          "unconnected": 0,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 1.0,
+          "connections": 81,
+          "nets": 37,
+          "open_nets": [],
+          "opens": 0
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.003,
+        "bypass_reservation": 0.003,
+        "export": 0.062,
+        "final_contacts_native_drc": 0.055,
+        "global_graph": 0.01,
+        "global_iteration_1": 0.013,
+        "global_pin_access": 0.126,
+        "global_route": 0.151,
+        "independent_kicad": 0.207,
+        "land_closure_native_drc": 0.05,
+        "ordinary_area": 0.698,
+        "ordinary_escapes": 0.02,
+        "placement_candidate_global": 0.076,
+        "placement_global": 2.578,
+        "placement_global_certification": 0.075,
+        "total_s": 3.775,
+        "unified_iteration_1": 0.11,
+        "unified_iteration_2": 0.087,
+        "unified_iteration_3": 0.085,
+        "unified_iteration_4": 0.101,
+        "unified_iteration_5": 0.08,
+        "unified_iteration_6": 0.044,
+        "unified_iteration_7": 0.014,
+        "unified_iteration_8": 0.013,
+        "unified_iteration_9": 0.044,
+        "unified_setup": 0.053
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 28
+      }
+    },
+    {
+      "name": "placement-anchored-channels",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 0,
+      "elapsed_s": 1.8,
+      "command": [
+        "route-board",
+        "anchored_channels.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-anchored-channels/route-report.json",
+        "-o",
+        "build/bench/placement-anchored-channels/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "pass",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 779.268,
+          "tracks": 481,
+          "vias": 48
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "pass",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": true,
+          "unconnected": 0,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 1.0,
+          "connections": 87,
+          "nets": 37,
+          "open_nets": [],
+          "opens": 0
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.003,
+        "bypass_reservation": 0.003,
+        "export": 0.041,
+        "final_contacts_native_drc": 0.031,
+        "global_graph": 0.011,
+        "global_iteration_1": 0.009,
+        "global_pin_access": 0.131,
+        "global_route": 0.152,
+        "independent_kicad": 0.147,
+        "land_closure_native_drc": 0.028,
+        "ordinary_area": 0.396,
+        "ordinary_escapes": 0.019,
+        "placement_candidate_global": 0.079,
+        "placement_global": 0.984,
+        "placement_global_certification": 0.073,
+        "total_s": 1.718,
+        "unified_iteration_1": 0.057,
+        "unified_iteration_2": 0.066,
+        "unified_iteration_3": 0.056,
+        "unified_iteration_4": 0.051,
+        "unified_iteration_5": 0.041,
+        "unified_iteration_6": 0.023,
+        "unified_iteration_7": 0.005,
+        "unified_iteration_8": 0.004,
+        "unified_setup": 0.055
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 28
+      }
+    },
+    {
+      "name": "placement-mixed-constraints",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 0,
+      "elapsed_s": 2.1,
+      "command": [
+        "route-board",
+        "mixed_constraints.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-mixed-constraints/route-report.json",
+        "-o",
+        "build/bench/placement-mixed-constraints/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "pass",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 700.38,
+          "tracks": 392,
+          "vias": 34
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "pass",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": true,
+          "unconnected": 0,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 1.0,
+          "connections": 69,
+          "nets": 31,
+          "open_nets": [],
+          "opens": 0
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.002,
+        "bypass_reservation": 0.002,
+        "export": 0.038,
+        "final_contacts_native_drc": 0.022,
+        "global_graph": 0.009,
+        "global_iteration_1": 0.006,
+        "global_pin_access": 0.121,
+        "global_route": 0.137,
+        "independent_kicad": 0.147,
+        "land_closure_native_drc": 0.019,
+        "ordinary_area": 0.413,
+        "ordinary_escapes": 0.016,
+        "placement_candidate_global": 0.069,
+        "placement_global": 1.32,
+        "placement_global_certification": 0.069,
+        "total_s": 2.038,
+        "unified_iteration_1": 0.068,
+        "unified_iteration_2": 0.06,
+        "unified_iteration_3": 0.06,
+        "unified_iteration_4": 0.063,
+        "unified_iteration_5": 0.057,
+        "unified_iteration_6": 0.032,
+        "unified_iteration_7": 0.004,
+        "unified_setup": 0.047
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 28
+      }
+    },
+    {
+      "name": "placement-irregular-outline",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 0,
+      "elapsed_s": 21.1,
+      "command": [
+        "route-board",
+        "irregular_outline.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-irregular-outline/route-report.json",
+        "-o",
+        "build/bench/placement-irregular-outline/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "pass",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 1485.355,
+          "tracks": 543,
+          "vias": 65
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "pass",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": true,
+          "unconnected": 0,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 1.0,
+          "connections": 87,
+          "nets": 37,
+          "open_nets": [],
+          "opens": 0
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.033,
+        "bypass_reservation": 0.131,
+        "export": 0.045,
+        "final_contacts_native_drc": 0.081,
+        "global_graph": 0.077,
+        "global_iteration_1": 0.023,
+        "global_iteration_2": 0.022,
+        "global_pin_access": 2.484,
+        "global_route": 2.609,
+        "independent_kicad": 1.116,
+        "land_closure_native_drc": 0.086,
+        "ordinary_area": 3.356,
+        "ordinary_escapes": 0.18,
+        "placement_candidate_global": 1.311,
+        "placement_global": 15.821,
+        "placement_global_certification": 1.299,
+        "total_s": 21.03,
+        "unified_iteration_1": 0.371,
+        "unified_iteration_10": 0.053,
+        "unified_iteration_11": 0.04,
+        "unified_iteration_12": 0.039,
+        "unified_iteration_13": 0.039,
+        "unified_iteration_14": 0.04,
+        "unified_iteration_15": 0.04,
+        "unified_iteration_16": 0.041,
+        "unified_iteration_17": 0.041,
+        "unified_iteration_18": 0.041,
+        "unified_iteration_19": 0.041,
+        "unified_iteration_2": 0.373,
+        "unified_iteration_3": 0.375,
+        "unified_iteration_4": 0.386,
+        "unified_iteration_5": 0.361,
+        "unified_iteration_6": 0.157,
+        "unified_iteration_7": 0.161,
+        "unified_iteration_8": 0.145,
+        "unified_iteration_9": 0.082,
+        "unified_setup": 0.325
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 28
+      }
+    },
+    {
+      "name": "placement-dense-cluster",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 1,
+      "elapsed_s": 7.0,
+      "command": [
+        "route-board",
+        "dense_cluster.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-dense-cluster/route-report.json",
+        "-o",
+        "build/bench/placement-dense-cluster/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "fail",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 1708.251,
+          "tracks": 655,
+          "vias": 92
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "fail",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": false,
+          "unconnected": 1,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 0.9897,
+          "connections": 97,
+          "nets": 43,
+          "open_nets": [
+            "VCC"
+          ],
+          "opens": 1
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.103,
+        "bypass_reservation": 0.169,
+        "export": 0.041,
+        "final_contacts_native_drc": 0.099,
+        "global_graph": 0.012,
+        "global_iteration_1": 0.022,
+        "global_pin_access": 0.197,
+        "global_route": 0.232,
+        "independent_kicad": 0.321,
+        "land_closure_native_drc": 0.094,
+        "ordinary_area": 3.773,
+        "ordinary_escapes": 0.842,
+        "placement_candidate_global": 0.127,
+        "placement_global": 1.431,
+        "placement_global_certification": 0.106,
+        "total_s": 6.946,
+        "unified_iteration_1": 0.582,
+        "unified_iteration_10": 0.099,
+        "unified_iteration_11": 0.007,
+        "unified_iteration_12": 0.091,
+        "unified_iteration_2": 0.301,
+        "unified_iteration_3": 0.305,
+        "unified_iteration_4": 0.333,
+        "unified_iteration_5": 0.324,
+        "unified_iteration_6": 0.29,
+        "unified_iteration_7": 0.301,
+        "unified_iteration_8": 0.138,
+        "unified_iteration_9": 0.251,
+        "unified_setup": 0.08
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 5
+      }
+    },
+    {
+      "name": "placement-swapped-pads",
+      "project": "examples/placement_benchmarks",
+      "tags": [
+        "small",
+        "synthetic",
+        "placement"
+      ],
+      "exit_code": 0,
+      "elapsed_s": 2.4,
+      "command": [
+        "route-board",
+        "swapped_pads.copper",
+        "--locked",
+        "--offline",
+        "--progress",
+        "--layers",
+        "2",
+        "--fab-profile",
+        "generic",
+        "--candidates",
+        "1",
+        "--feedback-iterations",
+        "1",
+        "--router-iterations",
+        "5",
+        "--congestion-feedback-trials",
+        "0",
+        "--fanout",
+        "--unified-set",
+        "maximum_iterations=100",
+        "--report",
+        "build/bench/placement-swapped-pads/route-report.json",
+        "-o",
+        "build/bench/placement-swapped-pads/board.kicad_pcb"
+      ],
+      "status": "completed",
+      "route_status": "pass",
+      "summary": {
+        "copper": {
+          "arcs": 0,
+          "track_length_mm": 604.524,
+          "tracks": 387,
+          "vias": 40
+        },
+        "drc": {
+          "budget_warnings_by_code": {},
+          "decision": "pass",
+          "errors": 0,
+          "errors_by_code": {}
+        },
+        "native": {
+          "islands": 0,
+          "passed": true,
+          "unconnected": 0,
+          "violations": 0
+        },
+        "plane": {
+          "connections": 0,
+          "explicit_opens": 0,
+          "nets": 0
+        },
+        "schema": "copperscript-route-summary/v1",
+        "signal": {
+          "completion": 1.0,
+          "connections": 56,
+          "nets": 36,
+          "open_nets": [],
+          "opens": 0
+        }
+      },
+      "phases": {
+        "bga_fanout": 0.001,
+        "bypass_completion": 0.097,
+        "bypass_reservation": 0.195,
+        "export": 0.037,
+        "final_contacts_native_drc": 0.023,
+        "global_graph": 0.007,
+        "global_iteration_1": 0.008,
+        "global_pin_access": 0.167,
+        "global_route": 0.183,
+        "independent_kicad": 0.316,
+        "land_closure_native_drc": 0.02,
+        "ordinary_area": 0.241,
+        "ordinary_escapes": 0.023,
+        "placement_candidate_global": 0.092,
+        "placement_global": 1.309,
+        "placement_global_certification": 0.092,
+        "total_s": 2.314,
+        "unified_iteration_1": 0.033,
+        "unified_iteration_2": 0.031,
+        "unified_iteration_3": 0.028,
+        "unified_iteration_4": 0.029,
+        "unified_iteration_5": 0.023,
+        "unified_iteration_6": 0.013,
+        "unified_setup": 0.042
+      },
+      "intent": {
+        "critical_unrouted": 0,
+        "escape_crossings": 28
+      }
     }
   ]
 }

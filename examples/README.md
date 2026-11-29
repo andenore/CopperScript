@@ -21,6 +21,7 @@ packages under `packages/` are separate from these board and language examples.
 | Mechanical reference assets | `mechanical_reference/board.copper` |
 | nRF52832 coin-cell board | `nrf52_coin_cell/board.copper` |
 | nRF antenna hard-macro probe | `nrf_antenna_macro/board.copper` |
+| Placement benchmark boards (synthetic; channel replication, density spreading, rows) | [six boards](placement_benchmarks/README.md) |
 | TPS62130A regulator hard-macro probe | `tps62130a_macro/board.copper` |
 | Resolved local footprint | `resolved_footprint_board/board.copper` |
 | Valid compiler fixture | `valid_board/board.copper` |

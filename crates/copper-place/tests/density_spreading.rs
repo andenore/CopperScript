@@ -337,3 +337,28 @@ fn the_displacement_shrinks_with_the_strength() {
     assert!(none.1 <= INFLATION_START_PPM && none.2 == 0 && none.3 == 0.0, "{rows:?}");
     assert!(full.3 > partial.3 && partial.3 > ramp.3 && ramp.3 > 0.0, "{rows:?}");
 }
+
+#[test]
+fn the_spreading_ablation_option_plans_as_without_spreading() {
+    use copper_place::options::PlacementAblation;
+    use copper_place::planner::generate_placement_candidates;
+    // The crowded board spreads (see above): the ablation must change the
+    // plan and equal the test hook; nothing switched off is the default.
+    let board = crowded_board_of(24);
+    let options = PlannerOptions {
+        seed_count: Some(2),
+        candidate_count: 1,
+        decoupling_placement_trials: 0,
+        ..PlannerOptions::default()
+    };
+    let default = generate_placement_candidates(&board, &options).expect("candidates");
+    let ablated_options = PlannerOptions {
+        ablation: PlacementAblation { spreading: true, ..PlacementAblation::default() },
+        ..options.clone()
+    };
+    let ablated = generate_placement_candidates(&board, &ablated_options).expect("candidates");
+    assert_eq!(ablated, without_density_spreading(|| generate_placement_candidates(&board, &options).unwrap()));
+    assert_ne!(ablated, default);
+    let none = PlannerOptions { ablation: PlacementAblation::default(), ..options.clone() };
+    assert_eq!(generate_placement_candidates(&board, &none).expect("candidates"), default);
+}

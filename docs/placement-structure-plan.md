@@ -10,7 +10,9 @@ centres) and a wider second search for exhausted joint regional
 reservations are committed (`4fe9e258`); seeds on worker threads and shared
 hard-macro legality data (plan time, below) are implemented on the branch
 (uncommitted). The S3 score terms, S2, S4 and S5 are not started (see S3's
-status for why).
+status for why). Six synthetic benchmark boards and the diagnostic
+`--placement-ablate` option measure what each feature does on movable parts
+([ablation](#ablation-on-synthetic-benchmark-boards), 2026-11-29).
 
 The placer produces legal, routable placements, but it treats structure
 (modules that stay together, rows of identical parts, repeated channels) only
@@ -1338,6 +1340,264 @@ tracks or vias would land on a mechanical hole, or inside another placed
 macro's protected region (and the reverse). Both were accepted by the
 placer and only rejected when the macro was materialised. The twelve
 ladder placements are byte-identical.
+
+### Ablation on synthetic benchmark boards
+
+The ladder boards above show that the structure features change nothing
+where they should not, not that they help: on every one of them the parts
+the features act on are fixed, absent, or (four and six signal layers) the
+spreading strength is 0. The boards that showed gains (`bysse_b`,
+`bysse_b2`, CopperLightgun) are private. Six synthetic boards written for
+this purpose are now in the repository, every part a feature acts on
+movable, with local parts and land patterns so they run offline
+([examples/placement_benchmarks](../examples/placement_benchmarks/README.md)):
+
+| Board | Exercises | Parts (movable) | Channels |
+| --- | --- | ---: | --- |
+| free-channels | channels with no fixed member, off a TSSOP-20 driver and a shared output header | 38 (36) | 8 x 4, free |
+| anchored-channels | one fixed load connector per channel on the bottom edge | 45 (36) | 8 x 5, anchored |
+| mixed-constraints | anchored channels; an extra fixed member in two channels, a region-bound member, a keepout across the copies' space, a placement group | 35 (26) | 6 x 5, anchored |
+| irregular-outline | U-shaped outline with a cutout; connectors on four edges at 0, 90, 180 and 270 degrees; `OUT<k>` and `IN<k>` F.Cu only | 45 (36) | 8 x 5, anchored |
+| dense-cluster | 0.5 mm QFN-32 with sixteen input RC filters and five decouplers beside open area | 43 (40) | 16 x 2, free |
+| swapped-pads | free LED channels whose series resistor is wired end for end in three of eight | 29 (28) | 8 x 3, free |
+
+All six pass `copper check` without warnings. Their ladder entries (tag
+`placement`) use two layers, the generic profile, one candidate, no
+congestion feedback (so routing sees exactly the planned placement; the
+placed parts in the routed boards were checked to equal the plans) and
+`maximum_iterations=100`. The first version of irregular-outline restricted
+the inputs to B.Cu; with SMD pads on F.Cu only the global router reports
+those nets unreachable whatever the placement, so they are F.Cu-only like
+the outputs.
+
+`--placement-ablate replication,spreading,rows` (also `all`, `none`) on
+`plan-layout` and `route-board` (so `copper build` after `--`) switches the
+features off for a diagnostic run. It is a `PlannerOptions` field
+(`PlacementAblation`) that `generate_placement_candidates` applies through
+the existing thread-local switches, which its seed workers inherit; a
+non-empty ablation adds a `PLACEMENT_ABLATED` warning to the plan report and
+an `ablation` entry to the encoded options (so a placement checkpoint made
+with it is not reused without it), and nothing when empty. The seven
+existing boards of the S6 identity runs that need no private source
+(browser-routing-demo, browser-routing-weave, hierarchical_board,
+round-led-ring, nrf52, full-vertical, fx10-bridge, with the same
+`plan-layout` options) write byte-identical `placed.kicad_pcb` and
+placement reports with this build as with `77fa9320`, with and without
+`--placement-ablate none`. `bench/placement_ablation.py` runs every
+`placement` ladder board with all features on, each off singly and all
+three off, through `plan-layout` and the board's `route-board` options, and
+prints the tables below. (`copper bench` can run one ablation over the whole
+ladder with `--extra-arg=--placement-ablate --extra-arg=NAME`, but it only
+routes; the plan metrics need the script.) The six boards' default records
+from this build are added to `bench/ladder-baseline.json` (the existing
+records are unchanged; a `copper bench --tags placement --baseline` run
+against it reports no regressions).
+
+Measured 2026-11-29 with a release build of this branch, two runs at once
+beside a 70-minute board build on the same 12-core machine, so times are
+inflated and indicative only; plans and routes are deterministic (a debug
+build gave the same numbers on the five boards it ran with their final
+source). Selected candidate of two seeds. Length-budget
+excess is 0 everywhere (no `max_length` rules) and the group row defect is
+0 everywhere except mixed-constraints with all features off (4.0 mm, its
+two pull-ups). Spreading strength is the `density_spread` events of the
+selected seed, the second after the replication rerun of the analytical
+pass; "rerun kept" means the replicated seed lost to its unreplicated rerun.
+
+| Board | Variant | Weighted WL | Crossings | Est. vias | Escape deficit | Repeat row defect | Group spread | Replicas applied / fallen back | Spreading strength | Plan |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| free-channels | all on | 994.9 mm | 103 | 51 | 0.00 mm | 94.0 mm | 0.0 mm | 8 / 0 | 77 % / 2 % | 2.9 s |
+|  | no replication | 947.9 mm | 117 | 61 | 0.00 mm | 22.0 mm | 0.0 mm | 0 / 0 | 99 % | 2.1 s |
+|  | no spreading | 802.4 mm | 94 | 47 | 0.00 mm | 79.0 mm | 0.0 mm | 6 / 2 | 0 | 2.2 s |
+|  | no rows | 918.5 mm | 93 | 49 | 0.00 mm | 60.0 mm | 0.0 mm | 0 / 8 (rerun kept) | 99 % / 56 % | 2.8 s |
+|  | all off | 874.4 mm | 140 | 70 | 2.47 mm | 56.0 mm | 0.0 mm | 0 / 0 | 0 | 1.3 s |
+| anchored-channels | all on | 664.5 mm | 63 | 31 | 0.00 mm | 0.0 mm | 0.0 mm | 8 / 0 | 100 % | 1.2 s |
+|  | no replication | 1138.8 mm | 116 | 58 | 0.00 mm | 17.0 mm | 0.0 mm | 0 / 0 | 100 % | 2.2 s |
+|  | no spreading | 645.3 mm | 91 | 45 | 0.00 mm | 0.0 mm | 0.0 mm | 8 / 0 | 0 | 1.0 s |
+|  | no rows | 664.5 mm | 63 | 31 | 0.00 mm | 0.0 mm | 0.0 mm | 8 / 0 | 100 % | 1.0 s |
+|  | all off | 921.5 mm | 124 | 62 | 0.00 mm | 46.0 mm | 0.0 mm | 0 / 0 | 0 | 1.6 s |
+| mixed-constraints | all on | 598.1 mm | 62 | 31 | 0.00 mm | 21.5 mm | 1275.7 mm | 3 / 3 | 100 % / 45 % | 1.6 s |
+|  | no replication | 770.5 mm | 68 | 34 | 0.00 mm | 20.0 mm | 1249.4 mm | 0 / 0 | 99 % | 1.2 s |
+|  | no spreading | 757.1 mm | 71 | 35 | 0.00 mm | 28.0 mm | 2049.4 mm | 3 / 3 | 0 | 1.5 s |
+|  | no rows | 596.5 mm | 61 | 30 | 0.00 mm | 28.0 mm | 1325.7 mm | 3 / 3 | 100 % / 45 % | 1.5 s |
+|  | all off | 729.1 mm | 89 | 44 | 0.00 mm | 45.0 mm | 2649.4 mm | 0 / 0 | 0 | 1.2 s |
+| irregular-outline | all on | 1153.7 mm | 64 | 36 | 0.00 mm | 28.0 mm | 0.0 mm | 3 / 5 | 100 % / 100 % | 15.9 s |
+|  | no replication | 1382.3 mm | 93 | 49 | 0.00 mm | 34.0 mm | 0.0 mm | 0 / 0 | 100 % | 7.4 s |
+|  | no spreading | 1074.1 mm | 70 | 38 | 0.00 mm | 45.5 mm | 0.0 mm | 3 / 5 | 0 | 15.9 s |
+|  | no rows | 1152.5 mm | 57 | 32 | 0.00 mm | 32.0 mm | 0.0 mm | 3 / 5 | 100 % / 100 % | 14.0 s |
+|  | all off | 1078.0 mm | 87 | 43 | 0.00 mm | 73.0 mm | 0.0 mm | 0 / 0 | 0 | 7.7 s |
+| dense-cluster | all on | 1667.7 mm | 189 | 94 | 0.00 mm | 25.0 mm | 0.0 mm | 16 / 0 | 86 % / 92 % | 1.4 s |
+|  | no replication | 1417.4 mm | 153 | 76 | 0.00 mm | 15.0 mm | 0.0 mm | 0 / 0 | 85 % | 8.0 s |
+|  | no spreading | 1621.2 mm | 164 | 82 | 0.00 mm | 24.0 mm | 0.0 mm | 16 / 0 | 0 | 0.9 s |
+|  | no rows | 1667.7 mm | 189 | 94 | 0.00 mm | 25.0 mm | 0.0 mm | 16 / 0 | 86 % / 92 % | 1.3 s |
+|  | all off | 1392.8 mm | 100 | 58 | 4.63 mm | 41.0 mm | 0.0 mm | 0 / 0 | 0 | 9.8 s |
+| swapped-pads | all on | 544.4 mm | 107 | 58 | 0.00 mm | 27.0 mm | 0.0 mm | 0 / 8 (rerun kept) | 100 % / 100 % | 1.2 s |
+|  | no replication | 544.4 mm | 107 | 58 | 0.00 mm | 27.0 mm | 0.0 mm | 0 / 0 | 100 % | 1.0 s |
+|  | no spreading | 489.4 mm | 109 | 58 | 1.45 mm | 30.0 mm | 0.0 mm | 0 / 8 (rerun kept) | 0 | 1.2 s |
+|  | no rows | 482.5 mm | 96 | 52 | 0.45 mm | 40.0 mm | 0.0 mm | 0 / 8 (rerun kept) | 78 % / 93 % | 1.2 s |
+|  | all off | 471.9 mm | 101 | 50 | 2.66 mm | 50.0 mm | 0.0 mm | 0 / 0 | 0 | 0.8 s |
+
+| Board | Variant | Nets routed | Copper | Vias | Native DRC | Route |
+| --- | --- | ---: | ---: | ---: | --- | ---: |
+| free-channels | all on | 37 / 37 | 1039.6 mm | 57 | pass | 4.0 s |
+|  | no replication | 37 / 37 | 985.5 mm | 76 | pass | 4.2 s |
+|  | no spreading | 37 / 37 | 867.3 mm | 56 | pass | 3.9 s |
+|  | no rows | 37 / 37 | 958.4 mm | 70 | pass | 4.6 s |
+|  | all off | 37 / 37 | 938.8 mm | 68 | pass | 3.0 s |
+| anchored-channels | all on | 37 / 37 | 779.3 mm | 48 | pass | 2.0 s |
+|  | no replication | 37 / 37 | 1228.9 mm | 71 | pass | 3.3 s |
+|  | no spreading | 37 / 37 | 764.1 mm | 38 | pass | 1.9 s |
+|  | no rows | 37 / 37 | 779.3 mm | 48 | pass | 1.9 s |
+|  | all off | 37 / 37 | 1012.0 mm | 66 | pass | 2.8 s |
+| mixed-constraints | all on | 31 / 31 | 700.4 mm | 34 | pass | 2.4 s |
+|  | no replication | 31 / 31 | 886.8 mm | 53 | pass | 2.2 s |
+|  | no spreading | 31 / 31 | 882.3 mm | 45 | pass | 2.5 s |
+|  | no rows | 31 / 31 | 701.8 mm | 34 | pass | 2.4 s |
+|  | all off | 31 / 31 | 815.4 mm | 49 | pass | 2.0 s |
+| irregular-outline | all on | 37 / 37 | 1485.4 mm | 65 | pass | 22.4 s |
+|  | no replication | 37 / 37 | 1775.1 mm | 95 | pass | 16.6 s |
+|  | no spreading | 35 / 37 (open: `IN4`, `IN5`) | 1370.9 mm | 52 | fail: 12 violations, 2 unconnected | 34.0 s |
+|  | no rows | 37 / 37 | 1519.5 mm | 61 | pass | 21.9 s |
+|  | all off | 37 / 37 | 1242.7 mm | 68 | pass | 14.1 s |
+| dense-cluster | all on | 42 / 43 (open: `VCC`) | 1708.3 mm | 92 | fail: 0 violations, 1 unconnected | 7.0 s |
+|  | no replication | 40 / 43 (open: `GND`, `RST`, `START`) | 1535.2 mm | 93 | fail: 4 violations, 3 unconnected | 32.2 s |
+|  | no spreading | 43 / 43 | 1657.3 mm | 95 | pass | 4.4 s |
+|  | no rows | 42 / 43 (open: `VCC`) | 1708.3 mm | 92 | fail: 0 violations, 1 unconnected | 6.3 s |
+|  | all off | 39 / 43 (open: `CS`, `REF`, `SDI`, `START`) | 1383.0 mm | 79 | fail: 6 violations, 4 unconnected | 17.5 s |
+| swapped-pads | all on | 36 / 36 | 604.5 mm | 40 | pass | 2.4 s |
+|  | no replication | 36 / 36 | 604.5 mm | 40 | pass | 2.1 s |
+|  | no spreading | 36 / 36 | 578.5 mm | 47 | pass | 2.0 s |
+|  | no rows | 36 / 36 | 582.2 mm | 46 | pass | 2.4 s |
+|  | all off | 36 / 36 | 566.2 mm | 36 | pass | 1.3 s |
+
+Channel replication (compare "all on" with "no replication"):
+
+- Helps clearly on the anchored boards: anchored-channels routes with 37 %
+  less copper (779 against 1229 mm) and 48 against 71 vias, mixed-constraints
+  with 21 % less copper and 34 against 53 vias although only three of its six
+  channels are copied (channel 4 is ineligible through its region-bound
+  member, and the two with an extra fixed member fall back because that
+  member is not where the arrangement puts it; the keepout stopped no copy,
+  the kept variant `-x side-by-side` fits beside it), and
+  irregular-outline with 16 % less copper and 65 against 95 vias with three
+  of eight copied.
+- Mixed on free-channels: all eight channels copied, routed vias 57 against
+  76, but weighted wirelength +5 % and copper +5.5 %. The free copies sit at
+  their seed centroids and never move again; the unreplicated legalization
+  packs them shorter.
+- On dense-cluster the sixteen RC pairs are copied: wirelength +18 % and
+  crossings 189 against 153, yet the route is better (one open net, `VCC`,
+  against three and four native violations). The estimate and the routing
+  disagree here (below).
+- Does nothing on swapped-pads: both seeds copy all eight channels, the
+  copies take part in an escape deficit (1.2 mm on the selected seed), the
+  unreplicated rerun wins, and the placement is byte-identical to "no
+  replication". With the three resistors wired the same way as the other
+  five (a scratch copy of the board, not committed) replication is kept and
+  helps: weighted wirelength 516 against 581 mm, crossings 77 against 89,
+  routed 550 mm and 36 vias against the swapped board's 605 mm and 40. The
+  repeat inference puts end-for-end-swapped two-pad parts in one replica
+  set, so the copy turns the swapped resistors the wrong way round; the
+  escape-deficit rerun catches it, but the set then loses replication
+  entirely instead of turning those three members by 180 degrees.
+- Near the irregular outline the falls back are not the cutout or the notch:
+  the channels on the bottom edge (one under the cutout) and on the notch
+  floor are copied, and the four on the left and right edges fall back.
+  Their connectors (90 and 270 degrees) face the other way in their own
+  frame than the bottom ones do, so the one arrangement of the set points
+  off the board there. Turning those four connectors by 180 degrees (scratch
+  copy) gets all eight copied (variant `+y stacked`, weighted wirelength
+  1045 against 1154 mm). One arrangement per set cannot serve connectors
+  that face both ways.
+- Plan time: faster where many parts get locked (anchored 1.2 against 2.2
+  s, dense-cluster 1.4 against 8.0 s), slower on irregular-outline (15.9
+  against 7.4 s).
+
+Density spreading (compare "all on" with "no spreading"): it is on, at 77
+to 100 % strength in the first analytical pass (2 to 100 % in the rerun
+after replication), on every one of these boards, sparse ones included
+(free-channels is 70 x 45 mm with 38 parts). On two signal layers with
+small passives the inflation is past the ramp's 1.5 and the courtyard
+look-ahead crowding past 10 % from the analytical pass's piles, so the
+strength gate that keeps it at 0 on the four- and six-layer ladder boards
+does not hold it back here. Plan time is unchanged within noise.
+
+- Hurts free-channels: weighted wirelength 995 against 802 mm (+24 %),
+  copper 1040 against 867 mm (+20 %), vias 57 against 56; it also costs two
+  of the eight copies there when off (6 / 2), so the replicated arrangement
+  depends on it.
+- Hurts anchored-channels: copper +2 %, vias 48 against 38 (+26 %), though
+  the estimate says the opposite (crossings 63 against 91).
+- Hurts dense-cluster, the board meant for it: with spreading one net
+  (`VCC`, the converter's corner pad 32 walled in by `F1` and `START`
+  copper) stays open; without it every net routes and native DRC passes,
+  with 3 % less copper.
+- Helps mixed-constraints: copper 700 against 882 mm (-21 %), vias 34
+  against 45.
+- Helps irregular-outline's routing: without it `IN4` and `IN5` stay open
+  with 12 native violations; with it every net routes, at 8 % more copper
+  and 65 against 52 vias.
+- Swapped-pads: wirelength +11 % with it, but without it the selected seed
+  has a 1.45 mm escape deficit; routed copper 605 against 578 mm, vias 40
+  against 47.
+
+Row structure (compare "all on" with "no rows"): only mixed-constraints has
+a group row candidate (the two pull-ups of its `control` group); the rest
+are repeat rows.
+
+- Nothing on anchored-channels and dense-cluster (identical placements) and
+  next to nothing on mixed-constraints (routed copper 700.4 against 701.8
+  mm, same vias).
+- On free-channels it decides replication: without the row term the
+  replicated seed has a 1.6 mm escape deficit on copied members, its rerun
+  wins, and the board routes with 70 against 57 vias and 8 % less copper.
+- Small and mixed elsewhere: irregular-outline 65 against 61 vias and 2 %
+  less copper with rows; swapped-pads 40 against 46 vias with rows but 13 %
+  more wirelength.
+
+All three off against all on: anchored-channels and mixed-constraints are
+better with the features (copper -23 % and -14 %, vias 48 against 66 and 34
+against 49); free-channels routes with 11 % more copper and 57 against 68
+vias with them; irregular-outline with 20 % more copper and 65 against 68
+vias; swapped-pads with 7 % more copper and 40 against 36 vias.
+Dense-cluster leaves one net open with them and four without. So the
+features help on balance where channels are anchored, and their cost
+elsewhere is mostly the spreading.
+
+The routing estimate (`metrics.rs`: crossings, estimated vias, congestion
+overflow, here always 0) against the actual routing, across the five
+variants of each board:
+
+- dense-cluster: all off has the fewest crossings (100) and estimated vias
+  (58) and routes worst (four open nets, six violations); among the variants
+  without escape deficit the crossing order (no replication 153, no
+  spreading 164, all on 189) is not the routing order (no spreading routes
+  completely, all on leaves one net, no replication three).
+- anchored-channels: the estimate prefers spreading (63 against 91
+  crossings, 31 against 45 vias), the routing does not (48 against 38 vias,
+  779 against 764 mm).
+- irregular-outline: no spreading (70 crossings) fails, all off (87) and all
+  on (64) route.
+- free-channels and swapped-pads: estimated vias rank "no rows" second best
+  (49 and 52) where it routes with the second most vias on both (70 and
+  46).
+- With `--candidates 2` (both seeds routed with `--placement-candidate`) the
+  selection agrees with the routing where it matters: on irregular-outline
+  seed 0 has fewer estimated vias (32 against 36) but a 2.47 mm escape
+  deficit and leaves `IN1` open, seed 1 is selected and routes; on
+  dense-cluster both seeds leave `VCC` open and the unselected seed 0
+  (4.6 mm escape deficit) uses 7 % less copper and 81 against 92 vias. The
+  escape deficit, ranked before the estimate, carries the useful signal;
+  the crossing and via estimates alone would have chosen wrongly on
+  irregular-outline.
+
+Also seen, not acted on: the escape plan reports 28 crossing pairs
+(`ESCAPE-CROSSING`, all pairs of eight) on every board with the input
+header and the octal driver, which is the header's pin order against the
+driver's; on irregular-outline those nets are F.Cu-only and still route.
+Native DRC violations left by the router (irregular-outline without
+spreading, dense-cluster without replication or with everything off) were
+not analysed.
 
 ## Out of scope
 

@@ -1,0 +1,8 @@
+// Synthetic benchmark part: a two-contact load connector (load supply, switched return).
+part LoadConnector {
+    category = "connector.wire_to_board";
+    external_cable = true;
+    footprint = "../footprints/PB_CONN_1x02_P2.00.kicad_mod";
+    pin OUT { number = "1"; domains = "power"; directions = "passive"; }
+    pin VLOAD { number = "2"; domains = "power"; directions = "passive"; }
+}

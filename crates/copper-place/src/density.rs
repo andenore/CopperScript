@@ -94,8 +94,9 @@ thread_local! {
     static SPREADING: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
 }
 
-/// Test hook, not a user option: run `f` on this thread with density
-/// spreading off, which is the analytical pass as it was before it.
+/// Run `f` on this thread with density spreading off, which is the
+/// analytical pass as it was before it: the test hook, and what
+/// [`PlacementAblation::spreading`](crate::options::PlacementAblation) sets.
 #[doc(hidden)]
 pub fn without_density_spreading<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);

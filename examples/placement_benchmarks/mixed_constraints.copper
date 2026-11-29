@@ -1,0 +1,126 @@
+// Placement benchmark: six anchored output channels under mixed constraints.
+// Synthetic geometry, not a qualified circuit.
+//
+// The channels are those of anchored_channels.copper (fixed load connector
+// J<k> on the bottom edge, Q<k>, D<k>, RG<k>, RPD<k>), with:
+// - an extra fixed member in two channels (D2 and Q5);
+// - a placement region holding RPD4 (a region-bound member makes its
+//   channel ineligible for replication);
+// - a keepout across the space above connectors J3 and J4, where the
+//   copies of the channel arrangement would go;
+// - a placement group for the control parts (driver, decoupler, two
+//   identical pull-ups, which form a row candidate).
+board PlacementMixedConstraints {
+    import p "./parts";
+
+    component J_IN: p.InputHeader;
+    component U1: p.OctalDriver;
+    component C_U1: p.Cap { value = 100nF; role = decoupling; decouples = U1.VCC; }
+    component R_EN: p.Res { value = 10kohm; }
+    component R_FLT: p.Res { value = 10kohm; }
+    component J1: p.LoadConnector;
+    component J2: p.LoadConnector;
+    component J3: p.LoadConnector;
+    component J4: p.LoadConnector;
+    component J5: p.LoadConnector;
+    component J6: p.LoadConnector;
+    component Q1: p.NFet;
+    component Q2: p.NFet;
+    component Q3: p.NFet;
+    component Q4: p.NFet;
+    component Q5: p.NFet;
+    component Q6: p.NFet;
+    component D1: p.Diode;
+    component D2: p.Diode;
+    component D3: p.Diode;
+    component D4: p.Diode;
+    component D5: p.Diode;
+    component D6: p.Diode;
+    component RG1: p.Res { value = 100ohm; }
+    component RG2: p.Res { value = 100ohm; }
+    component RG3: p.Res { value = 100ohm; }
+    component RG4: p.Res { value = 100ohm; }
+    component RG5: p.Res { value = 100ohm; }
+    component RG6: p.Res { value = 100ohm; }
+    component RPD1: p.Res { value = 100kohm; }
+    component RPD2: p.Res { value = 100kohm; }
+    component RPD3: p.Res { value = 100kohm; }
+    component RPD4: p.Res { value = 100kohm; }
+    component RPD5: p.Res { value = 100kohm; }
+    component RPD6: p.Res { value = 100kohm; }
+
+    supply VCC { voltage = 5V; external = true; }
+    supply VLOAD { voltage = 12V; external = true; }
+    supply GND { voltage = 0V; external = true; }
+
+    net VCC { J_IN.VCC; U1.VCC; C_U1.1; R_EN.1; R_FLT.1; }
+    net VLOAD { J1.VLOAD; D1.K; J2.VLOAD; D2.K; J3.VLOAD; D3.K; J4.VLOAD; D4.K; J5.VLOAD; D5.K; J6.VLOAD; D6.K; }
+    net GND {
+        J_IN.GND; U1.GND; C_U1.2;
+        Q1.S; Q2.S; Q3.S; Q4.S; Q5.S; Q6.S;
+        RPD1.2; RPD2.2; RPD3.2; RPD4.2; RPD5.2; RPD6.2;
+    }
+    net EN { U1.EN; R_EN.2; }
+    net FAULT { U1.FAULT; R_FLT.2; }
+
+    net IN1 { J_IN.S1; U1.IN1; }
+    net IN2 { J_IN.S2; U1.IN2; }
+    net IN3 { J_IN.S3; U1.IN3; }
+    net IN4 { J_IN.S4; U1.IN4; }
+    net IN5 { J_IN.S5; U1.IN5; }
+    net IN6 { J_IN.S6; U1.IN6; }
+    net IN7 { J_IN.S7; U1.IN7; }
+    net IN8 { J_IN.S8; U1.IN8; }
+    no_connect U1.OUT7, U1.OUT8 { reason = "two driver channels unused on this board"; }
+
+    net DRV1 { U1.OUT1; RG1.1; }
+    net DRV2 { U1.OUT2; RG2.1; }
+    net DRV3 { U1.OUT3; RG3.1; }
+    net DRV4 { U1.OUT4; RG4.1; }
+    net DRV5 { U1.OUT5; RG5.1; }
+    net DRV6 { U1.OUT6; RG6.1; }
+
+    net G1 { RG1.2; RPD1.1; Q1.G; }
+    net G2 { RG2.2; RPD2.1; Q2.G; }
+    net G3 { RG3.2; RPD3.1; Q3.G; }
+    net G4 { RG4.2; RPD4.1; Q4.G; }
+    net G5 { RG5.2; RPD5.1; Q5.G; }
+    net G6 { RG6.2; RPD6.1; Q6.G; }
+
+    net OUT1 { Q1.D; D1.A; J1.OUT; }
+    net OUT2 { Q2.D; D2.A; J2.OUT; }
+    net OUT3 { Q3.D; D3.A; J3.OUT; }
+    net OUT4 { Q4.D; D4.A; J4.OUT; }
+    net OUT5 { Q5.D; D5.A; J5.OUT; }
+    net OUT6 { Q6.D; D6.A; J6.OUT; }
+
+    constraint fixed_placement(J_IN) { x = 36mm; y = 4mm; rotation = 0; side = front; }
+    constraint fixed_placement(J1) { x = 8mm; y = 39.5mm; rotation = 0; side = front; }
+    constraint fixed_placement(J2) { x = 18mm; y = 39.5mm; rotation = 0; side = front; }
+    constraint fixed_placement(J3) { x = 28mm; y = 39.5mm; rotation = 0; side = front; }
+    constraint fixed_placement(J4) { x = 38mm; y = 39.5mm; rotation = 0; side = front; }
+    constraint fixed_placement(J5) { x = 48mm; y = 39.5mm; rotation = 0; side = front; }
+    constraint fixed_placement(J6) { x = 58mm; y = 39.5mm; rotation = 0; side = front; }
+    // Extra fixed members: a diode beside its connector, a switch above its connector.
+    constraint fixed_placement(D2) { x = 18mm; y = 33mm; rotation = 0; side = front; }
+    constraint fixed_placement(Q5) { x = 48mm; y = 32mm; rotation = 90; side = front; }
+    constraint placement_region(RPD4) {
+        name = "rpd4-region";
+        x = 33mm; y = 18mm; width = 10mm; height = 8mm;
+        side = front;
+    }
+    constraint keepout() {
+        name = "channel-crossing";
+        x = 21mm; y = 29mm; width = 14mm; height = 5mm;
+        side = both;
+    }
+    constraint placement_group(U1, C_U1, R_EN, R_FLT) {
+        name = "control";
+        anchor = U1;
+        priority = 50;
+    }
+
+    mechanical {
+        outline rectangle { width = 72mm; height = 44mm; }
+    }
+}

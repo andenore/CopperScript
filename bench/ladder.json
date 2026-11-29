@@ -169,6 +169,84 @@
    ]
   },
   {
+   "name": "placement-free-channels",
+   "project": "../examples/placement_benchmarks",
+   "source": "free_channels.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
+   "name": "placement-anchored-channels",
+   "project": "../examples/placement_benchmarks",
+   "source": "anchored_channels.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
+   "name": "placement-mixed-constraints",
+   "project": "../examples/placement_benchmarks",
+   "source": "mixed_constraints.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
+   "name": "placement-irregular-outline",
+   "project": "../examples/placement_benchmarks",
+   "source": "irregular_outline.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
+   "name": "placement-dense-cluster",
+   "project": "../examples/placement_benchmarks",
+   "source": "dense_cluster.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
+   "name": "placement-swapped-pads",
+   "project": "../examples/placement_benchmarks",
+   "source": "swapped_pads.copper",
+   "tags": ["small", "synthetic", "placement"],
+   "timeout_s": 900,
+   "args": [
+    "--locked", "--offline", "--progress", "--layers", "2", "--fab-profile", "generic",
+    "--candidates", "1", "--feedback-iterations", "1", "--router-iterations", "5",
+    "--congestion-feedback-trials", "0", "--fanout",
+    "--unified-set", "maximum_iterations=100"
+   ]
+  },
+  {
    "name": "led-ring",
    "project": "${COPPER_BOARDS}/CopperLedRing",
    "tags": [

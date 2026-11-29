@@ -416,3 +416,53 @@ fn measure_the_fast_score_row_term_on_a_flat_channel_board() {
     );
     println!("fast_score with row term {score:.2} us, without {bare:.2} us, row term alone {term:.2} us");
 }
+
+#[test]
+fn the_rows_ablation_option_plans_as_without_row_structure() {
+    use copper_place::options::PlacementAblation;
+    // A group of four identical resistors between two fixed headers, the
+    // right one's pins stepping 3 mm sideways per pin, so wirelength alone
+    // leaves them ragged: the row term and row snapping take part. The
+    // ablation equals the test hook and changes the plan; nothing switched
+    // off is the default.
+    let two = two_pad();
+    let column = |name: &str, step: f64| {
+        let pads = (0..4)
+            .map(|i| pad(&(i + 1).to_string(), i as f64 * step - 1.5 * step, i as f64 * 3.0 - 4.5, 0.6, 0.6))
+            .collect();
+        footprint(name, pads, 1.6 + 3.0 * step, 10.6)
+    };
+    let (left, right) = (column("test/left", 0.0), column("test/right", 3.0));
+    let mut placements = vec![rotated("JA", &left.name, 6.0, 15.0, 0), rotated("JB", &right.name, 34.0, 15.0, 0)];
+    let mut nets = Vec::new();
+    for i in 0..4 {
+        let (reference, pin) = (format!("R{}", i + 1), (i + 1).to_string());
+        placements.push(rotated(&reference, &two.name, 20.0, 8.0 + i as f64 * 4.0, 0));
+        nets.push(net(&format!("L{i}"), &[("JA", pin.as_str()), (reference.as_str(), "1")]));
+        nets.push(net(&format!("R{i}"), &[("JB", pin.as_str()), (reference.as_str(), "2")]));
+    }
+    let mut board = board("rows", 46.0, 30.0, vec![two, left, right], placements, nets);
+    for (reference, x, y) in [("JA", 6.0, 15.0), ("JB", 34.0, 15.0)] {
+        board.placement_rules.push(copper_pcb::board::ComponentPlacementRule {
+            fixed_position: Some(pt(x, y)),
+            fixed_rotation_degrees: Some(Decimal::from_i64(0)),
+            ..copper_pcb::board::ComponentPlacementRule::new(reference)
+        });
+    }
+    board.placement_groups.push(group("module:rows", &["R1", "R2", "R3", "R4"]));
+    let options = planner_options();
+    assert!(!Scene::new(&board, options.policy()).row_candidates().is_empty());
+    let default = plan(&board, &options);
+    let ablated_options = PlannerOptions {
+        ablation: PlacementAblation { rows: true, ..PlacementAblation::default() },
+        ..options.clone()
+    };
+    let ablated = plan(&board, &ablated_options);
+    assert_eq!(ablated, without_row_structure(|| plan(&board, &options)));
+    // With rows the four form one aligned column; without, they stay ragged.
+    assert_eq!(default[0].metrics.structure.row_defect_nm, 0);
+    assert!(ablated[0].metrics.structure.row_defect_nm > 0);
+    assert_ne!(ablated, default);
+    let none = PlannerOptions { ablation: PlacementAblation::default(), ..options.clone() };
+    assert_eq!(plan(&board, &none), default);
+}

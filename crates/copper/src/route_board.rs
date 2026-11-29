@@ -27,6 +27,7 @@ use copper_pcb::board::{PadReference, PhysicalBoard};
 use copper_pcb::physicalize::{Footprints, physicalize};
 use copper_pcb::{hard_macros, templates};
 use copper_place::PlannerOptions;
+use copper_place::options::PlacementAblation;
 use copper_route::bench::unified_overrides;
 use copper_route::escape_plan::EscapePlanOptions;
 use copper_route::fanout::FanoutOptions;
@@ -243,7 +244,7 @@ const MORE_FLAGS: [&str; 8] = [
     "--no-early-plane-stitch",
 ];
 
-const VALUED: [&str; 43] = [
+const VALUED: [&str; 44] = [
     "--report",
     "--routing-profile",
     "--footprint-root",
@@ -263,6 +264,7 @@ const VALUED: [&str; 43] = [
     "--placement-feedback-trials",
     "--pin-access-step-mm",
     "--placement-candidate",
+    "--placement-ablate",
     "--tile-size-mm",
     "--router-iterations",
     "--feedback-iterations",
@@ -411,6 +413,7 @@ struct PlannerArguments {
     seeds: Option<i64>,
     refinement_passes: i64,
     spacing_passes: i64,
+    ablation: PlacementAblation,
 }
 
 impl Arguments {
@@ -638,6 +641,13 @@ fn check_arguments(parsed: Parsed) -> Result<Arguments, Checked> {
         [_, extra @ ..] => return usage(format!("unrecognized arguments: {}", extra.join(" "))),
     };
     let get = |name: &str| ints.iter().find(|(key, _)| *key == name).map(|(_, value)| *value).expect("int");
+    let ablation = match parsed.value("--placement-ablate") {
+        None => PlacementAblation::default(),
+        Some(text) => match PlacementAblation::parse(text) {
+            Ok(ablation) => ablation,
+            Err(message) => return usage(format!("argument --placement-ablate: {message}")),
+        },
+    };
     let planner = PlannerArguments {
         candidates: get("--candidates"),
         grid_mm: lengths[0].1.clone(),
@@ -650,6 +660,7 @@ fn check_arguments(parsed: Parsed) -> Result<Arguments, Checked> {
         seeds: None,
         refinement_passes: get("--placement-refinement-passes"),
         spacing_passes: get("--escape-spacing-passes"),
+        ablation,
     };
     let layers = parsed.value("--layers").map(|_| get("--layers"));
     let filled_copper_trials = get("--filled-copper-trials");
@@ -707,6 +718,7 @@ fn planner_options(arguments: &PlannerArguments) -> Result<PlannerOptions, Stop>
         seed_count: arguments.seeds,
         refinement_passes: arguments.refinement_passes,
         escape_spacing_passes: arguments.spacing_passes,
+        ablation: arguments.ablation,
         ..PlannerOptions::default()
     }
     .validated()

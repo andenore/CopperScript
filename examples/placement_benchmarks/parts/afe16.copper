@@ -1,0 +1,40 @@
+// Synthetic benchmark part: a 16-input data converter front end in QFN-32 with
+// an exposed ground pad (inputs on two sides, supplies and reference on the
+// third, the serial interface on the fourth).
+part Afe16 {
+    category = "semiconductor.data_converter.adc";
+    footprint = "../footprints/PB_QFN_32_P0.5_EP.kicad_mod";
+    pin AIN1 { number = "1"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN2 { number = "2"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN3 { number = "3"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN4 { number = "4"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN5 { number = "5"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN6 { number = "6"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN7 { number = "7"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN8 { number = "8"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN9 { number = "9"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN10 { number = "10"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN11 { number = "11"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN12 { number = "12"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN13 { number = "13"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN14 { number = "14"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN15 { number = "15"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin AIN16 { number = "16"; domains = "analog"; directions = "input"; voltage_max = 3.6V; }
+    pin REFP { number = "17"; domains = "analog"; directions = "passive"; }
+    pin AGND { number = "18"; domains = "ground"; directions = "input"; }
+    pin AVDD { number = "19"; domains = "power"; directions = "input"; voltage_min = 2.7V; voltage_max = 3.6V; }
+    pin AVDD2 { number = "20"; domains = "power"; directions = "input"; voltage_min = 2.7V; voltage_max = 3.6V; }
+    pin DVDD { number = "21"; domains = "power"; directions = "input"; voltage_min = 2.7V; voltage_max = 3.6V; }
+    pin DGND { number = "22"; domains = "ground"; directions = "input"; }
+    pin CLKIN { number = "23"; domains = "clock"; directions = "input"; voltage_max = 3.6V; }
+    pin CLKOUT { number = "24"; domains = "clock"; directions = "output"; drive_modes = "push_pull"; }
+    pin SCK { number = "25"; domains = "digital"; directions = "input"; voltage_max = 3.6V; }
+    pin SDI { number = "26"; domains = "digital"; directions = "input"; voltage_max = 3.6V; }
+    pin SDO { number = "27"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin CS { number = "28"; domains = "digital"; directions = "input"; voltage_max = 3.6V; }
+    pin DRDY { number = "29"; domains = "digital"; directions = "output"; drive_modes = "open_drain"; }
+    pin RST { number = "30"; domains = "digital"; directions = "input"; voltage_max = 3.6V; }
+    pin START { number = "31"; domains = "digital"; directions = "input"; voltage_max = 3.6V; }
+    pin VIO { number = "32"; domains = "power"; directions = "input"; voltage_min = 1.65V; voltage_max = 3.6V; }
+    pin EP { number = "33"; domains = "ground"; directions = "input"; }
+}

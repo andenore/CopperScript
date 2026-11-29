@@ -1,0 +1,26 @@
+// Synthetic benchmark part: an octal logic buffer in TSSOP-20 (eight inputs,
+// eight push-pull outputs, an active-high enable and an open-drain fault flag).
+part OctalDriver {
+    category = "semiconductor.logic.buffer";
+    footprint = "../footprints/PB_TSSOP_20_P0.65.kicad_mod";
+    pin EN { number = "1"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN1 { number = "2"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN2 { number = "3"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN3 { number = "4"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN4 { number = "5"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN5 { number = "6"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN6 { number = "7"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN7 { number = "8"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin IN8 { number = "9"; domains = "digital"; directions = "input"; voltage_max = 5.5V; }
+    pin GND { number = "10"; domains = "ground"; directions = "input"; }
+    pin OUT8 { number = "11"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT7 { number = "12"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT6 { number = "13"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT5 { number = "14"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT4 { number = "15"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT3 { number = "16"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT2 { number = "17"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin OUT1 { number = "18"; domains = "digital"; directions = "output"; drive_modes = "push_pull"; }
+    pin FAULT { number = "19"; domains = "digital"; directions = "output"; drive_modes = "open_drain"; }
+    pin VCC { number = "20"; domains = "power"; directions = "input"; voltage_min = 3V; voltage_max = 5.5V; }
+}

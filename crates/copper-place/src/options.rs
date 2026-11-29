@@ -36,6 +36,77 @@ pub struct PlannerOptions {
     pub package_support_trials: i64,
     pub decoupling_placement_trials: i64,
     pub seed_count: Option<i64>,
+    /// Placement features switched off for a diagnostic or benchmark run
+    /// (`--placement-ablate`); none by default.
+    pub ablation: PlacementAblation,
+}
+
+/// Placement features a diagnostic run can switch off, to measure what each
+/// contributes (`--placement-ablate replication,spreading,rows`). Each is the
+/// planner as it was before that feature: `replication` is plan step S6
+/// (channel replication), `spreading` the density spreading of the
+/// analytical pass, `rows` plan step S1 (the `fast_score` row term and row
+/// snapping). The default switches nothing off and plans exactly as without
+/// this field. It is not a tuning knob: every feature stays on by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlacementAblation {
+    pub replication: bool,
+    pub spreading: bool,
+    pub rows: bool,
+}
+
+impl PlacementAblation {
+    /// The feature names `--placement-ablate` accepts, in report order.
+    pub const NAMES: [&'static str; 3] = ["replication", "spreading", "rows"];
+
+    /// Nothing switched off.
+    pub fn is_none(&self) -> bool {
+        *self == PlacementAblation::default()
+    }
+
+    /// The switched-off features, in [`Self::NAMES`] order.
+    pub fn names(&self) -> Vec<&'static str> {
+        Self::NAMES.iter().copied().filter(|name| self.get(name)).collect()
+    }
+
+    fn get(&self, name: &str) -> bool {
+        match name {
+            "replication" => self.replication,
+            "spreading" => self.spreading,
+            "rows" => self.rows,
+            _ => false,
+        }
+    }
+
+    /// A comma-separated list of [`Self::NAMES`] (`all` names every
+    /// feature, `none` none); the message names an unknown entry.
+    pub fn parse(text: &str) -> std::result::Result<Self, String> {
+        let mut ablation = PlacementAblation::default();
+        for item in text.split(',').map(str::trim) {
+            match item {
+                "replication" => ablation.replication = true,
+                "spreading" => ablation.spreading = true,
+                "rows" => ablation.rows = true,
+                "all" => ablation = PlacementAblation { replication: true, spreading: true, rows: true },
+                "none" => {}
+                _ => {
+                    return Err(format!(
+                        "unknown placement feature '{item}' (choose from {}, all, none)",
+                        Self::NAMES.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(ablation)
+    }
+
+    /// Run `f` with the switched-off features off on this thread (and so on
+    /// the seed workers it starts, which inherit the thread's switches).
+    pub(crate) fn apply<T>(&self, f: impl FnOnce() -> T) -> T {
+        let f = || if self.rows { crate::structure::without_row_structure(f) } else { f() };
+        let f = || if self.spreading { crate::density::without_density_spreading(f) } else { f() };
+        if self.replication { crate::replication::without_channel_replication(f) } else { f() }
+    }
 }
 
 impl Default for PlannerOptions {
@@ -66,6 +137,7 @@ impl Default for PlannerOptions {
             package_support_trials: 0,
             decoupling_placement_trials: 64,
             seed_count: None,
+            ablation: PlacementAblation::default(),
         }
     }
 }
@@ -136,5 +208,27 @@ impl PlannerOptions {
     /// `options.legalization_candidates * 64`, the raw probe budget per member.
     pub(crate) fn probe_limit(&self) -> usize {
         (self.legalization_candidates * 64) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ablation_lists_parse_and_name_their_features() {
+        assert!(PlacementAblation::default().is_none());
+        assert_eq!(PlannerOptions::default().ablation, PlacementAblation::default());
+        assert_eq!(PlacementAblation::parse("none"), Ok(PlacementAblation::default()));
+        let rows = PlacementAblation::parse("rows").unwrap();
+        assert_eq!(rows, PlacementAblation { rows: true, ..PlacementAblation::default() });
+        assert_eq!(rows.names(), ["rows"]);
+        let all = PlacementAblation::parse("all").unwrap();
+        assert_eq!(all, PlacementAblation::parse("rows, spreading,replication").unwrap());
+        assert_eq!(all.names(), PlacementAblation::NAMES);
+        assert!(!all.is_none());
+        let error = PlacementAblation::parse("replication,legalization").unwrap_err();
+        assert!(error.contains("'legalization'") && error.contains("replication, spreading, rows"), "{error}");
+        assert!(PlacementAblation::parse("").is_err());
     }
 }

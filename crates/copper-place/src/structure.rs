@@ -242,9 +242,10 @@ pub fn row_structure_enabled() -> bool {
     ROW_STRUCTURE.with(Cell::get)
 }
 
-/// Test hook, not a user option: run `f` on this thread with the
-/// `fast_score` row term at zero and row snapping off, which is the planner
-/// as it was before plan step S1. The structure metrics are unaffected.
+/// Run `f` on this thread with the `fast_score` row term at zero and row
+/// snapping off, which is the planner as it was before plan step S1: the
+/// test hook, and what [`PlacementAblation::rows`](crate::options::PlacementAblation)
+/// sets. The structure metrics are unaffected.
 #[doc(hidden)]
 pub fn without_row_structure<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);

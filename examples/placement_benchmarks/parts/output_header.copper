@@ -1,0 +1,16 @@
+// Synthetic benchmark part: a ten-contact load header (load supply, eight switched returns, ground).
+part OutputHeader {
+    category = "connector.header";
+    external_cable = true;
+    footprint = "../footprints/PB_HDR_1x10_P1.27.kicad_mod";
+    pin VLOAD { number = "1"; domains = "power"; directions = "passive"; }
+    pin O1 { number = "2"; domains = "power"; directions = "passive"; }
+    pin O2 { number = "3"; domains = "power"; directions = "passive"; }
+    pin O3 { number = "4"; domains = "power"; directions = "passive"; }
+    pin O4 { number = "5"; domains = "power"; directions = "passive"; }
+    pin O5 { number = "6"; domains = "power"; directions = "passive"; }
+    pin O6 { number = "7"; domains = "power"; directions = "passive"; }
+    pin O7 { number = "8"; domains = "power"; directions = "passive"; }
+    pin O8 { number = "9"; domains = "power"; directions = "passive"; }
+    pin GND { number = "10"; domains = "ground"; directions = "passive"; }
+}

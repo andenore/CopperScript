@@ -171,8 +171,9 @@ pub(crate) fn channel_replication_enabled() -> bool {
     REPLICATION.with(Cell::get)
 }
 
-/// Test hook, not a user option: run `f` with channel replication off, which
-/// is the planner as it was before plan step S6.
+/// Run `f` with channel replication off, which is the planner as it was
+/// before plan step S6: the test hook, and what
+/// [`PlacementAblation::replication`](crate::options::PlacementAblation) sets.
 #[doc(hidden)]
 pub fn without_channel_replication<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);

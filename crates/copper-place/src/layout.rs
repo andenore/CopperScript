@@ -491,6 +491,18 @@ pub fn plan_placement_with_progress(
     let (corridors, skipped) = copper_drc::legality::corridor_reservation(board)?;
     let mut findings = findings(board, &selected.metrics, &candidates, &channels, &corridors, &skipped);
     findings.extend(placement_intent_findings(&planned)?);
+    if !options.ablation.is_none() {
+        findings.push(finding(
+            "PLACEMENT_ABLATED",
+            Stage::Place,
+            Status::Warning,
+            format!(
+                "diagnostic run: placement features switched off ({}); not the default placement",
+                options.ablation.names().join(", ")
+            ),
+            None,
+        ));
+    }
     let gates = gates(&findings);
     let rows = corridors
         .iter()

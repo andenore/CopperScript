@@ -1,0 +1,7 @@
+// Synthetic benchmark part: a 0603 indicator LED; pad 1 is the cathode.
+part Led {
+    category = "semiconductor.led";
+    footprint = "../footprints/PB_LED_0603.kicad_mod";
+    pin K { number = "1"; domains = "power"; directions = "passive"; }
+    pin A { number = "2"; domains = "power"; directions = "passive"; }
+}

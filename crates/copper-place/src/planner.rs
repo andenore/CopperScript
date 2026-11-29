@@ -166,6 +166,17 @@ pub fn generate_placement_candidates_with_diagnostics<'a>(
     board: &'a PhysicalBoard,
     options: &PlannerOptions,
     progress: Option<PlacementProgress<'a>>,
+    on_failure: Option<PlacementFailureObserver<'_>>,
+) -> Result<Vec<Candidate>> {
+    // Every reader of the ablated features runs inside this call, on this
+    // thread or on seed workers that inherit its switches.
+    options.ablation.apply(|| candidates_with_diagnostics(board, options, progress, on_failure))
+}
+
+fn candidates_with_diagnostics<'a>(
+    board: &'a PhysicalBoard,
+    options: &PlannerOptions,
+    progress: Option<PlacementProgress<'a>>,
     mut on_failure: Option<PlacementFailureObserver<'_>>,
 ) -> Result<Vec<Candidate>> {
     if !board.tracks.is_empty() || !board.vias.is_empty() {

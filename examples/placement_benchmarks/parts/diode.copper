@@ -1,0 +1,7 @@
+// Synthetic benchmark part: a SOD-123 flyback diode; pad 1 is the cathode.
+part Diode {
+    category = "semiconductor.diode";
+    footprint = "../footprints/PB_SOD_123.kicad_mod";
+    pin K { number = "1"; domains = "power"; directions = "passive"; }
+    pin A { number = "2"; domains = "power"; directions = "passive"; }
+}

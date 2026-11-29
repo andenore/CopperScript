@@ -1,0 +1,16 @@
+// Synthetic benchmark part: a ten-contact control header (supply, eight logic lines, ground).
+part InputHeader {
+    category = "connector.header";
+    external_cable = true;
+    footprint = "../footprints/PB_HDR_1x10_P1.27.kicad_mod";
+    pin VCC { number = "1"; domains = "power"; directions = "passive"; }
+    pin S1 { number = "2"; domains = "digital"; directions = "passive"; }
+    pin S2 { number = "3"; domains = "digital"; directions = "passive"; }
+    pin S3 { number = "4"; domains = "digital"; directions = "passive"; }
+    pin S4 { number = "5"; domains = "digital"; directions = "passive"; }
+    pin S5 { number = "6"; domains = "digital"; directions = "passive"; }
+    pin S6 { number = "7"; domains = "digital"; directions = "passive"; }
+    pin S7 { number = "8"; domains = "digital"; directions = "passive"; }
+    pin S8 { number = "9"; domains = "digital"; directions = "passive"; }
+    pin GND { number = "10"; domains = "ground"; directions = "passive"; }
+}

@@ -378,3 +378,27 @@ fn free_channels_are_placed_as_units_near_their_seeds() {
     let scene = Scene::new(&board, options.policy());
     assert!(scene.checker.placement_solution_is_legal(&poses).unwrap());
 }
+
+#[test]
+fn the_replication_ablation_option_plans_as_without_replication() {
+    use copper_place::options::PlacementAblation;
+    // A board where replication is active: the ablation must change the plan,
+    // equal the test hook, and nothing switched off must equal the default.
+    let board = channels(6, false);
+    let default = generate_placement_candidates(&board, &options()).expect("candidates");
+    assert!(default[0].metrics.structure.repeats.replication.applied() > 0);
+    let ablated_options = PlannerOptions {
+        ablation: PlacementAblation { replication: true, ..PlacementAblation::default() },
+        ..options()
+    };
+    let ablated = generate_placement_candidates(&board, &ablated_options).expect("candidates");
+    assert_eq!(ablated, without_channel_replication(|| generate_placement_candidates(&board, &options()).unwrap()));
+    assert_ne!(ablated, default);
+    assert_eq!(ablated[0].metrics.structure.repeats.replication.applied(), 0);
+    let none = PlannerOptions { ablation: PlacementAblation::parse("none").unwrap(), ..options() };
+    assert_eq!(none, options());
+    assert_eq!(generate_placement_candidates(&board, &none).expect("candidates"), default);
+    // All three switched off is not the default either.
+    let all = PlannerOptions { ablation: PlacementAblation::parse("all").unwrap(), ..options() };
+    assert_ne!(generate_placement_candidates(&board, &all).expect("candidates"), default);
+}

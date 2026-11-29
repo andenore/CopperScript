@@ -107,6 +107,13 @@ pub const COMMANDS: &[Command] = &[
             },
             Opt { flag: "--feedback-iterations N", help: "placement-routing feedback iterations (default: 1)" },
             Opt {
+                flag: "--placement-ablate FEATURES",
+                help: "diagnostic for benchmarks, not a tuning option: switch placement features off to measure \
+                       what each contributes; a comma-separated list of replication (channel replication), \
+                       spreading (density spreading), rows (row term and row snapping), all or none; applies to \
+                       every placement run of the pipeline (default: none)",
+            },
+            Opt {
                 flag: "--congestion-feedback-trials N",
                 help: "bound on congestion-driven placement reruns of the pipeline tail; 0 disables them \
                        (default: 4)",
@@ -418,6 +425,13 @@ pub const COMMANDS: &[Command] = &[
             Opt {
                 flag: "--placement-templates PLACEMENT_TEMPLATES",
                 help: "apply a placement-template JSON scene (rigid placement clusters)",
+            },
+            Opt {
+                flag: "--placement-ablate FEATURES",
+                help: "diagnostic for benchmarks, not a tuning option: switch placement features off to measure \
+                       what each contributes; a comma-separated list of replication (channel replication), \
+                       spreading (density spreading), rows (row term and row snapping), all or none; the plan \
+                       report gains a PLACEMENT_ABLATED warning (default: none)",
             },
         ],
         actions: &[],

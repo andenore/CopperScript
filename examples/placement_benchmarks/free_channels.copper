@@ -1,0 +1,110 @@
+// Placement benchmark: eight repeated four-part output channels with NO fixed
+// member (free channels). Synthetic geometry, not a qualified circuit.
+//
+// Each channel is gate resistor RG<k> (from driver output OUT<k>), gate
+// pull-down RPD<k>, low-side switch Q<k> and flyback diode D<k>; the switched
+// return OUT<k> goes to pin O<k> of the shared output header J_OUT. Only the
+// two headers are fixed (left and right edge); the driver U1 and the 32
+// channel parts are movable. U1 and J_OUT are hubs of the inferred repeat
+// structure, so the channels are free: channel replication places them at
+// their seed centroids.
+board PlacementFreeChannels {
+    import p "./parts";
+
+    component J_IN: p.InputHeader;
+    component J_OUT: p.OutputHeader;
+    component U1: p.OctalDriver;
+    component C_U1: p.Cap { value = 100nF; role = decoupling; decouples = U1.VCC; }
+    component R_EN: p.Res { value = 10kohm; }
+    component R_FLT: p.Res { value = 10kohm; }
+
+    component RG1: p.Res { value = 100ohm; }
+    component RG2: p.Res { value = 100ohm; }
+    component RG3: p.Res { value = 100ohm; }
+    component RG4: p.Res { value = 100ohm; }
+    component RG5: p.Res { value = 100ohm; }
+    component RG6: p.Res { value = 100ohm; }
+    component RG7: p.Res { value = 100ohm; }
+    component RG8: p.Res { value = 100ohm; }
+    component RPD1: p.Res { value = 100kohm; }
+    component RPD2: p.Res { value = 100kohm; }
+    component RPD3: p.Res { value = 100kohm; }
+    component RPD4: p.Res { value = 100kohm; }
+    component RPD5: p.Res { value = 100kohm; }
+    component RPD6: p.Res { value = 100kohm; }
+    component RPD7: p.Res { value = 100kohm; }
+    component RPD8: p.Res { value = 100kohm; }
+    component Q1: p.NFet;
+    component Q2: p.NFet;
+    component Q3: p.NFet;
+    component Q4: p.NFet;
+    component Q5: p.NFet;
+    component Q6: p.NFet;
+    component Q7: p.NFet;
+    component Q8: p.NFet;
+    component D1: p.Diode;
+    component D2: p.Diode;
+    component D3: p.Diode;
+    component D4: p.Diode;
+    component D5: p.Diode;
+    component D6: p.Diode;
+    component D7: p.Diode;
+    component D8: p.Diode;
+
+    supply VCC { voltage = 5V; external = true; }
+    supply VLOAD { voltage = 12V; external = true; }
+    supply GND { voltage = 0V; external = true; }
+
+    net VCC { J_IN.VCC; U1.VCC; C_U1.1; R_EN.1; R_FLT.1; }
+    net VLOAD { J_OUT.VLOAD; D1.K; D2.K; D3.K; D4.K; D5.K; D6.K; D7.K; D8.K; }
+    net GND {
+        J_IN.GND; J_OUT.GND; U1.GND; C_U1.2;
+        Q1.S; Q2.S; Q3.S; Q4.S; Q5.S; Q6.S; Q7.S; Q8.S;
+        RPD1.2; RPD2.2; RPD3.2; RPD4.2; RPD5.2; RPD6.2; RPD7.2; RPD8.2;
+    }
+    net EN { U1.EN; R_EN.2; }
+    net FAULT { U1.FAULT; R_FLT.2; }
+
+    net IN1 { J_IN.S1; U1.IN1; }
+    net IN2 { J_IN.S2; U1.IN2; }
+    net IN3 { J_IN.S3; U1.IN3; }
+    net IN4 { J_IN.S4; U1.IN4; }
+    net IN5 { J_IN.S5; U1.IN5; }
+    net IN6 { J_IN.S6; U1.IN6; }
+    net IN7 { J_IN.S7; U1.IN7; }
+    net IN8 { J_IN.S8; U1.IN8; }
+
+    net DRV1 { U1.OUT1; RG1.1; }
+    net DRV2 { U1.OUT2; RG2.1; }
+    net DRV3 { U1.OUT3; RG3.1; }
+    net DRV4 { U1.OUT4; RG4.1; }
+    net DRV5 { U1.OUT5; RG5.1; }
+    net DRV6 { U1.OUT6; RG6.1; }
+    net DRV7 { U1.OUT7; RG7.1; }
+    net DRV8 { U1.OUT8; RG8.1; }
+
+    net G1 { RG1.2; RPD1.1; Q1.G; }
+    net G2 { RG2.2; RPD2.1; Q2.G; }
+    net G3 { RG3.2; RPD3.1; Q3.G; }
+    net G4 { RG4.2; RPD4.1; Q4.G; }
+    net G5 { RG5.2; RPD5.1; Q5.G; }
+    net G6 { RG6.2; RPD6.1; Q6.G; }
+    net G7 { RG7.2; RPD7.1; Q7.G; }
+    net G8 { RG8.2; RPD8.1; Q8.G; }
+
+    net OUT1 { Q1.D; D1.A; J_OUT.O1; }
+    net OUT2 { Q2.D; D2.A; J_OUT.O2; }
+    net OUT3 { Q3.D; D3.A; J_OUT.O3; }
+    net OUT4 { Q4.D; D4.A; J_OUT.O4; }
+    net OUT5 { Q5.D; D5.A; J_OUT.O5; }
+    net OUT6 { Q6.D; D6.A; J_OUT.O6; }
+    net OUT7 { Q7.D; D7.A; J_OUT.O7; }
+    net OUT8 { Q8.D; D8.A; J_OUT.O8; }
+
+    constraint fixed_placement(J_IN) { x = 4mm; y = 22.5mm; rotation = 90; side = front; }
+    constraint fixed_placement(J_OUT) { x = 66mm; y = 22.5mm; rotation = 90; side = front; }
+
+    mechanical {
+        outline rectangle { width = 70mm; height = 45mm; }
+    }
+}
