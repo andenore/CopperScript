@@ -53,6 +53,17 @@ pub struct NetSpec {
     pub region: IndexSet<i64>,
     pub neck: IndexSet<i64>,
     pub neck_mid: IndexSet<i64>,
+    /// Declared breakouts: the steps between a neck node and a neighbour
+    /// outside the region whose exact copper (the neck up to the region's
+    /// boundary, the full width beyond) is legal, both ways round, sorted.
+    pub neck_exits: Vec<(i64, i64)>,
+    /// Declared breakouts: a diagnostic per terminal land whose neck region
+    /// has neither a full-width node nor a legal exit (`breakout_neck_sealed`).
+    pub sealed_necks: Vec<(PadReference, String)>,
+    /// Declared ordinary breakout: its neck is legal only inside the exact
+    /// region, which the open-space probe follows (implicit necks keep the
+    /// probe at the neck width).
+    pub exact_neck: bool,
     pub target_only: Vec<usize>,
     pub optional: usize,
     pub via_budget: Option<i64>,
@@ -74,6 +85,9 @@ struct PreparedAccess {
     candidates: Vec<Attach>,
     events: Vec<String>,
     omitted_events: usize,
+    /// A declared breakout whose every probed anchor layer closed (the probe
+    /// ran dry and no local escape was found): the first such layer.
+    closed_layer: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -592,6 +606,9 @@ pub struct Router<'p, 'b> {
     pub candidate_via_drill: i64,
     pub candidate_clearance: i64,
     pub exit_corridors: IndexMap<String, IndexSet<i64>>,
+    /// Per zone net, the thermal-relief landing nodes priced for every other
+    /// net and not for it (`thermal_relief_cost`; see `thermal_reliefs.rs`).
+    pub thermal_landings: IndexMap<String, Vec<i64>>,
     pub routes: IndexMap<String, NetRoute>,
     /// Nodes along each lead-in with their weight (1 on a uniform lattice;
     /// on a nested one the node's pitch in base pitches).
@@ -846,6 +863,7 @@ impl<'p, 'b> Router<'p, 'b> {
             candidate_via_drill: 0,
             candidate_clearance: 0,
             exit_corridors: IndexMap::new(),
+            thermal_landings: IndexMap::new(),
             routes: IndexMap::new(),
             lead_nodes: IndexMap::new(),
             lead_history: IndexMap::new(),
@@ -900,6 +918,7 @@ impl<'p, 'b> Router<'p, 'b> {
             (0..nl).map(|i| if i == 0 || i == nl - 1 { options.outer_layer_cost } else { 0.0 }).collect();
         router.heading = g.layers.iter().map(|layer| headings.get(layer).copied()).collect();
         router.seed_ball_field_cost()?;
+        router.seed_thermal_landings();
         let mut net_by_pad: IndexMap<&PadReference, &str> = IndexMap::new();
         for net in &board.nets {
             for pad in &net.pads {
@@ -977,6 +996,44 @@ impl<'p, 'b> Router<'p, 'b> {
             }
         }
         Ok(())
+    }
+
+    /// Price the thermal-relief landing band of every thermally connected
+    /// zone pad for the other nets: `thermal_relief_cost` once per node (a
+    /// node in several bands is priced once), recorded in `seeded_history`
+    /// so the congestion map leaves it out. A node only one net's pads claim
+    /// is free for that net again (`escape_bias`).
+    fn seed_thermal_landings(&mut self) {
+        let cost = self.options.thermal_relief_cost;
+        if cost == 0.0 || self.board.zones.is_empty() {
+            return;
+        }
+        // node -> the single zone net claiming it, or None once two do.
+        let mut owners: std::collections::BTreeMap<i64, Option<String>> = std::collections::BTreeMap::new();
+        for relief in super::thermal_reliefs::thermal_reliefs(self.board, &self.lattice, self.rasters.margin) {
+            for node in relief.nodes {
+                owners
+                    .entry(node)
+                    .and_modify(|owner| {
+                        if owner.as_deref() != Some(relief.net.as_str()) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(relief.net.clone()));
+            }
+        }
+        let plane = self.lattice.plane;
+        let mut columns: std::collections::BTreeMap<usize, Vec<i64>> = std::collections::BTreeMap::new();
+        for (&node, owner) in &owners {
+            self.occupancy.history[node as usize] += cost;
+            columns.entry((node / plane) as usize).or_default().push(node % plane);
+            if let Some(net) = owner {
+                self.thermal_landings.entry(net.clone()).or_default().push(node);
+            }
+        }
+        for (layer, columns) in columns {
+            self.seeded_history.push((layer, columns, cost));
+        }
     }
 
     fn seed_exit_corridors(&mut self) -> Result<IndexMap<String, IndexSet<i64>>> {
@@ -1306,6 +1363,9 @@ impl<'p, 'b> Router<'p, 'b> {
             region: IndexSet::new(),
             neck: IndexSet::new(),
             neck_mid: IndexSet::new(),
+            neck_exits: Vec::new(),
+            sealed_necks: Vec::new(),
+            exact_neck: false,
             target_only,
             optional: 0,
             via_budget: None,
@@ -1339,6 +1399,7 @@ impl<'p, 'b> Router<'p, 'b> {
                 .minimum_clearance_nm
                 .max(rule.breakout_clearance_nm.filter(|v| *v != 0).or(rule.clearance_nm).unwrap_or(0));
             self.neck_nodes(net, &mut spec, length)?;
+            self.neck_exits(net, &mut spec, length)?;
         } else if self.options.implicit_neck_nm != 0
             && rule.as_ref().is_none_or(|r| r.width_nm.is_none())
             && width > board.rules.minimum_track_width_nm
@@ -1437,6 +1498,269 @@ impl<'p, 'b> Router<'p, 'b> {
             }
         }
         Ok(())
+    }
+
+    /// A declared breakout's exits and sealed lands (`NetSpec::neck_exits`,
+    /// `NetSpec::sealed_necks`).
+    ///
+    /// The breakout region is exact: DRC applies the neck width to copper
+    /// within `breakout_length` of a terminal land and the full width beyond.
+    /// The lattice approximates it from inside (a region node lies at least an
+    /// eighth of a pitch within it), and a node is free for the full width only
+    /// with the raster margin to spare. Where the full width fits only just
+    /// past the region's end (a wide track leaving a narrow bar pad between
+    /// close neighbours), no node is both, and the kernel, which leaves a neck
+    /// only through such a node, found no way out. A step from a neck node to
+    /// a full-width node outside the region is therefore an exit when the
+    /// copper written for it (`Router::copper`: the neck to the region's
+    /// boundary, the full width beyond) passes the exact check.
+    fn neck_exits(&mut self, net: &PhysicalNet, spec: &mut NetSpec, length: i64) -> Result<()> {
+        let index = self.clearance.as_ref().expect("index");
+        // Only ordinary breakout copper is cut at the region's boundary.
+        if !index.breakout.ordinary.contains(&spec.name) {
+            return Ok(());
+        }
+        spec.exact_neck = true;
+        if spec.neck.is_empty() {
+            return Ok(());
+        }
+        let main = self.rasters.track(spec.width, spec.clearance).0.to_vec();
+        let vias = self.rasters.via(spec.via_size, spec.via_drill, spec.clearance, None).to_vec();
+        let index = self.clearance.as_ref().expect("index");
+        let g = &self.lattice;
+        let nid = spec.nid;
+        let free = |owner: i32| owner == FREE || owner == nid;
+        let mut exits = Vec::new();
+        for &a in &spec.neck {
+            let layer = g.layer_of(a);
+            for (b, _) in g.neighbours(a, true) {
+                if g.layer_of(b) != layer || spec.region.contains(&b) || !free(main[b as usize]) {
+                    continue;
+                }
+                let step = TrackSegment {
+                    net: spec.name.clone(),
+                    start: g.point(a),
+                    end: g.point(b),
+                    width_nm: spec.neck_width,
+                    layer: g.layers[layer as usize],
+                };
+                let mut legal = true;
+                for piece in index.breakout.neck_down(std::slice::from_ref(&step)) {
+                    if !index.can_track(&piece.net, piece.start, piece.end, piece.width_nm, piece.layer)? {
+                        legal = false;
+                        break;
+                    }
+                }
+                if legal {
+                    exits.push((a, b));
+                    exits.push((b, a));
+                }
+            }
+        }
+        exits.sort_unstable();
+        exits.dedup();
+        spec.neck_exits = exits;
+        // A land is sealed when no node of its region the kernel can reach
+        // from the land holds the full width, leaves by an exit, or changes
+        // layer to a full-width node.
+        let board = self.board;
+        let poses = placement_map(board);
+        let mut sealed = Vec::new();
+        for pad in &net.pads {
+            let pose = &poses[pad.component.as_str()];
+            for land in &board.footprints[&pose.footprint].pads {
+                if land.number != pad.pad || !land.kind.is_electrical() {
+                    continue;
+                }
+                let shape = placed_pad_shape(transformed_local_point(pose, land.position), land, pose);
+                let side = if pose.side.value() == "front" { CopperLayer::Front } else { CopperLayer::Back };
+                let (x0, y0, x1, y1) = (
+                    shape.spine.iter().map(|p| p.x_nm).min().expect("spine") - shape.radius_nm,
+                    shape.spine.iter().map(|p| p.y_nm).min().expect("spine") - shape.radius_nm,
+                    shape.spine.iter().map(|p| p.x_nm).max().expect("spine") + shape.radius_nm,
+                    shape.spine.iter().map(|p| p.y_nm).max().expect("spine") + shape.radius_nm,
+                );
+                for &layer in &spec.layers {
+                    if land.kind == PadKind::Smd && g.layers[layer] != side {
+                        continue;
+                    }
+                    let seeds: Vec<i64> = g
+                        .nodes_in(layer as i64, x0 as f64, y0 as f64, x1 as f64, y1 as f64)
+                        .into_iter()
+                        .filter(|&node| {
+                            let p = g.point(node);
+                            spec.region.contains(&node)
+                                && spine_distance(&shape.spine, p.x_nm as f64, p.y_nm as f64) <= shape.radius_nm as f64
+                        })
+                        .collect();
+                    if seeds.is_empty() {
+                        continue;
+                    }
+                    let mut visited: IndexSet<i64> = seeds.iter().copied().collect();
+                    let mut stack = seeds;
+                    let mut leaves = false;
+                    while let Some(node) = stack.pop() {
+                        let column = g.column(node);
+                        let via_out = free(vias[column as usize])
+                            && spec.layers.iter().any(|&other| {
+                                other != layer && free(main[g.layer_node(column, other as i64) as usize])
+                            });
+                        if free(main[node as usize])
+                            || via_out
+                            || spec.neck_exits.binary_search_by(|(a, _)| a.cmp(&node)).is_ok()
+                        {
+                            leaves = true;
+                            break;
+                        }
+                        for (next, _) in g.neighbours(node, true) {
+                            if g.layer_of(next) == layer as i64
+                                && spec.region.contains(&next)
+                                && (free(main[next as usize]) || spec.neck.contains(&next))
+                                && visited.insert(next)
+                            {
+                                stack.push(next);
+                            }
+                        }
+                    }
+                    if !leaves {
+                        let text = self.sealed_neck_text(spec, pad, &shape, g.layers[layer], length)?;
+                        sealed.push((pad.clone(), text));
+                        break;
+                    }
+                }
+            }
+        }
+        spec.sealed_necks = sealed;
+        Ok(())
+    }
+
+    /// Records the lands of a terminal group of a declared breakout as sealed
+    /// when access preparation found its full-width open space out of reach
+    /// on every layer it probed (see `attach`).
+    fn seal_closed_lands(&self, spec: &mut NetSpec, pads: &[PadReference], layer: Option<usize>) -> Result<()> {
+        let Some(layer) = layer else { return Ok(()) };
+        let Some(length) = self.rules.get(&spec.name).and_then(|rule| rule.breakout_length_nm) else {
+            return Ok(());
+        };
+        let board = self.board;
+        let poses = placement_map(board);
+        for pad in pads {
+            if spec.sealed_necks.iter().any(|(sealed, _)| sealed == pad) {
+                continue;
+            }
+            let pose = &poses[pad.component.as_str()];
+            let Some(land) = board.footprints[&pose.footprint]
+                .pads
+                .iter()
+                .find(|land| land.number == pad.pad && land.kind.is_electrical())
+            else {
+                continue;
+            };
+            let shape = placed_pad_shape(transformed_local_point(pose, land.position), land, pose);
+            let text = self.sealed_neck_text(spec, pad, &shape, self.lattice.layers[layer], length)?;
+            spec.sealed_necks.push((pad.clone(), text));
+        }
+        Ok(())
+    }
+
+    /// The diagnostic of a sealed breakout land, with the shortest neck after
+    /// which the full width can start on a straight exit, by exact geometry:
+    /// along each of the eight octilinear directions from the land's centre,
+    /// the neck up to that point and a short full-width stub there, checked
+    /// against the copper of the board at this pass (fixed copper and, in a
+    /// repair pass, the routes accepted so far). Where the full width goes on
+    /// from there is the search's business.
+    fn sealed_neck_text(
+        &self,
+        spec: &NetSpec,
+        pad: &PadReference,
+        shape: &copper_physical::RoundedConvexShape,
+        layer: CopperLayer,
+        length: i64,
+    ) -> Result<String> {
+        const SEARCH_NM: i64 = 3_000_000;
+        // The full width's start: a short full-width stub where the neck ends.
+        const START_NM: f64 = 10_000.0;
+        const STEP_NM: i64 = 10_000;
+        let index = self.clearance.as_ref().expect("index");
+        let count = shape.spine.len() as f64;
+        let centre = (
+            shape.spine.iter().map(|p| p.x_nm as f64).sum::<f64>() / count,
+            shape.spine.iter().map(|p| p.y_nm as f64).sum::<f64>() / count,
+        );
+        // Distance of a point from the land's copper (negative inside).
+        let outside = |x: f64, y: f64| spine_distance(&shape.spine, x, y) - shape.radius_nm as f64;
+        let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+        let directions = [
+            ((1.0, 0.0), "+x"),
+            ((-1.0, 0.0), "-x"),
+            ((0.0, 1.0), "+y"),
+            ((0.0, -1.0), "-y"),
+            ((diagonal, diagonal), "+x+y"),
+            ((diagonal, -diagonal), "+x-y"),
+            ((-diagonal, diagonal), "-x+y"),
+            ((-diagonal, -diagonal), "-x-y"),
+        ];
+        let at = |(ux, uy): (f64, f64), s: f64| Point::new(round_int(centre.0 + ux * s), round_int(centre.1 + uy * s));
+        let mut best: Option<(i64, &str)> = None;
+        for (u, name) in directions {
+            // How far from the centre the ray is `neck` away from the copper.
+            let reach = |neck: i64| {
+                let (mut low, mut high) = (0.0f64, 50_000_000.0f64);
+                while high - low > 500.0 {
+                    let middle = (low + high) / 2.0;
+                    if outside(centre.0 + u.0 * middle, centre.1 + u.1 * middle) >= neck as f64 {
+                        high = middle;
+                    } else {
+                        low = middle;
+                    }
+                }
+                high
+            };
+            let legal = |neck: i64| -> Result<bool> {
+                let s = reach(neck);
+                let (start, end) = (at(u, s), at(u, s + START_NM));
+                Ok(index.can_track(&spec.name, at(u, 0.0), start, spec.neck_width, layer)?
+                    && index.can_track(&spec.name, start, end, spec.width, layer)?)
+            };
+            // The first legal start, in 10 um steps: legality is not monotonic
+            // (further out the stub can meet other copper).
+            let mut neck = 0;
+            while neck <= length + SEARCH_NM && !legal(neck)? {
+                neck += STEP_NM;
+            }
+            if neck <= length + SEARCH_NM && best.is_none_or(|(least, _)| neck < least) {
+                best = Some((neck, name));
+            }
+        }
+        let text = copper_drc::legality::mm_text;
+        // Steps of 10 um: the stated length is enough.
+        let round_up = |nm: i64| (nm + 9_999).div_euclid(10_000) * 10_000;
+        let need = match best {
+            Some((neck, direction)) if neck <= length => format!(
+                "the full width can already start {} out on a straight {direction} exit, so the lattice missed a legal exit",
+                text(round_up(neck))
+            ),
+            Some((neck, direction)) => {
+                format!(
+                    "the full width can start on a straight exit only with breakout_length >= {} ({direction})",
+                    text(round_up(neck))
+                )
+            }
+            None => format!(
+                "the full width cannot start on a straight exit within {} of the land",
+                text(length + SEARCH_NM)
+            ),
+        };
+        Ok(format!(
+            "breakout_neck_sealed pad={}.{} layer={}: the full width has no way out of the land's breakout region (width={}, breakout_width={}, breakout_length={}); {need}",
+            pad.component,
+            pad.pad,
+            layer.value(),
+            text(spec.width),
+            text(spec.neck_width),
+            text(length),
+        ))
     }
 
     /// `_components`: group already-joined pads; attach candidates per group.
@@ -1598,7 +1922,9 @@ impl<'p, 'b> Router<'p, 'b> {
             if !joined.is_empty() {
                 spec.joined.insert(components.len(), joined);
             }
-            let PreparedAccess { candidates: mut component, events, omitted_events } = self.attach(&anchors, spec)?;
+            let PreparedAccess { candidates: mut component, events, omitted_events, closed_layer } =
+                self.attach(&anchors, spec)?;
+            self.seal_closed_lands(spec, &members, closed_layer)?;
             let taps = self.track_taps(&host_tracks, spec);
             if !taps.is_empty() {
                 component.retain(|c| !taps.contains(&c.0));
@@ -1615,7 +1941,9 @@ impl<'p, 'b> Router<'p, 'b> {
             }
         }
         for (anchors, pad) in separate {
-            let PreparedAccess { candidates: component, events, omitted_events } = self.attach(&anchors, spec)?;
+            let PreparedAccess { candidates: component, events, omitted_events, closed_layer } =
+                self.attach(&anchors, spec)?;
+            self.seal_closed_lands(spec, std::slice::from_ref(&pad), closed_layer)?;
             let diagnostics = self.access_diagnostics(&component, spec, events, omitted_events);
             spec.component_access_diagnostics.push(diagnostics);
             components.push(component);
@@ -1968,6 +2296,7 @@ impl<'p, 'b> Router<'p, 'b> {
         // existing anchor-observation allowance. Only one anchor's first local
         // attempt is expanded into at most three <=900-byte records.
         let mut first_step_details = Vec::new();
+        let (mut closed_layer, mut open_layer) = (None, false);
         for (position, layers, outward) in anchors {
             let near = nearest_first(&self.lattice, *position, radius as f64);
             for &layer in layers {
@@ -2014,6 +2343,11 @@ impl<'p, 'b> Router<'p, 'b> {
                             true,
                             None,
                         )?;
+                        if let Some(lead) = &path
+                            && !self.lead_as_written(spec, lead)?
+                        {
+                            path = None;
+                        }
                     }
                     let Some(path) = path else { continue };
                     let cost = distance / self.pitch as f64;
@@ -2039,6 +2373,11 @@ impl<'p, 'b> Router<'p, 'b> {
                     } else {
                         local.stop = "skipped_probe_assumes_open";
                     }
+                    if spec.exact_neck && !outcome.reaches_open() && local.found == 0 {
+                        closed_layer.get_or_insert(layer);
+                    } else {
+                        open_layer = true;
+                    }
                     probe = Some(outcome);
                 }
                 if events.len() < ACCESS_EVENT_LIMIT {
@@ -2046,8 +2385,7 @@ impl<'p, 'b> Router<'p, 'b> {
                         || "not_run".to_owned(),
                         |outcome| format!("{} visited={} limit={}", outcome.label(), outcome.visited, outcome.limit),
                     );
-                    let probe_width = if spec.neck_width != 0 { spec.neck_width } else { spec.width };
-                    let probe_clearance = if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance };
+                    let (probe_width, probe_clearance) = Self::probe_class(spec);
                     let direction = outward.map_or_else(|| "none".to_owned(), |(x, y)| format!("({x},{y})"));
                     let remaining = local
                         .remaining_in_radius_eligible
@@ -2082,13 +2420,17 @@ impl<'p, 'b> Router<'p, 'b> {
             }
         }
         events.extend(first_step_details);
-        Ok(PreparedAccess { candidates: seen.into_values().collect(), events, omitted_events })
+        let closed_layer = closed_layer.filter(|_| !open_layer);
+        Ok(PreparedAccess { candidates: seen.into_values().collect(), events, omitted_events, closed_layer })
     }
 
+    /// Nodes in a large region free for the probe width: the full width for a
+    /// declared breakout, whose neck is legal only inside its exact region
+    /// (`reaches_open` crosses the necks), else the neck width when the net has
+    /// an (implicit) neck.
     fn open_space(&mut self, spec: &NetSpec) -> &[bool] {
-        let width = if spec.neck_width != 0 { spec.neck_width } else { spec.width };
-        let clearance = if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance };
-        let key = (width, clearance);
+        let key = Self::probe_class(spec);
+        let (width, clearance) = key;
         if !self.open_cache.contains_key(&key) && self.lattice.is_nested() {
             let minimum = 16.max(self.options.open_space_area_nm2.div_euclid(self.pitch * self.pitch)) as f64;
             let owner = self.rasters.track(width, clearance).0.to_vec();
@@ -2135,6 +2477,15 @@ impl<'p, 'b> Router<'p, 'b> {
         &self.open_cache[&key]
     }
 
+    /// The `(width, clearance)` of the open-space probe (see `open_space`).
+    fn probe_class(spec: &NetSpec) -> (i64, i64) {
+        if spec.exact_neck || spec.neck_width == 0 {
+            (spec.width, spec.clearance)
+        } else {
+            (spec.neck_width, if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance })
+        }
+    }
+
     /// `_reaches_open`: a short flood from `nodes` reaches open space.
     pub(crate) fn reaches_open(&mut self, nodes: &[i64], spec: &NetSpec, limit: Option<usize>) -> OpenReachOutcome {
         let limit = limit.unwrap_or(self.options.open_flood_limit as usize);
@@ -2142,9 +2493,13 @@ impl<'p, 'b> Router<'p, 'b> {
             return OpenReachOutcome { stop: OpenReachStop::NoSources, visited: 0, limit };
         }
         let open = self.open_space(spec).to_vec();
-        let width = if spec.neck_width != 0 { spec.neck_width } else { spec.width };
-        let clearance = if spec.neck_clearance != 0 { spec.neck_clearance } else { spec.clearance };
+        let (width, clearance) = Self::probe_class(spec);
         let owner = self.rasters.track(width, clearance).0;
+        // A declared breakout follows the kernel's moves: onto full-width nodes,
+        // onto neck nodes from inside the region, and out of a neck only by an
+        // exit. Otherwise every node free at the probe width is open to it.
+        let free = |node: i64| owner[node as usize] == FREE || owner[node as usize] == spec.nid;
+        let exit = |from: i64, to: i64| spec.neck_exits.binary_search(&(from, to)).is_ok();
         let mut stack: Vec<i64> = nodes.to_vec();
         let mut visited: IndexSet<i64> = nodes.iter().copied().collect();
         while !stack.is_empty() && visited.len() < limit {
@@ -2152,9 +2507,17 @@ impl<'p, 'b> Router<'p, 'b> {
             if open[node as usize] {
                 return OpenReachOutcome { stop: OpenReachStop::OpenRegion, visited: visited.len(), limit };
             }
+            let in_region = spec.region.contains(&node);
+            let neck_only = in_region && spec.neck.contains(&node);
             for (other, _) in self.lattice.neighbours(node, false) {
-                let o = owner[other as usize];
-                if !visited.contains(&other) && (o == FREE || o == spec.nid) {
+                let enters = if !spec.exact_neck {
+                    free(other)
+                } else if free(other) {
+                    !neck_only || spec.region.contains(&other) || exit(node, other)
+                } else {
+                    (in_region && spec.neck.contains(&other)) || exit(node, other)
+                };
+                if enters && !visited.contains(&other) {
                     visited.insert(other);
                     stack.push(other);
                 }
@@ -2256,7 +2619,11 @@ impl<'p, 'b> Router<'p, 'b> {
             if attempts.len() < LOCAL_ATTEMPT_DIAGNOSTIC_LIMIT {
                 attempts.push((Point::new(x, y), stats));
             }
-            let Some(path) = path.filter(|p| !p.is_empty()) else {
+            let path = match path.filter(|p| !p.is_empty()) {
+                Some(path) if self.lead_as_written(spec, &path)? => Some(path),
+                _ => None,
+            };
+            let Some(path) = path else {
                 misses += 1;
                 continue;
             };
@@ -2268,6 +2635,22 @@ impl<'p, 'b> Router<'p, 'b> {
             found += 1;
         }
         Ok(LocalEscapeOutcome { stop, tries, found, attempts, remaining_in_radius_eligible })
+    }
+
+    /// Whether a neck-width lead-in of a declared breakout stays legal as
+    /// `Router::copper` writes it: `neck_down` widens its parts outside the
+    /// breakout region to the full width, which the neck-width check did not see.
+    fn lead_as_written(&self, spec: &NetSpec, lead: &[TrackSegment]) -> Result<bool> {
+        let index = self.clearance.as_ref().expect("index");
+        if spec.neck_width == 0 || !index.breakout.ordinary.contains(&spec.name) {
+            return Ok(true);
+        }
+        for piece in index.breakout.neck_down(lead) {
+            if !index.can_track(&piece.net, piece.start, piece.end, piece.width_nm, piece.layer)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `_attach_extended`: straight out along the pad's outward axis, then a checked lead-in.
@@ -2323,9 +2706,12 @@ impl<'p, 'b> Router<'p, 'b> {
                     )?;
                     let Some(path) = path else { continue };
                     let cost = (extension as f64 + distance) / self.pitch as f64;
+                    let mut lead = vec![stem.clone()];
+                    lead.extend(path);
+                    if width != spec.width && !self.lead_as_written(spec, &lead)? {
+                        continue;
+                    }
                     if seen.get(&node).is_none_or(|s| s.2 > cost) {
-                        let mut lead = vec![stem.clone()];
-                        lead.extend(path);
                         seen.insert(node, (node, lead, cost));
                     }
                     found += 1;

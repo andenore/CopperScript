@@ -413,10 +413,13 @@ impl Router<'_, '_> {
         let g = &self.lattice;
         let mut tracks: Vec<TrackSegment> = leads.clone();
         let mut vias: Vec<Via> = Vec::new();
+        // A step through a region's boundary (`NetSpec::neck_exits`) is written
+        // at the neck width; `neck_down` below widens its outer part.
         let width_of = |a: i64, b: i64| {
-            if spec.region.contains(&a)
+            if (spec.region.contains(&a)
                 && spec.region.contains(&b)
-                && (spec.neck.contains(&a) || spec.neck.contains(&b) || spec.neck_mid.contains(&g.diagonal_cell(a, b)))
+                && (spec.neck.contains(&a) || spec.neck.contains(&b) || spec.neck_mid.contains(&g.diagonal_cell(a, b))))
+                || spec.neck_exits.binary_search(&(a, b)).is_ok()
             {
                 spec.neck_width
             } else {

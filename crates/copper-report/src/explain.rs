@@ -265,6 +265,11 @@ pub const EXPLANATIONS: &[(&str, &str, &str)] = &[
         "Check the decoupling paths after routing.",
     ),
     (
+        "BREAKOUT-NECK-SEALED",
+        "A net with a `breakout_width` and `breakout_length` could not leave a terminal land: within the breakout region no position holds the full `width` and no step from the neck to the full width outside it is legal, so the net stayed open. The finding names the pad, the rule's values and the shortest neck a straight full-width exit needs there by exact geometry.",
+        "Raise `breakout_length` to at least the length the finding names (or lower `width`, or move the neighbouring copper). If the finding says the declared neck is already long enough, the lattice missed the exit: report it with the run.",
+    ),
+    (
         "LOGIC_HIGH_OVERVOLTAGE",
         "A push-pull output, or a pull-up resistor, takes a signal net above the voltage limit of a pin on it.",
         "Use a level shifter, a lower I/O rail, or a part whose input is rated for the driver's rail. Above an absolute maximum is an error; above only the operating maximum is a warning when an absolute maximum is declared.",

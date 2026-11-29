@@ -936,6 +936,7 @@ pub fn unified_router_options(value: &StateValue) -> Result<UnifiedRouterOptions
         "ball_field_exact" => ball_field_exact = boolean;
         "ball_field_exact_reach_nm" => ball_field_exact_reach_nm = |v| optional(v, int);
         "exit_reservation_cost" => exit_reservation_cost = float;
+        "thermal_relief_cost" => thermal_relief_cost = float;
         "bus_bundles" => bus_bundles = boolean;
         "bga_fanout" => bga_fanout = boolean;
         "raster_margin_nm" => raster_margin_nm = |v| optional(v, int);
@@ -1023,6 +1024,7 @@ pub fn unified_router_options(value: &StateValue) -> Result<UnifiedRouterOptions
         ball_field_exact: ball_field_exact.unwrap_or(defaults.ball_field_exact),
         ball_field_exact_reach_nm: ball_field_exact_reach_nm.flatten(),
         exit_reservation_cost: exit_reservation_cost.unwrap_or(defaults.exit_reservation_cost),
+        thermal_relief_cost: thermal_relief_cost.unwrap_or(defaults.thermal_relief_cost),
         bus_bundles: bus_bundles.unwrap_or(defaults.bus_bundles),
         bga_fanout: bga_fanout.unwrap_or(defaults.bga_fanout),
         raster_margin_nm: raster_margin_nm.flatten(),
@@ -2509,6 +2511,7 @@ pub fn encode_unified_options(o: &UnifiedRouterOptions) -> StateValue {
             ("ball_field_exact", b(o.ball_field_exact)),
             ("ball_field_exact_reach_nm", opt_int(o.ball_field_exact_reach_nm)),
             ("exit_reservation_cost", f(o.exit_reservation_cost)),
+            ("thermal_relief_cost", f(o.thermal_relief_cost)),
             ("bus_bundles", b(o.bus_bundles)),
             ("bga_fanout", b(o.bga_fanout)),
             ("raster_margin_nm", opt_int(o.raster_margin_nm)),

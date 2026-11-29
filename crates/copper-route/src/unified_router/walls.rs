@@ -99,6 +99,11 @@ struct Tables<'a> {
     plane: i64,
     /// Row length of a uniform lattice (diagonal squeezes are checked there only).
     nx: Option<i64>,
+    /// The net's neck nodes and cells, which the kernel also enters (from
+    /// inside its breakout region): they are part of the reached region, not
+    /// its wall.
+    neck: &'a IndexSet<i64>,
+    neck_mid: &'a IndexSet<i64>,
 }
 
 struct Flood {
@@ -140,7 +145,7 @@ impl Router<'_, '_> {
                     continue;
                 }
                 let o = t.owner[n2 as usize];
-                if !free(o) {
+                if !free(o) && !t.neck.contains(&n2) {
                     if keys.insert(n2) {
                         blocked.push((n2, o, NODE));
                     }
@@ -151,7 +156,7 @@ impl Router<'_, '_> {
                     if let Some(&(dx, dy)) = MOVES.iter().find(|(dx, dy)| dx != &0 && dy != &0 && dy * nx + dx == d) {
                         let cell = node + if dy > 0 { 0 } else { -nx } + if dx > 0 { 0 } else { -1 };
                         let m = t.mid_owner[cell as usize];
-                        if !free(m) {
+                        if !free(m) && !t.neck_mid.contains(&cell) {
                             if keys.insert(-cell - 1) {
                                 blocked.push((cell, m, CELL));
                             }
@@ -220,6 +225,8 @@ impl Router<'_, '_> {
             layers: &spec.layers,
             plane: g.plane,
             nx: (!g.is_nested()).then_some(g.nx),
+            neck: &spec.neck,
+            neck_mid: &spec.neck_mid,
         };
         let mask = |nodes: &[i64]| {
             let mut mask = vec![false; g.size as usize];

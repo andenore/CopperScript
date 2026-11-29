@@ -460,10 +460,25 @@ pub(crate) fn route_diagnostics(
                     search: if route.connected {
                         Vec::new()
                     } else {
-                        route
-                            .required_search_failures
-                            .iter()
-                            .flat_map(|failure| {
+                        // A sealed breakout land among the unresolved pads
+                        // explains the failure: name it first, with its pad.
+                        let spec = router.specs.iter().find(|spec| &spec.name == name);
+                        let unresolved = |pad: &copper_pcb::board::PadReference| {
+                            route.required_search_failures.iter().any(|failure| {
+                                failure
+                                    .groups
+                                    .iter()
+                                    .chain(&failure.source_groups)
+                                    .any(|group| group.pads.contains(pad))
+                            })
+                        };
+                        let sealed =
+                            spec.into_iter().flat_map(|spec| &spec.sealed_necks).filter(|(pad, _)| unresolved(pad));
+                        sealed
+                            .map(|(pad, text)| {
+                                format!("unified: {text}; remaining_pads=[{}.{}]", pad.component, pad.pad)
+                            })
+                            .chain(route.required_search_failures.iter().flat_map(|failure| {
                                 // One extra flood per unresolved exhausted connection,
                                 // only here where the final diagnostics are assembled.
                                 let wall = router
@@ -476,7 +491,7 @@ pub(crate) fn route_diagnostics(
                                     });
                                 std::iter::once(format!("unified: {}", failure.diagnostic_with(wall.as_ref())))
                                     .chain(failure.access_diagnostics())
-                            })
+                            }))
                             .collect()
                     },
                     search_budget_exhausted: route.search_budget_exhausted(),
@@ -794,7 +809,7 @@ pub fn route_unified(
         let mut skew_notes: Vec<String> = Vec::new();
         if options.bus_skew_tuning && !bus_accepted.is_empty() {
             if options.route_smoothing {
-                bus_accepted = smoothed(board, &bus_accepted)?;
+                bus_accepted = smoothed(board, &bus_accepted, options.thermal_relief_cost != 0.0)?;
             }
             (bus_accepted, skew_notes) = tune_bus_skew(board, &bus_accepted, &rules)?;
         }
@@ -1046,7 +1061,11 @@ pub fn route_unified(
         };
         let rest: Accepted =
             accepted.iter().filter(|(n, _)| !held.contains_key(*n)).map(|(n, c)| (n.clone(), c.clone())).collect();
-        let mut merged = if rest.is_empty() { IndexMap::new() } else { smoothed(&with_copper(board, &held), &rest)? };
+        let mut merged = if rest.is_empty() {
+            IndexMap::new()
+        } else {
+            smoothed(&with_copper(board, &held), &rest, options.thermal_relief_cost != 0.0)?
+        };
         for (name, copper) in held {
             merged.insert(name, copper);
         }
@@ -1207,7 +1226,7 @@ pub fn route_unified(
 }
 
 /// `_smoothed`: `accepted` with its tracks straightened against the final board.
-fn smoothed(board: &PhysicalBoard, accepted: &Accepted) -> Result<Accepted> {
+fn smoothed(board: &PhysicalBoard, accepted: &Accepted, thermal_landings: bool) -> Result<Accepted> {
     let mut names: Vec<&String> = accepted.keys().collect();
     names.sort();
     let owned: Vec<TrackSegment> = names.iter().flat_map(|n| accepted[*n].0.iter().cloned()).collect();
@@ -1219,7 +1238,11 @@ fn smoothed(board: &PhysicalBoard, accepted: &Accepted) -> Result<Accepted> {
     let mut clearance = RoutingClearanceIndex::new(&index_board)?;
     let mut smooth_board = board.clone();
     smooth_board.vias = vias;
-    let tracks = crate::route_smoothing::smooth_owned_tracks(&smooth_board, &owned, &mut clearance, 2)?;
+    // The thermal landings the router priced (`thermal_relief_cost`) stay
+    // out of reach of a straightened track.
+    let rings =
+        if thermal_landings { crate::unified_router::thermal_reliefs::landing_rings(board) } else { Vec::new() };
+    let tracks = crate::route_smoothing::smooth_owned_tracks_keeping(&smooth_board, &owned, &mut clearance, 2, &rings)?;
     let mut by_net: IndexMap<&String, Vec<TrackSegment>> = accepted.keys().map(|n| (n, Vec::new())).collect();
     for track in tracks {
         by_net.get_mut(&track.net).expect("accepted net").push(track);

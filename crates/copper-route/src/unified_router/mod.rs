@@ -17,6 +17,7 @@ mod replay;
 pub mod route;
 pub mod router;
 pub mod search;
+pub mod thermal_reliefs;
 mod walls;
 
 pub use options::*;

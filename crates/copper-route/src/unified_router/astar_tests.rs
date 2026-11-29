@@ -29,6 +29,7 @@ fn line(
         present: 0.0,
         via_cost: 1.0,
         neck_cost: 0.0,
+        neck_exits: &[],
         bbox: (0, 0, 2, 0),
         tbox: if source_target { (0, 0, 0, 0) } else { (2, 0, 2, 0) },
         sources: &[(0, 0.0)],

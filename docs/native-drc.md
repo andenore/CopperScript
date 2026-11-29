@@ -71,7 +71,9 @@ The thermal check follows KiCad. It grows the pad by half its relief gap and
 counts crossings with each fill outline, two per spoke. Spokes into an island
 that touches only one object count only when there is nothing else, and
 connected tracks running from inside the grown pad into the fill count as
-spokes.
+spokes. `copper issues` frames such a finding at its pad, not at its zone's
+outline. `route-board` keeps other nets out of the landing ring of these pads
+where it can (`thermal_relief_cost`, see [routing](routing.md)).
 
 The connectivity checks follow KiCad's rules:
 

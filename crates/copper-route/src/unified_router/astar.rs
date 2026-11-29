@@ -175,6 +175,9 @@ pub struct SearchInput<'a> {
     pub guide: Option<&'a [f64]>,
     /// Extra cost, times the step cost, of a step legal only at the neck width.
     pub neck_cost: f64,
+    /// Sorted `(from, to)` steps that leave or enter a breakout region
+    /// between a neck node and a full-width node outside it (`NetSpec::neck_exits`).
+    pub neck_exits: &'a [(i64, i64)],
     /// `nl * nl` span masks (`None`: no technology for that transition);
     /// `None` altogether: through vias only.
     pub via_transitions: Option<&'a [Option<&'a [i32]>]>,
@@ -312,12 +315,14 @@ fn run(input: &SearchInput<'_>, scratch: &mut Scratch) -> SearchOutcome {
             if target_only && input.flags[n2] & FLAG_TARGET == 0 {
                 continue;
             }
-            if here_neck_only && input.flags[n2] & FLAG_REGION == 0 {
+            let exit =
+                |n2: usize| !input.neck_exits.is_empty() && input.neck_exits.binary_search(&(node, n2 as i64)).is_ok();
+            if here_neck_only && input.flags[n2] & FLAG_REGION == 0 && !exit(n2) {
                 continue;
             }
             let o = input.owner[n2];
             let mut necked = o != -1 && o != input.nid;
-            if necked && !(here_in_region && input.flags[n2] & FLAG_NECK != 0) {
+            if necked && !(here_in_region && input.flags[n2] & FLAG_NECK != 0) && !exit(n2) {
                 continue;
             }
             if DX[m] != 0 && DY[m] != 0 {
@@ -325,6 +330,7 @@ fn run(input: &SearchInput<'_>, scratch: &mut Scratch) -> SearchOutcome {
                 let o = input.mid_owner[cell];
                 if o != -1 && o != input.nid {
                     if !(here_in_region && input.flags[n2] & FLAG_REGION != 0 && input.flags[cell] & FLAG_NECK_MID != 0)
+                        && !exit(n2)
                     {
                         continue;
                     }
@@ -501,12 +507,14 @@ fn run_nested(input: &SearchInput<'_>, tables: &NestedTables<'_>, scratch: &mut 
             if target_only && input.flags[n2] & FLAG_TARGET == 0 {
                 continue;
             }
-            if here_neck_only && input.flags[n2] & FLAG_REGION == 0 {
+            let exit =
+                |n2: usize| !input.neck_exits.is_empty() && input.neck_exits.binary_search(&(node, n2 as i64)).is_ok();
+            if here_neck_only && input.flags[n2] & FLAG_REGION == 0 && !exit(n2) {
                 continue;
             }
             let o = input.owner[n2];
             let mut necked = o != -1 && o != input.nid;
-            if necked && !(here_in_region && input.flags[n2] & FLAG_NECK != 0) {
+            if necked && !(here_in_region && input.flags[n2] & FLAG_NECK != 0) && !exit(n2) {
                 continue;
             }
             if DX[m] != 0 && DY[m] != 0 {
@@ -514,6 +522,7 @@ fn run_nested(input: &SearchInput<'_>, tables: &NestedTables<'_>, scratch: &mut 
                 let o = input.mid_owner[cell];
                 if o != -1 && o != input.nid {
                     if !(here_in_region && input.flags[n2] & FLAG_REGION != 0 && input.flags[cell] & FLAG_NECK_MID != 0)
+                        && !exit(n2)
                     {
                         continue;
                     }

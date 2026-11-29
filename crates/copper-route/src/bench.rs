@@ -7,7 +7,7 @@ use crate::{Error, Result};
 
 /// `dataclasses.fields(UnifiedRouterOptions)` names, in declaration order.
 // PENDING: owned by rust-m4-unified (unified_router.UnifiedRouterOptions).
-pub const UNIFIED_OPTION_FIELDS: [&str; 77] = [
+pub const UNIFIED_OPTION_FIELDS: [&str; 78] = [
     "pitch_nm",
     "maximum_iterations",
     "stall_iterations",
@@ -40,6 +40,7 @@ pub const UNIFIED_OPTION_FIELDS: [&str; 77] = [
     "ball_field_exact",
     "ball_field_exact_reach_nm",
     "exit_reservation_cost",
+    "thermal_relief_cost",
     "bus_bundles",
     "bga_fanout",
     "raster_margin_nm",

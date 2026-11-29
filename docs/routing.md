@@ -127,6 +127,39 @@ width/clearance class, usage, history and owners in flat arrays.
   the net's plane region.
 - **Costs.** Length, layer and direction preference, guide exposure, vias,
   bends (`bend_cost` 0.25) and breakout necks (`neck_cost` 1.0).
+- **Breakout necks.** A net with `breakout_width` and `breakout_length` may
+  use the neck width only inside the exact breakout region of a terminal land
+  (DRC cuts its copper at the region's boundary: neck width inside, full width
+  beyond). The lattice approximates the region from inside and frees a node
+  for the full width only with the raster margin to spare, so where the full
+  width fits only just past the region's end (a 1 mm track leaving a 0.3 mm
+  bar pad between close neighbours) no node is both. The router therefore
+  also allows a step from a neck node to a full-width node outside the region
+  when the copper written for it (the neck to the boundary, the full width
+  beyond) passes the exact check (`neck_exits`). The open-space probe of pad
+  access and the wall report of a failed search follow the same rules as the
+  search (neck nodes only inside the region, open space at the full width),
+  and a neck-width lead-in is accepted only as written (its part outside the
+  region at the full width). A land whose region has no full-width node and
+  no legal exit is sealed: when its net stays open, the diagnostic
+  `breakout_neck_sealed` names the pad, the layer, the rule's width,
+  breakout width and breakout length and the shortest neck a straight
+  full-width exit needs there by exact geometry, and `copper issues` reports
+  it as `BREAKOUT-NECK-SEALED` at the pad (`copper explain
+  BREAKOUT-NECK-SEALED`).
+- **Thermal landings.** A pad joined to its zone by thermal spokes needs a
+  ring of fill around its relief gap, at least the zone's minimum width wide,
+  for its spokes to land on, and the native check (`starved_thermal`) wants
+  two spokes on fill that reaches more than the pad. Tracks of other nets that
+  hug such a pad at the track clearance leave no ring, or cut it into pockets
+  only the pad touches. So on each layer a zone of the pad's net fills, the
+  nodes where a default-width track would eat into that ring (relief gap +
+  minimum width + zone clearance + half the track width + the raster margin
+  from the pad's edge) carry `thermal_relief_cost` (2.0, like the ball-field
+  cost) on the shared history for every other net. It is a price, not an
+  obstacle: a net still passes between a plane pin and its neighbour where it
+  must. The pad's own net does not pay it, and the congestion map leaves it
+  out. 0 turns it off.
 - **Commit.** `RoutingClearanceIndex` with `remove(owner)`; one shared index
   across commit, repair and pour re-check.
 
@@ -138,7 +171,7 @@ checks. The `unified_negotiation` finish event reports the iteration count, the
 best iteration, and whether the run stopped at a stall, deadline, or another
 negotiation limit.
 
-Its 78 options are listed with types and defaults by
+Its 79 options are listed with types and defaults by
 `copper route-board --list-unified-options` and set with
 `--unified-set KEY=VALUE`.
 

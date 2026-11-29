@@ -380,12 +380,30 @@ pub fn summarize_report(
         let deferred_nets =
             get_or(get_or(report, "route_geometry", &empty_object)?, "zone_nets_deferred", &empty_list)?;
         if !py::contains(deferred_nets, get(&row, "net")?)? {
+            // A sealed breakout neck is the located cause; say so.
+            let sealed = get(&row, "diagnostics")?
+                .as_array()
+                .unwrap_or_default()
+                .iter()
+                .map(py::text)
+                .find(|text| text.contains("breakout_neck_sealed"))
+                .map(|text| text.trim_start_matches("unified: ").to_owned());
+            let (detail, next) = match sealed {
+                Some(text) => (
+                    format!("Ordinary net is incomplete: {text}"),
+                    "See `copper explain BREAKOUT-NECK-SEALED`; locate the pad with `copper issues RUN`.",
+                ),
+                None => (
+                    "Ordinary net is incomplete.".to_owned(),
+                    "Inspect the failed route's blockers and bounded search diagnostics.",
+                ),
+            };
             issues.push(issue(
                 "routing",
                 Value::from("ORDINARY-OPEN"),
                 get(&row, "net")?.clone(),
-                &Value::from("Ordinary net is incomplete."),
-                "Inspect the failed route's blockers and bounded search diagnostics.".to_owned(),
+                &Value::from(detail),
+                next.to_owned(),
                 &empty_list,
                 &empty_list,
             )?);

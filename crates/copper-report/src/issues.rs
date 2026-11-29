@@ -104,6 +104,11 @@ fn remaining_pads(diagnostics: &[Value]) -> Vec<String> {
     pads
 }
 
+/// The issue code of an unrouted net whose breakout neck the router found
+/// sealed, and the marker of that diagnostic (`unified_router::Router::neck_exits`).
+pub const BREAKOUT_NECK_SEALED: &str = "BREAKOUT-NECK-SEALED";
+const BREAKOUT_NECK_SEALED_MARK: &str = "breakout_neck_sealed";
+
 /// A native finding group: its type and nets, and its findings.
 type FindingGroup = ((Value, Vec<Value>), Vec<Value>);
 const NM: i64 = 1_000_000;
@@ -843,14 +848,25 @@ fn positions(item: &Value) -> Py<Vec<Point>> {
 /// `finding_points`: an unconnected pair is located at its gap.
 fn finding_points(finding: &Value) -> Py<Vec<Point>> {
     let empty = Value::Array(Vec::new());
-    let mut per_item = Vec::new();
+    let unconnected = py::eq_str(get(finding, "type")?, "unconnected_items");
+    let (mut per_item, mut zones) = (Vec::new(), Vec::new());
     for item in py::iterate(get_or(finding, "items", &empty)?)? {
         let points = positions(&item)?;
-        if !points.is_empty() {
+        if points.is_empty() {
+            continue;
+        }
+        // A zone's outline is the context of a violation (a starved thermal
+        // names the pad and its zone), not its place: frame the other items.
+        if !unconnected && py::eq_str(get(&item, "kind")?, "zone") {
+            zones.push(points);
+        } else {
             per_item.push(points);
         }
     }
-    if py::eq_str(get(finding, "type")?, "unconnected_items") && per_item.len() == 2 {
+    if per_item.is_empty() {
+        per_item = zones;
+    }
+    if unconnected && per_item.len() == 2 {
         let mut best: Option<(f64, Point, Point)> = None;
         for a in &per_item[0] {
             for b in &per_item[1] {
@@ -1675,7 +1691,14 @@ pub fn run_issues(run: &mut Run, cluster_mm: f64) -> Py<Vec<RunIssue>> {
             .iter()
             .flat_map(|entry| entry.get("diagnostics").and_then(Value::as_array).into_iter().flatten().cloned())
             .collect();
-        let objects = remaining_pads(&diagnostics);
+        // A breakout land the router found sealed (`breakout_neck_sealed`)
+        // is the located cause: frame its pad and lead with its text.
+        let sealed: Vec<Value> = diagnostics
+            .iter()
+            .filter(|diagnostic| py::text(diagnostic).contains(BREAKOUT_NECK_SEALED_MARK))
+            .cloned()
+            .collect();
+        let objects = remaining_pads(if sealed.is_empty() { &diagnostics } else { &sealed });
         let located: Vec<Point> = objects.iter().flat_map(|pad| pad_points(scene, pad)).collect();
         let points = if !located.is_empty() {
             located
@@ -1709,11 +1732,17 @@ pub fn run_issues(run: &mut Run, cluster_mm: f64) -> Py<Vec<RunIssue>> {
             RunIssue::new(
                 format!("R{}", index + 1),
                 "routing",
-                "NET-UNROUTED",
+                if sealed.is_empty() { "NET-UNROUTED" } else { BREAKOUT_NECK_SEALED },
                 format!(
                     "{} net(s): {}",
                     nets.len(),
-                    if diagnostics.is_empty() { reason } else { short_diagnostics(&diagnostics) }
+                    if !sealed.is_empty() {
+                        short_diagnostics(&sealed)
+                    } else if diagnostics.is_empty() {
+                        reason
+                    } else {
+                        short_diagnostics(&diagnostics)
+                    }
                 ),
             )
             .count(nets.len() as u64)
@@ -1761,7 +1790,7 @@ pub fn run_issues(run: &mut Run, cluster_mm: f64) -> Py<Vec<RunIssue>> {
     issues.extend(placement_issues(report, scene)?);
     let mut unrouted: Vec<Value> = Vec::new();
     for issue in &issues {
-        if py::eq_str(&issue.code, "NET-UNROUTED") {
+        if py::eq_str(&issue.code, "NET-UNROUTED") || py::eq_str(&issue.code, BREAKOUT_NECK_SEALED) {
             for net in &issue.nets {
                 py::hashable(net)?;
                 unrouted.push(net.clone());
@@ -2737,6 +2766,38 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_breakout_neck_is_its_own_located_issue() {
+        let report = copper_json::parse(
+            r#"{"detailed":{"nets":[{"net":"A","connected":false,"diagnostics":[
+            "unified: no path to 1 remaining pad groups",
+            "unified: breakout_neck_sealed pad=U2.1 layer=F.Cu: no full-width node or exit within its breakout region (width=1 mm, breakout_width=0.3 mm, breakout_length=0.4 mm); a straight full-width exit needs breakout_length >= 0.47 mm (-y); remaining_pads=[U2.1]",
+            "unified: search frontier exhausted; remaining_pads=[U2.1]; source_pads=[U1.1]"]}]}}"#,
+        )
+        .unwrap();
+        let mut scene = Scene::default();
+        for (reference, center) in [("U1", (1.0, 2.0)), ("U2", (100.0, 20.0))] {
+            scene.pads.push(crate::scene::ScenePad {
+                reference: reference.into(),
+                pad: "1".into(),
+                net: "A".into(),
+                layers: vec!["F.Cu".into()],
+                polygon: vec![],
+                center,
+                drill: 0.0,
+            });
+        }
+        let issues = run_issues(&mut report_run(report, scene), 3.0).unwrap();
+        let issue = find_issue(&issues, "R1").unwrap();
+        assert_eq!(py::text(&issue.code), BREAKOUT_NECK_SEALED);
+        assert_eq!(issue.objects, ["U2.1"], "the sealed land, not the source");
+        assert_eq!(issue.points, [(100.0, 20.0)]);
+        let title = py::text(&issue.title);
+        assert!(title.starts_with("1 net(s): unified: breakout_neck_sealed pad=U2.1"), "{title}");
+        assert!(title.contains("breakout_length >= 0.47 mm"), "{title}");
+        assert!(crate::explain::explain(BREAKOUT_NECK_SEALED).is_some());
+    }
+
+    #[test]
     fn blocked_source_pad_is_located_alongside_the_remaining_target() {
         let report = copper_json::parse(
             r#"{"detailed":{"nets":[{"net":"A","connected":false,
@@ -2871,6 +2932,24 @@ mod tests {
         let trials = issue.details.get("records").unwrap().get("trials").unwrap().as_array().unwrap();
         assert_eq!(trials[0].get("input_digest").and_then(Value::as_str), Some("before"));
         assert!(trials[0].get("verification").is_none());
+    }
+
+    #[test]
+    fn a_starved_thermal_is_framed_at_its_pad_not_its_zone_outline() {
+        let report = copper_json::parse(
+            r#"{
+          "plane_verification":{"native_findings":[{"type":"starved_thermal","category":"violation",
+            "description":"layer B.Cu: 1 spoke(s) connected to an isolated island",
+            "items":[{"net":"GND","kind":"zone","layers":["B.Cu"],
+              "positions_nm":[[0,0],[100000000,0],[100000000,80000000],[0,80000000]]},
+              {"net":"GND","kind":"pad","component":"J1","pad":"1","layers":["F.Cu","B.Cu"],
+              "positions_nm":[[50000000,40000000]]}]}]}
+        }"#,
+        )
+        .unwrap();
+        let issues = run_issues(&mut report_run(report, Scene::default()), 3.0).unwrap();
+        let issue = find_issue(&issues, "N1").unwrap();
+        assert_eq!(issue.window(), Some([48.0, 38.0, 52.0, 42.0]), "a 4 mm frame on J1.1");
     }
 
     #[test]

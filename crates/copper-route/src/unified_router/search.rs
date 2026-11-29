@@ -573,6 +573,9 @@ impl Router<'_, '_> {
         for &node in self.exit_corridors.get(net).into_iter().flatten() {
             *extra.entry(node).or_insert(0.0) -= self.options.exit_reservation_cost;
         }
+        for &node in self.thermal_landings.get(net).into_iter().flatten() {
+            *extra.entry(node).or_insert(0.0) -= self.options.thermal_relief_cost;
+        }
         for bias in &self.options.escape_layer_biases {
             if bias.net != net || !g.layers.contains(&bias.layer) || bias.rate == 0 {
                 continue;
@@ -1000,6 +1003,7 @@ impl Router<'_, '_> {
             turn: turn.as_deref(),
             guide: corridor.as_ref().and(self.guide_nodes.as_deref()),
             neck_cost: self.options.neck_cost,
+            neck_exits: &self.specs[index].neck_exits,
             via_transitions: transition_table.as_deref(),
             max_expansions: self.options.maximum_expansions,
             nested: None,

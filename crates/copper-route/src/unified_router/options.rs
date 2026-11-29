@@ -49,6 +49,7 @@ pub struct UnifiedRouterOptions {
     pub ball_field_exact: bool,
     pub ball_field_exact_reach_nm: Option<i64>,
     pub exit_reservation_cost: f64,
+    pub thermal_relief_cost: f64,
     pub bus_bundles: bool,
     pub bga_fanout: bool,
     pub raster_margin_nm: Option<i64>,
@@ -139,6 +140,7 @@ pub const FIELDS: &[&str] = &[
     "ball_field_exact",
     "ball_field_exact_reach_nm",
     "exit_reservation_cost",
+    "thermal_relief_cost",
     "bus_bundles",
     "bga_fanout",
     "raster_margin_nm",
@@ -188,7 +190,7 @@ pub const FIELDS: &[&str] = &[
 ];
 
 /// Each option's value type as `--unified-set` reads it, field for field.
-const FIELD_TYPES: [(&str, &str); 78] = [
+const FIELD_TYPES: [(&str, &str); 79] = [
     ("pitch_nm", "int or null"),
     ("maximum_iterations", "int"),
     ("stall_iterations", "int"),
@@ -221,6 +223,7 @@ const FIELD_TYPES: [(&str, &str); 78] = [
     ("ball_field_exact", "bool"),
     ("ball_field_exact_reach_nm", "int or null"),
     ("exit_reservation_cost", "float"),
+    ("thermal_relief_cost", "float"),
     ("bus_bundles", "bool"),
     ("bga_fanout", "bool"),
     ("raster_margin_nm", "int or null"),
@@ -333,6 +336,7 @@ impl Default for UnifiedRouterOptions {
             ball_field_exact: true,
             ball_field_exact_reach_nm: None,
             exit_reservation_cost: 0.0,
+            thermal_relief_cost: 2.0,
             bus_bundles: false,
             bga_fanout: true,
             raster_margin_nm: None,
@@ -558,6 +562,7 @@ impl UnifiedRouterOptions {
                 "ball_field_exact" => options.ball_field_exact = boolean(value)?,
                 "ball_field_exact_reach_nm" => options.ball_field_exact_reach_nm = optional_int(value)?,
                 "exit_reservation_cost" => options.exit_reservation_cost = float(value)?,
+                "thermal_relief_cost" => options.thermal_relief_cost = float(value)?,
                 "bus_bundles" => options.bus_bundles = boolean(value)?,
                 "bga_fanout" => options.bga_fanout = boolean(value)?,
                 "raster_margin_nm" => options.raster_margin_nm = optional_int(value)?,

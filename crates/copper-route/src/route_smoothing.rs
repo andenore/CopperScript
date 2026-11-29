@@ -22,6 +22,7 @@ use copper_physical::{CopperLayer, Point};
 use crate::routing_clearance::RoutingClearanceIndex;
 use crate::surface_path::track_inside_board;
 use crate::unified_error::Result;
+use crate::unified_router::thermal_reliefs::LandingRing;
 
 type Vector = (i64, i64);
 
@@ -40,6 +41,18 @@ pub fn smooth_owned_tracks(
     tracks: &[TrackSegment],
     clearance: &mut RoutingClearanceIndex<'_>,
     rounds: usize,
+) -> Result<Vec<TrackSegment>> {
+    smooth_owned_tracks_keeping(board, tracks, clearance, rounds, &[])
+}
+
+/// [`smooth_owned_tracks`] that never straightens a track into a thermal
+/// landing ring (`rings`) its chain kept out of.
+pub fn smooth_owned_tracks_keeping(
+    board: &PhysicalBoard,
+    tracks: &[TrackSegment],
+    clearance: &mut RoutingClearanceIndex<'_>,
+    rounds: usize,
+    rings: &[LandingRing],
 ) -> Result<Vec<TrackSegment>> {
     if tracks.is_empty() {
         return Ok(Vec::new());
@@ -61,7 +74,7 @@ pub fn smooth_owned_tracks(
         }
         let mut smoothed = owned.clone();
         for _ in 0..rounds {
-            let candidate = smooth_net(board, &smoothed, clearance)?;
+            let candidate = smooth_net(board, &smoothed, clearance, rings)?;
             if candidate == smoothed {
                 break;
             }
@@ -85,6 +98,7 @@ fn smooth_net(
     board: &PhysicalBoard,
     owned: &[TrackSegment],
     clearance: &RoutingClearanceIndex<'_>,
+    rings: &[LandingRing],
 ) -> Result<Vec<TrackSegment>> {
     let mut by_layer: IndexMap<CopperLayer, Vec<TrackSegment>> = IndexMap::new();
     for track in owned {
@@ -94,7 +108,7 @@ fn smooth_net(
     layers.sort_by_key(|l| l.value());
     let mut result = Vec::new();
     for layer in layers {
-        result.extend(smooth_layer(board, &by_layer[&layer], layer, clearance)?);
+        result.extend(smooth_layer(board, &by_layer[&layer], layer, clearance, rings)?);
     }
     Ok(result)
 }
@@ -108,9 +122,10 @@ fn smooth_layer(
     owned: &[TrackSegment],
     layer: CopperLayer,
     clearance: &RoutingClearanceIndex<'_>,
+    rings: &[LandingRing],
 ) -> Result<Vec<TrackSegment>> {
     let split = split_at_junctions(board, owned, layer);
-    let smoothed = smooth_split_layer(board, &split, layer, clearance)?;
+    let smoothed = smooth_split_layer(board, &split, layer, clearance, rings)?;
     Ok(if same_tracks(&smoothed, &split) { owned.to_vec() } else { smoothed })
 }
 
@@ -161,6 +176,7 @@ fn smooth_split_layer(
     owned: &[TrackSegment],
     layer: CopperLayer,
     clearance: &RoutingClearanceIndex<'_>,
+    rings: &[LandingRing],
 ) -> Result<Vec<TrackSegment>> {
     let net = owned[0].net.clone();
     let fixed: Vec<TrackSegment> = board.tracks.iter().filter(|t| t.net == net && t.layer == layer).cloned().collect();
@@ -231,7 +247,7 @@ fn smooth_split_layer(
         let mut others: Vec<TrackSegment> =
             owned.iter().enumerate().filter(|(i, _)| !members.contains(i)).map(|(_, t)| t.clone()).collect();
         others.extend(fixed.iter().cloned());
-        let simplified = simplify(board, &net, layer, width, points, external, clearance, &others, &vias)?;
+        let simplified = simplify(board, &net, layer, width, points, external, clearance, &others, &vias, rings)?;
         if &simplified == points {
             result.extend(indexes.iter().map(|&i| owned[i].clone()));
         } else {
@@ -435,6 +451,7 @@ fn simplify(
     clearance: &RoutingClearanceIndex<'_>,
     others: &[TrackSegment],
     vias: &[Via],
+    rings: &[LandingRing],
 ) -> Result<Vec<Point>> {
     let mut result = vec![points[0]];
     let mut incoming = external.0;
@@ -461,7 +478,7 @@ fn simplify(
                 if new_length > old_length || max_new > max_old || (total_new, new_length) >= (total_old, old_length) {
                     continue;
                 }
-                if legal(board, net, layer, width, old, &candidate, clearance, others, vias)? {
+                if legal(board, net, layer, width, old, &candidate, clearance, others, vias, rings)? {
                     chosen = Some((j, candidate));
                     break;
                 }
@@ -494,12 +511,39 @@ fn legal(
     clearance: &RoutingClearanceIndex<'_>,
     others: &[TrackSegment],
     vias: &[Via],
+    rings: &[LandingRing],
 ) -> Result<bool> {
     let new_pieces = pieces(clearance, net, layer, width, candidate)?;
     for t in &new_pieces {
         if !(track_inside_board(board, t.start, t.end, t.width_nm)?
             && clearance.can_track(net, t.start, t.end, t.width_nm, layer)?)
         {
+            return Ok(false);
+        }
+    }
+    if !rings.is_empty() {
+        let points = old.iter().chain(candidate);
+        let area = copper_physical::geometry::Bounds {
+            min_x: points.clone().map(|p| p.x_nm).min().expect("points"),
+            min_y: points.clone().map(|p| p.y_nm).min().expect("points"),
+            max_x: points.clone().map(|p| p.x_nm).max().expect("points"),
+            max_y: points.map(|p| p.y_nm).max().expect("points"),
+        };
+        let widest = new_pieces.iter().map(|t| t.width_nm).max().unwrap_or(width).max(width);
+        let near: Vec<&LandingRing> = rings
+            .iter()
+            .filter(|ring| {
+                ring.layer == layer
+                    && ring.net != net
+                    && ring.shape.bounds.intersects_expanded(area, ring.reach_nm + widest)
+            })
+            .collect();
+        let cut = |segments: &[(Point, Point, i64)]| -> IndexSet<usize> {
+            (0..near.len()).filter(|&k| segments.iter().any(|&(a, b, w)| near[k].cut_by(net, layer, a, b, w))).collect()
+        };
+        let before: Vec<(Point, Point, i64)> = old.windows(2).map(|p| (p[0], p[1], width)).collect();
+        let after: Vec<(Point, Point, i64)> = new_pieces.iter().map(|t| (t.start, t.end, t.width_nm)).collect();
+        if !cut(&after).is_subset(&cut(&before)) {
             return Ok(false);
         }
     }
