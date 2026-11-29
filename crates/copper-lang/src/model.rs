@@ -112,6 +112,98 @@ text_enum!(ConstraintKind {
     EmiAccept = "emi_accept",
 });
 
+/// The ownership metadata every constraint accepts; `lower::constraint` strips it before any kind sees the rest.
+pub const CONSTRAINT_METADATA: [&str; 4] = ["id", "mode", "consumers", "verifier"];
+
+/// `routing`: every name `copper_pcb::physicalize::lower_routing_rule` reads into a `NetRoutingRule`.
+pub const ROUTING_PARAMETERS: [&str; 34] = [
+    "kind",
+    "priority",
+    "width",
+    "clearance",
+    "allowed_layers",
+    "max_vias",
+    "max_length",
+    "partner",
+    "pair_gap",
+    "max_skew",
+    "topology",
+    "target_impedance_ohms",
+    "maximum_uncoupled_length",
+    "maximum_stub_length",
+    "tuning_amplitude_limit",
+    "require_return_vias",
+    "reserve_corridor",
+    "return_via_net",
+    "maximum_return_via_distance",
+    "impedance_evidence_digest",
+    "return_via_policy",
+    "shared_reference_layer",
+    "target_single_ended_ohms",
+    "impedance_tolerance_percent",
+    "layer_group",
+    "breakout_length",
+    "breakout_width",
+    "breakout_gap",
+    "breakout_clearance",
+    "tuning_style",
+    "tuning_spacing",
+    "tuning_group",
+    "corner_style",
+    "corner_radius",
+];
+
+/// `copper_zone`: the zone settings and one boundary form (rectangle, `polygon_mm` or a named `region`).
+pub const COPPER_ZONE_PARAMETERS: [&str; 18] = [
+    "layers",
+    "stitch_pitch",
+    "inset",
+    "pad_connection",
+    "thermal_gap",
+    "thermal_spoke_width",
+    "clearance",
+    "minimum_width",
+    "island_policy",
+    "region",
+    "polygon_mm",
+    "x",
+    "y",
+    "width",
+    "height",
+    "priority",
+    "reserve_routing",
+    "allow_same_net_hard_macro_overlap",
+];
+
+impl ConstraintKind {
+    /// Every parameter a declaration of this kind accepts besides [`CONSTRAINT_METADATA`]: the one list the
+    /// compiler checks (`copper check` rejects any other name) and the physical lowering reads from. `None` for
+    /// `note`, whose parameters are free metadata that nothing reads.
+    pub fn parameters(self) -> Option<&'static [&'static str]> {
+        Some(match self {
+            ConstraintKind::MaxDistance | ConstraintKind::MinDistance => &["distance", "weight", "priority"],
+            ConstraintKind::PlacementRegion => {
+                &["name", "x", "y", "width", "height", "polygon_mm", "side", "courtyard_gap"]
+            }
+            ConstraintKind::CourtyardGap => &["additional"],
+            ConstraintKind::FixedPlacement => &["x", "y", "rotation", "side", "edge_clearance", "priority"],
+            ConstraintKind::AllowedOrientations => &["values"],
+            ConstraintKind::Align => &["axis", "tolerance", "weight"],
+            ConstraintKind::PlacementGroup => &["name", "anchor", "priority"],
+            ConstraintKind::Keepout => &["name", "x", "y", "width", "height", "side", "maximum_height"],
+            ConstraintKind::Note => return None,
+            ConstraintKind::Routing => &ROUTING_PARAMETERS,
+            ConstraintKind::CopperZone => &COPPER_ZONE_PARAMETERS,
+            ConstraintKind::ViaInPad => &["process", "rows", "columns", "pitch"],
+            ConstraintKind::LengthMatch => &["max_skew"],
+            ConstraintKind::HoleClearance => &["clearance", "reason"],
+            ConstraintKind::Antenna => &crate::antenna::PARAMETERS,
+            ConstraintKind::Emission => &["standard", "cable_length"],
+            ConstraintKind::EmiAccept => &["code", "reason"],
+        })
+    }
+}
+
 text_enum!(
     /// A pin's part in a switching cell (aggressor roles) or its sensitivity (victim roles).
     EmiRole {

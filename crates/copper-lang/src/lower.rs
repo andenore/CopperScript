@@ -2327,11 +2327,6 @@ fn validate_length_match(declaration: &ConstraintDecl, parameters: &IndexMap<Str
     if let Some(pin) = declaration.targets.iter().find(|target| target.contains('.')) {
         return Err(error("CMP111", format!("length_match targets must be nets, not pins ({})", repr(pin)), location));
     }
-    let mut unknown: Vec<&String> = parameters.keys().filter(|name| *name != "max_skew").collect();
-    unknown.sort();
-    if let Some(name) = unknown.first() {
-        return Err(error("CMP111", format!("unknown length_match parameter {}", repr(name)), location));
-    }
     if !parameters.contains_key("max_skew") {
         return Err(error("CMP111", "length_match requires 'max_skew'", location));
     }
@@ -2387,12 +2382,6 @@ fn validate_hole_clearance(declaration: &ConstraintDecl, parameters: &IndexMap<S
             location,
         ));
     }
-    let mut unknown: Vec<&String> =
-        parameters.keys().filter(|name| *name != "clearance" && *name != "reason").collect();
-    unknown.sort();
-    if let Some(name) = unknown.first() {
-        return Err(error("CMP112", format!("unknown hole_clearance parameter {}", repr(name)), location));
-    }
     let Some(clearance) = parameters.get("clearance") else {
         return Err(error("CMP112", "hole_clearance requires 'clearance'", location));
     };
@@ -2417,12 +2406,6 @@ fn validate_emission(declaration: &ConstraintDecl, parameters: &IndexMap<String,
             format!("emission targets connector components, not pins ({})", repr(target)),
             location,
         ));
-    }
-    let mut unknown: Vec<&String> =
-        parameters.keys().filter(|name| *name != "standard" && *name != "cable_length").collect();
-    unknown.sort();
-    if let Some(name) = unknown.first() {
-        return Err(error("CMP131", format!("unknown emission parameter {}", repr(name)), location));
     }
     match parameters.get("standard") {
         Some(ParameterValue::Text(standard)) if EMISSION_STANDARDS.contains(&standard.as_str()) => {}
@@ -2449,11 +2432,6 @@ fn validate_emi_accept(declaration: &ConstraintDecl, parameters: &IndexMap<Strin
     if declaration.targets.len() != 1 {
         return Err(error("CMP132", "emi_accept requires exactly one component or component.pin target", location));
     }
-    let mut unknown: Vec<&String> = parameters.keys().filter(|name| *name != "code" && *name != "reason").collect();
-    unknown.sort();
-    if let Some(name) = unknown.first() {
-        return Err(error("CMP132", format!("unknown emi_accept parameter {}", repr(name)), location));
-    }
     for name in ["code", "reason"] {
         match parameters.get(name) {
             Some(ParameterValue::Text(text)) if !blank(text) => {}
@@ -2467,6 +2445,43 @@ fn validate_emi_accept(declaration: &ConstraintDecl, parameters: &IndexMap<Strin
     Ok(())
 }
 
+/// The code of a constraint kind's parameter errors: its own where it has one, `CMP134` otherwise.
+pub fn constraint_parameter_code(kind: ConstraintKind) -> &'static str {
+    match kind {
+        ConstraintKind::Routing => "CMP110",
+        ConstraintKind::LengthMatch => "CMP111",
+        ConstraintKind::HoleClearance => "CMP112",
+        ConstraintKind::CourtyardGap => "CMP123",
+        ConstraintKind::Antenna => crate::antenna::CODE,
+        ConstraintKind::Emission => "CMP131",
+        ConstraintKind::EmiAccept => "CMP132",
+        _ => "CMP134",
+    }
+}
+
+/// A parameter the kind does not read is an error, never silently ignored: `layers` on a routing rule would
+/// otherwise leave the rule without its layer restriction. The hint names the closest accepted name, or all of
+/// them.
+fn reject_unknown_parameters(
+    kind: ConstraintKind,
+    parameters: &IndexMap<String, ParameterValue>,
+    location: &Location,
+) -> Result<()> {
+    let Some(known) = kind.parameters() else { return Ok(()) };
+    let mut unknown: Vec<&String> = parameters.keys().filter(|name| !known.contains(&name.as_str())).collect();
+    unknown.sort();
+    let Some(name) = unknown.first() else { return Ok(()) };
+    let mut sorted: Vec<&str> = known.to_vec();
+    sorted.sort_unstable();
+    let mut failure =
+        error(constraint_parameter_code(kind), format!("unknown {} parameter {}", kind.value(), repr(name)), location);
+    failure.hint = Some(match close_matches(name, &sorted, 1, 0.6).into_iter().next() {
+        Some(word) => format!("did you mean {}?", repr(&word)),
+        None => format!("{} accepts {} and {}", kind.value(), sorted.join(", "), CONSTRAINT_METADATA.join(", ")),
+    });
+    Err(failure)
+}
+
 /// `_constraint`.
 pub fn constraint(declaration: &ConstraintDecl) -> Result<Constraint> {
     let location = &declaration.location;
@@ -2475,7 +2490,7 @@ pub fn constraint(declaration: &ConstraintDecl) -> Result<Constraint> {
     };
     let mut parameters = IndexMap::new();
     for (name, value) in &declaration.parameters {
-        if ["id", "mode", "consumers", "verifier"].contains(&name.as_str()) {
+        if CONSTRAINT_METADATA.contains(&name.as_str()) {
             continue;
         }
         let compiled = match value {
@@ -2515,6 +2530,7 @@ pub fn constraint(declaration: &ConstraintDecl) -> Result<Constraint> {
         Some(Scalar::Str(text)) => Some(text.clone()),
         Some(_) => return Err(error("CMP014", "constraint verifier must be a string", location)),
     };
+    reject_unknown_parameters(kind, &parameters, location)?;
     match kind {
         ConstraintKind::Routing => validate_routing(declaration, &parameters)?,
         ConstraintKind::LengthMatch => validate_length_match(declaration, &parameters)?,
@@ -2677,5 +2693,188 @@ mod tests {
     fn unit_list_matches_python_sorting() {
         assert_eq!(quantity_units()[..5], ["A", "F", "GHz", "Gohm", "H"]);
         assert_eq!(quantity_dimension("ohm"), Some(Dimension::Resistance));
+    }
+
+    /// The first constraint of `board B { ... }`, lowered.
+    fn lowered(body: &str) -> Result<Constraint> {
+        let document = crate::parser::parse(&format!("board B {{\n{body}\n}}\n"), "b.copper").expect("parses");
+        let declaration = document
+            .declarations
+            .iter()
+            .find_map(|declaration| match declaration {
+                Declaration::Constraint(constraint) => Some(constraint),
+                _ => None,
+            })
+            .expect("a constraint");
+        constraint(declaration)
+    }
+
+    #[test]
+    fn an_unknown_routing_parameter_is_rejected_with_the_close_name() {
+        let failure = lowered("constraint routing(PWR/LOGIC_FB) { width = 0.2mm; layers = \"F.Cu\"; max_vias = 0; }")
+            .expect_err("layers is not a routing parameter");
+        assert_eq!(failure.code, "CMP110");
+        assert_eq!(failure.message, "unknown routing parameter 'layers'");
+        assert_eq!(failure.hint.as_deref(), Some("did you mean 'allowed_layers'?"));
+        assert_eq!(
+            failure.to_string(),
+            "b.copper:2:12: CMP110: unknown routing parameter 'layers' (did you mean 'allowed_layers'?)"
+        );
+    }
+
+    #[test]
+    fn a_far_unknown_name_lists_the_accepted_ones() {
+        let failure = lowered("constraint align(U1, U2) { axis = y; spacing = 1mm; }").expect_err("unknown");
+        assert_eq!(failure.code, "CMP134");
+        assert_eq!(failure.message, "unknown align parameter 'spacing'");
+        assert_eq!(
+            failure.hint.as_deref(),
+            Some("align accepts axis, tolerance, weight and id, mode, consumers, verifier")
+        );
+    }
+
+    #[test]
+    fn every_closed_kind_rejects_an_unknown_parameter() {
+        let region = "name = \"r\"; x = 0mm; y = 0mm; width = 1mm; height = 1mm;";
+        let cases = [
+            ("max_distance(C1, U1)", "distance = 3mm; wieght = 5;".to_owned(), "wieght", "CMP134", Some("weight")),
+            (
+                "min_distance(U1, J1)",
+                "distance = 8mm; distanse = 9mm;".to_owned(),
+                "distanse",
+                "CMP134",
+                Some("distance"),
+            ),
+            ("placement_region(U2)", format!("{region} sides = front;"), "sides", "CMP134", Some("side")),
+            (
+                "courtyard_gap(C1, C2)",
+                "additional = 0.1mm; aditional = 0.2mm;".to_owned(),
+                "aditional",
+                "CMP123",
+                Some("additional"),
+            ),
+            ("fixed_placement(J1)", "x = 1mm; y = 1mm; rotate = 90;".to_owned(), "rotate", "CMP134", Some("rotation")),
+            ("allowed_orientations(U1)", "value = \"0,90\";".to_owned(), "value", "CMP134", Some("values")),
+            ("align(U1, U2)", "axis = y; tolerence = 0.5mm;".to_owned(), "tolerence", "CMP134", Some("tolerance")),
+            ("placement_group(U1, U2)", "name = \"g\"; anchr = U1;".to_owned(), "anchr", "CMP134", Some("anchor")),
+            ("keepout()", format!("{region} max_height = 1mm;"), "max_height", "CMP134", Some("maximum_height")),
+            (
+                "routing(USB_DP)",
+                "width = 0.2mm; clearence = 0.2mm;".to_owned(),
+                "clearence",
+                "CMP110",
+                Some("clearance"),
+            ),
+            ("copper_zone(GND)", "layers = \"F.Cu\"; net_tie = true;".to_owned(), "net_tie", "CMP134", None),
+            ("via_in_pad(U1.EP)", "process = \"filled-capped\"; spacing = 1mm;".to_owned(), "spacing", "CMP134", None),
+            ("length_match(A, B)", "max_skew = 1mm; tolerance = 1mm;".to_owned(), "tolerance", "CMP111", None),
+            (
+                "hole_clearance(J1)",
+                "clearance = 0.2mm; reason = \"r\"; reasons = \"r\";".to_owned(),
+                "reasons",
+                "CMP112",
+                Some("reason"),
+            ),
+            ("antenna(ANT1.FEED)", format!("{region} bandz = \"2.4GHz\";"), "bandz", "CMP126", Some("bands")),
+            ("emission(J1)", "standard = \"cispr32_class_b\"; cable = 1m;".to_owned(), "cable", "CMP131", None),
+            (
+                "emi_accept(U1)",
+                "code = \"X\"; reason = \"r\"; codes = \"Y\";".to_owned(),
+                "codes",
+                "CMP132",
+                Some("code"),
+            ),
+        ];
+        for (head, body, name, code, suggestion) in cases {
+            let failure = lowered(&format!("constraint {head} {{ {body} }}")).expect_err(head);
+            let kind = head.split('(').next().expect("a kind");
+            assert_eq!(failure.code, code, "{head}");
+            assert_eq!(failure.message, format!("unknown {kind} parameter '{name}'"), "{head}");
+            match suggestion {
+                Some(word) => assert_eq!(failure.hint, Some(format!("did you mean '{word}'?")), "{head}"),
+                None => {
+                    let listed =
+                        failure.hint.as_deref().is_some_and(|hint| hint.starts_with(&format!("{kind} accepts ")));
+                    assert!(listed, "{head}: {:?}", failure.hint);
+                }
+            }
+        }
+    }
+
+    /// A value of the right type for most names; a name that needs another one may still fail, never as unknown.
+    fn sample(name: &str) -> &'static str {
+        match name {
+            "kind" | "topology" | "axis" | "side" | "pad_connection" | "island_policy" | "return_via_policy" => "x",
+            "partner"
+            | "return_via_net"
+            | "name"
+            | "anchor"
+            | "layer_group"
+            | "tuning_group"
+            | "region"
+            | "ground"
+            | "short"
+            | "code"
+            | "reason"
+            | "standard"
+            | "impedance_evidence_digest"
+            | "tuned_for"
+            | "geometry" => "\"x\"",
+            "allowed_layers" | "layers" | "shared_reference_layer" => "\"F.Cu\"",
+            "values" => "\"0,90\"",
+            "polygon_mm" => "\"0,0;1,0;1,1\"",
+            "bands" => "\"2.4GHz\"",
+            "process" => "\"filled-capped\"",
+            "tuning_style" => "\"bumps\"",
+            "corner_style" => "\"octilinear\"",
+            "priority"
+            | "weight"
+            | "max_vias"
+            | "rows"
+            | "columns"
+            | "target_impedance_ohms"
+            | "target_single_ended_ohms" => "1",
+            "rotation"
+            | "impedance_tolerance_percent"
+            | "max_return_loss_db"
+            | "sensitivity_dbm"
+            | "desense_margin_db" => "5",
+            "require_return_vias" | "reserve_corridor" | "reserve_routing" | "allow_same_net_hard_macro_overlap" => {
+                "true"
+            }
+            _ => "1mm",
+        }
+    }
+
+    #[test]
+    fn every_accepted_parameter_is_accepted() {
+        for kind in ConstraintKind::ALL.iter().copied() {
+            let Some(names) = kind.parameters() else { continue };
+            let targets = match kind {
+                ConstraintKind::Routing | ConstraintKind::CopperZone => "N",
+                ConstraintKind::LengthMatch => "A, B",
+                ConstraintKind::ViaInPad | ConstraintKind::Antenna => "U1.P",
+                ConstraintKind::Keepout => "",
+                _ => "U1, U2",
+            };
+            for name in names {
+                let source = format!("constraint {kind}({targets}) {{ {name} = {}; }}", sample(name));
+                if let Err(failure) = lowered(&source) {
+                    assert!(!failure.message.starts_with("unknown "), "{source}: {failure}");
+                }
+            }
+            // All of them together, as a source may write them.
+            let all: String = names.iter().map(|name| format!("{name} = {}; ", sample(name))).collect();
+            let source = format!("constraint {kind}({targets}) {{ {all}}}");
+            if let Err(failure) = lowered(&source) {
+                assert!(!failure.message.starts_with("unknown "), "{source}: {failure}");
+            }
+        }
+    }
+
+    #[test]
+    fn note_parameters_stay_free_metadata() {
+        let note = lowered("constraint note(U1) { text = \"hand-solder last\"; anything = 1mm; }").expect("a note");
+        assert_eq!(note.parameters.keys().collect::<Vec<_>>(), ["text", "anything"]);
     }
 }

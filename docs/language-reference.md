@@ -1436,17 +1436,53 @@ All constraints accept the ownership metadata `id`, `mode`, `consumers`, and
 Hard `require` and `external` constraints must have a complete consumer/verifier
 pair when either is stated, and the normalized coverage gate supplies the known
 placement/routing defaults when neither is stated. Routing parameters lower to
-`NetRoutingRule`; supported values include `kind`, `priority`, `width`,
+`NetRoutingRule`; the accepted names are `kind`, `priority`, `width`,
 `clearance`, `allowed_layers`, `max_vias`, `max_length`, `partner`, `pair_gap`,
 `max_skew`, `topology`, `target_impedance_ohms`,
 `maximum_uncoupled_length`, `maximum_stub_length`,
-`tuning_amplitude_limit`, `require_return_vias`, `return_via_net`,
-`maximum_return_via_distance`, `return_via_policy`, `shared_reference_layer`,
-`impedance_evidence_digest`, `target_single_ended_ohms`,
-`impedance_tolerance_percent`, `layer_group`, `breakout_length`,
-`breakout_width`, `breakout_gap`, `breakout_clearance`, `tuning_style`,
-`tuning_spacing` and `tuning_group` (see
+`tuning_amplitude_limit`, `require_return_vias`, `reserve_corridor`,
+`return_via_net`, `maximum_return_via_distance`, `return_via_policy`,
+`shared_reference_layer`, `impedance_evidence_digest`,
+`target_single_ended_ohms`, `impedance_tolerance_percent`, `layer_group`,
+`breakout_length`, `breakout_width`, `breakout_gap`, `breakout_clearance`,
+`tuning_style`, `tuning_spacing`, `tuning_group`, `corner_style` and
+`corner_radius` (see
 [signal-integrity routing intent](#signal-integrity-routing-intent)).
+
+Every constraint kind except `note` accepts only its own parameters (and the
+ownership metadata above); any other name is a compile error at `copper check`,
+never silently ignored. A routing rule restricts its layers with
+`allowed_layers`; `layers = "F.Cu";` (the `copper_zone` spelling) is rejected:
+
+```text
+board.copper:847:16: CMP110: unknown routing parameter 'layers' (did you mean 'allowed_layers'?)
+```
+
+The hint names the closest accepted name, or lists them all. The error uses the
+kind's own code where it has one (`CMP110` routing, `CMP111` `length_match`,
+`CMP112` `hole_clearance`, `CMP123` `courtyard_gap`, `CMP126` `antenna`,
+`CMP131` `emission`, `CMP132` `emi_accept`) and `CMP134` for the other kinds.
+The accepted names per kind:
+
+| Kind | Parameters |
+| --- | --- |
+| `max_distance`, `min_distance` | `distance`, `weight`, `priority` |
+| `placement_region` | `name`, `x`, `y`, `width`, `height`, `polygon_mm`, `side`, `courtyard_gap` |
+| `courtyard_gap` | `additional` |
+| `fixed_placement` | `x`, `y`, `rotation`, `side`, `edge_clearance`, `priority` |
+| `allowed_orientations` | `values` |
+| `align` | `axis`, `tolerance`, `weight` |
+| `placement_group` | `name`, `anchor`, `priority` |
+| `keepout` | `name`, `x`, `y`, `width`, `height`, `side`, `maximum_height` |
+| `routing` | the list above |
+| `copper_zone` | `layers`, `x`, `y`, `width`, `height`, `polygon_mm`, `region`, `inset`, `priority`, `clearance`, `minimum_width`, `pad_connection`, `thermal_gap`, `thermal_spoke_width`, `island_policy`, `stitch_pitch`, `reserve_routing`, `allow_same_net_hard_macro_overlap` |
+| `via_in_pad` | `process`, `rows`, `columns`, `pitch` |
+| `length_match` | `max_skew` |
+| `hole_clearance` | `clearance`, `reason` |
+| `antenna` | see [trace antenna synthesis](#trace-antenna-synthesis) |
+| `emission` | `standard`, `cable_length` |
+| `emi_accept` | `code`, `reason` |
+| `note` | any: free metadata that nothing reads |
 
 Length and skew budgets (`max_length`, a pair's `max_skew`, a
 `length_match` group's `max_skew`) are review warnings on connected copper,
@@ -1727,8 +1763,8 @@ The target is one semantic component pin, resolved through the part/device pin
 mapping to `PadViaInPadRule` in physical IR. This initial implementation supports
 only connected SMD GND lands, an inner GND zone, and the six-layer JLCPCB profile.
 The only process is `filled-capped` (also the default); unsupported processes,
-unknown targets/parameters, duplicate permissions and incompatible profiles
-fail closed. The plane-contact stage may use a checked centred 0.30/0.20 mm
+unknown targets, duplicate permissions and incompatible profiles
+fail closed, and an unknown parameter is a compile error (`CMP134`). The plane-contact stage may use a checked centred 0.30/0.20 mm
 through-via as a fallback when off-pad escape fails. The annulus must fit the
 land and may not contact other lands, including same-net lands. Existing copper,
 all-layer keepouts, board edges, foreign-copper and drill spacing remain checked.

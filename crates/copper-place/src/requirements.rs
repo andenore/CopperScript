@@ -858,3 +858,21 @@ pub fn verify_stage_requirements(
         ),
     ]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The verifier's lists are subsets of what the compiler accepts; a name outside it could never reach them.
+    #[test]
+    fn verified_parameters_are_accepted_parameters() {
+        for kind in ConstraintKind::ALL.iter().copied() {
+            let Some(verified) = placement_parameters(kind) else { continue };
+            let accepted = kind.parameters().expect("a placement kind has a closed list");
+            let extra: Vec<&&str> = verified.iter().filter(|name| !accepted.contains(name)).collect();
+            assert!(extra.is_empty(), "{kind}: {extra:?}");
+        }
+        let accepted = ConstraintKind::Routing.parameters().expect("routing has a closed list");
+        assert!(ROUTE_PARAMETERS.iter().all(|name| accepted.contains(name)));
+    }
+}

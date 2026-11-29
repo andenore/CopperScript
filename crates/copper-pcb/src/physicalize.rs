@@ -11,8 +11,8 @@ use copper_lang::footprints::{FootprintResolver, selected_footprint};
 use copper_lang::lower::{PART_HEIGHT_KEY, PART_MODEL_KEY, PART_MODEL_SOURCE_KEY};
 use copper_lang::mechanical::MechanicalDesign;
 use copper_lang::model::{
-    ComponentInstance, ComponentValue, ConstraintKind, ConstraintMode, DeviceDefinition, FlatElectricalView, Net,
-    ParameterValue, PartDefinition,
+    ComponentInstance, ComponentValue, Constraint, ConstraintKind, ConstraintMode, DeviceDefinition,
+    FlatElectricalView, Net, ParameterValue, PartDefinition,
 };
 use copper_lang::pyvalue;
 use copper_physical::footprint::{
@@ -1173,6 +1173,13 @@ fn placement_targets(targets: &[Target]) -> Vec<PlacementTarget> {
 }
 
 /// `_lower_physical_constraints` over the selected components of `flat`.
+/// The first (sorted) parameter outside the kind's `ConstraintKind::parameters` list. A compiled source never has
+/// one (`copper check` rejects it); a constraint built another way still fails here instead of being ignored.
+fn unknown_parameter(constraint: &Constraint) -> Option<&str> {
+    let known = constraint.kind.parameters()?;
+    constraint.parameters.keys().map(String::as_str).filter(|key| !known.contains(key)).min()
+}
+
 pub fn lower_constraints(
     flat: &FlatElectricalView,
     selected: &[(&ComponentInstance, &PartDefinition)],
@@ -1234,8 +1241,8 @@ fn lower_physical_constraints(
                 let Some(Target { reference, pad: Some(pad) }) = lowered.and_then(|mut t| t.pop()) else {
                     return fail("via_in_pad target must resolve to a physical pad");
                 };
-                if parameters.keys().any(|key| !["process", "rows", "columns", "pitch"].contains(&key.as_str())) {
-                    return fail("unknown via_in_pad parameter");
+                if let Some(first) = unknown_parameter(constraint) {
+                    return Err(Error::Value(format!("unknown via_in_pad parameter {}", repr(first))));
                 }
                 if parameters.contains_key("rows") != parameters.contains_key("columns") {
                     return fail("via_in_pad rows and columns must be given together");
@@ -1281,30 +1288,7 @@ fn lower_physical_constraints(
                 if !net_names.contains(net.as_str()) {
                     return Err(Error::Value(format!("copper_zone references unknown net {}", repr(net))));
                 }
-                const KNOWN: [&str; 18] = [
-                    "layers",
-                    "stitch_pitch",
-                    "inset",
-                    "pad_connection",
-                    "thermal_gap",
-                    "thermal_spoke_width",
-                    "clearance",
-                    "minimum_width",
-                    "island_policy",
-                    "region",
-                    "polygon_mm",
-                    "x",
-                    "y",
-                    "width",
-                    "height",
-                    "priority",
-                    "reserve_routing",
-                    "allow_same_net_hard_macro_overlap",
-                ];
-                let mut unknown: Vec<&str> =
-                    parameters.keys().map(String::as_str).filter(|key| !KNOWN.contains(key)).collect();
-                unknown.sort_unstable();
-                if let Some(first) = unknown.first() {
+                if let Some(first) = unknown_parameter(constraint) {
                     return Err(Error::Value(format!("unknown copper_zone parameter {}", repr(first))));
                 }
                 let layers = constraint_layers(parameters.get("layers"))?;
@@ -2621,3 +2605,7 @@ fn validate_references(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "physicalize_parameter_names.rs"]
+mod parameter_names;

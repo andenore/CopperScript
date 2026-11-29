@@ -132,6 +132,17 @@ fn invalid_signal_integrity_properties_fail_with_locations() {
 }
 
 #[test]
+fn an_unknown_routing_parameter_is_a_compile_error() {
+    // `layers` is a copper_zone parameter; on a routing rule it used to be ignored, dropping the layer restriction.
+    let error =
+        compile("constraint routing(CKP) { width = 0.14mm; layers = \"F.Cu\"; max_vias = 0; }").expect_err("error");
+    assert_eq!(error.code, "CMP110");
+    assert_eq!(error.message, "unknown routing parameter 'layers'");
+    assert_eq!(error.hint.as_deref(), Some("did you mean 'allowed_layers'?"));
+    assert_eq!((&*error.location.filename, error.location.line), ("lanes.copper", 11));
+}
+
+#[test]
 fn breakout_gap_requires_a_pair_gap() {
     let error = compile("constraint routing(CKP) { breakout_length = 1mm; breakout_gap = 0.1mm; }").expect_err("error");
     assert!(error.message.contains("requires a differential 'pair_gap'"), "{}", error.message);

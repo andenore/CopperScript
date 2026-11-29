@@ -136,11 +136,7 @@ pub fn validate_antenna(declaration: &ConstraintDecl, parameters: &IndexMap<Stri
     if declaration.targets.len() != 1 || !declaration.targets[0].contains('.') {
         return fail("antenna requires exactly one COMPONENT.PIN feed target".to_owned());
     }
-    let mut unknown: Vec<&String> = parameters.keys().filter(|name| !PARAMETERS.contains(&name.as_str())).collect();
-    unknown.sort();
-    if let Some(name) = unknown.first() {
-        return fail(format!("unknown antenna parameter {}", repr(name)));
-    }
+    // `lower::constraint` has already rejected any name outside `PARAMETERS`.
     let rectangle = ["x", "y", "width", "height"];
     let rectangular = rectangle.iter().any(|name| parameters.contains_key(*name));
     let modes = usize::from(rectangular)
