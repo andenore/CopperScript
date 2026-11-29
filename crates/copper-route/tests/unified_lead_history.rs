@@ -29,15 +29,8 @@ fn check_exact_lead_history(fine_regions: &str, nested: bool) {
     };
     let original = board.clone();
     let options = UnifiedRouterOptions { fine_regions: fine_regions.to_owned(), ..Default::default() };
-    let mut router = Router::new(
-        &board,
-        &options,
-        &[],
-        IndexSet::new(),
-        None,
-        RoutingClearanceIndex::new(&board).unwrap(),
-    )
-    .unwrap();
+    let mut router =
+        Router::new(&board, &options, &[], IndexSet::new(), None, RoutingClearanceIndex::new(&board).unwrap()).unwrap();
     assert_eq!(router.lattice.is_nested(), nested);
     let lead = vec![track("A", (6.01, 7.02), (7.61, 7.02), 0.1, CopperLayer::Front)];
     let alternative = vec![track("A", (6.01, 6.52), (7.61, 6.52), 0.1, CopperLayer::Front)];

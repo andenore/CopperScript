@@ -51,6 +51,7 @@ pub fn place_rigid_clusters(
 }
 
 /// A bounded mutable search may discard a seed; invalid fixed geometry remains an error.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ClusterPlacement {
     Placed(Poses, Poses, PlannerOptions, Poses),
     Failed(LegalizationFailure),
@@ -442,19 +443,17 @@ pub(crate) fn try_place_rigid_clusters(
             targets.insert(reference, pose);
         }
     }
-    if !reserved {
-        if let Some(failure) =
+    if !reserved
+        && let Some(failure) =
             reserve_regions(scene, &regions, &mut targets, &mut placed, &mut reservations, options, spacing)?
-        {
-            return Ok(ClusterPlacement::Failed(failure));
-        }
+    {
+        return Ok(ClusterPlacement::Failed(failure));
     }
-    if !broad_reserved {
-        if let Some(failure) =
+    if !broad_reserved
+        && let Some(failure) =
             reserve_regional_components(scene, &broad_regions, &mut targets, &mut placed, &mut reservations, options)?
-        {
-            return Ok(ClusterPlacement::Failed(failure));
-        }
+    {
+        return Ok(ClusterPlacement::Failed(failure));
     }
     let mut phase = options.clone();
     phase.fixed_references.extend(members);

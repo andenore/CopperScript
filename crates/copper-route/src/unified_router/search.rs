@@ -197,9 +197,10 @@ impl Router<'_, '_> {
         }
         if self.lattice.is_nested() {
             let (hist, occ) = (&self.occupancy.history, &self.occupancy.occ);
-            return exact + copper_physical::pyfloat::sum(
-                nodes.iter().map(|&(n, weight)| weight * (hist[n as usize] + present * occ[n as usize] as f64)),
-            );
+            return exact
+                + copper_physical::pyfloat::sum(
+                    nodes.iter().map(|&(n, weight)| weight * (hist[n as usize] + present * occ[n as usize] as f64)),
+                );
         }
         // numpy: hist[index].sum() + present * occ[index].sum()
         let hist = numpy_sum(nodes.iter().map(|&(n, _)| self.occupancy.history[n as usize]));

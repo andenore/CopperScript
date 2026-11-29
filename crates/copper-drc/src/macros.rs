@@ -118,6 +118,8 @@ impl MacroRejection {
 
 /// A candidate-local physical rejection is distinct from invalid source or
 /// unsupported materialization. Callers must never route or certify Rejected.
+// The accepted board is the usual case and is moved straight out.
+#[allow(clippy::large_enum_variant)]
 pub enum MacroMaterialization {
     Accepted(PhysicalBoard),
     Rejected(Box<MacroRejection>),

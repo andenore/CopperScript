@@ -543,10 +543,10 @@ fn view(options: &Options) -> Py<(String, Vec<String>)> {
         && run.report_path.is_some()
     {
         let report = run.report()?;
-        if report.get("placement_failure").is_some() {
-            if let Some(note) = report.get("note").and_then(Value::as_str) {
-                notes.push(note.to_owned());
-            }
+        if report.get("placement_failure").is_some()
+            && let Some(note) = report.get("note").and_then(Value::as_str)
+        {
+            notes.push(note.to_owned());
         }
     }
     if options.filled && run.as_ref().is_some_and(|run| run.filled_board_path.is_none()) {

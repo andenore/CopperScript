@@ -94,7 +94,6 @@ fn a_later_seed_can_place_a_group_after_the_first_exhausts_its_budget() {
     let observer = RefCell::new(|stage: &str, seed, _| events.push((stage.to_owned(), seed)));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer))
         .expect("the second seed has a legal group pose");
-    drop(observer);
 
     assert!(events.contains(&("legalization_failed".to_owned(), 0)));
     assert!(events.contains(&("analytical".to_owned(), 1)));
@@ -125,7 +124,6 @@ fn exhausting_every_rigid_seed_reports_all_attempts_without_accepting_a_partial_
     let error = generate_placement_candidates_with_progress(&board, &options, Some(&observer))
         .expect_err("neither bounded group search samples the off-grid pocket")
         .to_string();
-    drop(observer);
 
     // Seeds run on worker threads; their events may arrive in either order.
     visited.sort();
@@ -156,7 +154,6 @@ fn a_fixed_group_collision_remains_fatal_instead_of_consuming_more_seeds() {
             .expect_err("no seed can move the fixed group")
             .to_string()
     });
-    drop(observer);
     let parallel =
         generate_placement_candidates(&board, &options).expect_err("no seed can move the fixed group").to_string();
     assert_eq!(parallel, error);
@@ -179,7 +176,6 @@ fn a_distant_legal_pocket_is_found_after_nearest_candidates_exhaust() {
     let observer = RefCell::new(|stage: &str, seed, _| events.push((stage.to_owned(), seed)));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer))
         .expect("the distant right-hand pocket fits the rigid pair");
-    drop(observer);
 
     assert!(events.contains(&("cluster_wide:pair".to_owned(), 0)));
     assert_eq!(candidates.len(), 1);
@@ -207,7 +203,6 @@ fn a_legal_local_choice_is_preserved_even_when_distant_sites_have_lower_wireleng
     assert!(scene.checker.placement_solution_is_legal(&placed).expect("legality"));
     drop(spacing);
     drop(scene);
-    drop(observer);
     assert!(!events.iter().any(|stage| stage.starts_with("cluster_wide:")));
 }
 
@@ -238,7 +233,6 @@ fn wider_search_uses_cluster_rotations_when_component_domains_include_other_orie
     assert!(scene.checker.placement_solution_is_legal(&placed).expect("legality"));
     drop(spacing);
     drop(scene);
-    drop(observer);
     assert!(events.contains(&"cluster_wide:pair".to_owned()));
 }
 
@@ -424,7 +418,6 @@ fn diagnostics_preserve_complete_constraint_rejections_over_partial_failures() {
             generate_placement_candidates_with_diagnostics(&board, &options, Some(&progress), Some(&mut observe))
                 .expect_err("a complete but contradictory layout must never become a candidate")
                 .to_string();
-        drop(progress);
         assert!(error.contains("maximum distance 2 mm, actual 3 mm"), "{error}");
         assert!(events.contains(&("constraints_rejected".to_owned(), 1)));
         assert!(events.contains(&(if mixed { "legalization_failed" } else { "constraints_rejected" }.to_owned(), 0)));
@@ -498,7 +491,6 @@ fn scarce_singleton_precedes_unrestricted_rigid_and_relative_groups() {
         let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
         let candidates =
             generate_placement_candidates_with_progress(&board, &options, Some(&observer)).expect("region first");
-        drop(observer);
         assert!(events.contains(&"region_reserve:J".to_owned()));
         assert!(!events.contains(&"legalize:J".to_owned()), "reservation is not searched a second time");
         let placed: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
@@ -526,7 +518,6 @@ fn fixed_group_precedes_scarce_singleton_and_broad_regions_are_jointly_reserved(
     let mut events = Vec::new();
     let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     generate_placement_candidates_with_progress(&board, &options, Some(&observer)).expect("broad region");
-    drop(observer);
     assert!(events.contains(&"region_pack:J".to_owned()));
     assert!(!events.contains(&"legalize:J".to_owned()));
     assert!(!events.contains(&"region_reserve:J".to_owned()));
@@ -647,7 +638,6 @@ fn broad_regional_singleton_is_reserved_without_any_rigid_groups() {
     let mut events = Vec::new();
     let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer)).unwrap();
-    drop(observer);
     assert!(events.contains(&"region_pack:J".to_owned()));
     assert!(!events.contains(&"legalize:J".to_owned()));
     let poses: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
@@ -668,7 +658,6 @@ fn failed_preliminary_region_pack_does_not_discard_an_ordinary_seed() {
     // The first 64 regional pack probes all land near the target inside the
     // keepout. Ordinary region legalization reaches the right-hand grid sites.
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer)).unwrap();
-    drop(observer);
     assert!(events.contains(&"region_reservation_deferred:J".to_owned()));
     assert!(events.contains(&"legalize:J".to_owned()));
     let poses: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
@@ -744,7 +733,6 @@ fn narrow_and_broad_overlapping_domains_are_one_joint_reservation() {
     let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer))
         .expect("overlapping narrow and broad domains must negotiate jointly");
-    drop(observer);
     assert!(events.contains(&"region_pack:NARROW,BROAD".to_owned()));
     assert!(!events.contains(&"region_reserve:NARROW".to_owned()));
     let poses: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
@@ -857,7 +845,6 @@ fn movable_driver_macro_preserves_a_large_switch_and_gate_resistor_witness() {
     let mut events = Vec::new();
     let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&observer)).unwrap();
-    drop(observer);
     assert!(events.iter().any(|event| event.starts_with("cluster_witness:pair:")));
     assert!(!events.contains(&"legalize:FET".to_owned()), "ordinary legalization retains the mutable witness");
     let poses: Poses = candidates[0].placements.iter().map(|p| (p.reference.clone(), p.clone())).collect();
@@ -879,7 +866,6 @@ fn failed_macro_companion_trials_are_bounded_and_leave_no_accepted_partial_pose(
     let mut failures = Vec::new();
     let mut observe = |failure: &copper_place::planner::PlacementFailureDiagnostic| failures.push(failure.clone());
     let result = generate_placement_candidates_with_diagnostics(&board, &options, Some(&progress), Some(&mut observe));
-    drop(progress);
     assert!(result.is_err());
     let trials = events.iter().filter(|event| event.starts_with("cluster_witness:pair:")).count();
     assert!(trials > 0 && trials <= 2 * options.exact_repair_candidates as usize);
@@ -928,7 +914,6 @@ fn large_companion_closures_keep_a_bounded_witness_and_place_the_remaining_membe
     let progress = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     let candidates = generate_placement_candidates_with_progress(&board, &options, Some(&progress))
         .expect("a closure larger than the witness width still has its ordinary placement path");
-    drop(progress);
     assert!(events.contains(&"cluster_companions_deferred:pair:5".to_owned()));
     let poses: Poses = candidates[0].placements.iter().map(|pose| (pose.reference.clone(), pose.clone())).collect();
     assert_eq!(poses.len(), 9);
@@ -969,7 +954,6 @@ fn stages(board: &PhysicalBoard, options: &PlannerOptions) -> Vec<String> {
     let mut events = Vec::new();
     let observer = RefCell::new(|stage: &str, _, _| events.push(stage.to_owned()));
     let _ = generate_placement_candidates_with_progress(board, options, Some(&observer));
-    drop(observer);
     events
 }
 

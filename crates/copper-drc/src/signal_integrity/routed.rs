@@ -311,8 +311,9 @@ fn verify(
         }
     };
     // Estimates by (layer, width); reference and coplanar records by layer; reasons a piece is not evaluable.
-    let mut estimates: IndexMap<(CopperLayer, i64), (f64, Option<copper_units::Decimal>, Option<bool>, String)> =
-        IndexMap::new();
+    /// Routed length, impedance, verdict and structure of one (layer, width).
+    type Estimate = (f64, Option<copper_units::Decimal>, Option<bool>, String);
+    let mut estimates: IndexMap<(CopperLayer, i64), Estimate> = IndexMap::new();
     let mut records: IndexMap<CopperLayer, LayerRecord> = IndexMap::new();
     let mut unevaluable: IndexSet<String> = IndexSet::new();
     let mut failed: Vec<String> = Vec::new();

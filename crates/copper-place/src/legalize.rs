@@ -2439,7 +2439,7 @@ mod tests {
             true,
             false,
             None,
-            &[held.clone()],
+            std::slice::from_ref(&held),
             Some(&mut diagnostic),
         )
         .unwrap()
