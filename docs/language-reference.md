@@ -2649,6 +2649,30 @@ fabricator's calculator or a field solver and record it in
   normalized zone fills and returns the covered fraction and the uncovered
   track segments. The reference is the rule's `return_via_net`, otherwise
   every zone net.
+- **Final-copper impedance (route-stage requirements).** After routing, the
+  requirement verifier of `route-board` screens a single-ended rule's
+  `target_impedance_ohms`/`target_single_ended_ohms` on the copper that was
+  built rather than on the rule: every routed track and arc chord of the net
+  at its own width and on its own layer, with the closed forms above, against
+  `target ± impedance_tolerance_percent` (default 10). Copper of a synthesized
+  antenna and breakout necks (copper narrower than the rule's width inside its
+  declared breakout region) are exempt; line-width copper beside a pad is
+  screened. `route-board` fills the zones of the final board natively when a
+  rule declares an impedance target, and a piece counts only where that fill
+  puts reference copper (the rule's `return_via_net`, otherwise any zone net)
+  on each plane layer the closed form assumes, under the conductor and 3 H
+  (the dielectric height) each side of it, and no zone fill on the piece's own
+  layer lies within that window. The requirement fails when such a piece's
+  estimate is outside the tolerance, is blocked with the reason when any
+  piece cannot be screened (no declared stack-up, a dielectric not bounded by
+  copper, no fill, missing or partial reference copper, coplanar zone copper,
+  or a differential target, whose coupled geometry is not established from
+  final copper), and passes otherwise. Its measurements give, per layer and
+  width, the length, estimate, target and tolerance, and per layer the
+  reference layers and the uncovered and coplanar lengths. A pass is a 2D
+  closed-form screening estimate: it ignores solder mask, roughness, weave,
+  etch profile, pads and tracks of other nets beside the trace and frequency,
+  and is neither the fabricator's impedance control nor RF qualification.
 - **Layer groups (`SI-LAYER-GROUP`, `SI-LAYER-GROUP-SPLIT`).** Before
   routing, members of one `layer_group` that allow different layer sets (or
   a group with a single member) are warned about. After routing,

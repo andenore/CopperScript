@@ -1404,6 +1404,25 @@ fn filled_feedback_options(
     }
 }
 
+/// The native zone fill of the final board for the requirement verifier's impedance screen (its reference copper):
+/// made only when a routing rule declares an impedance target, since a fill is not instant. A failure or an
+/// internal error is the reason the screen stays blocked; it never stops the route.
+pub(crate) fn requirement_plane_fills(
+    board: &PhysicalBoard,
+) -> Option<std::result::Result<copper_drc::emi::return_path::PlaneFills, String>> {
+    let targeted = board
+        .net_routing_rules
+        .iter()
+        .any(|rule| rule.target_impedance_ohms.is_some() || rule.target_single_ended_ohms.is_some());
+    if !targeted {
+        return None;
+    }
+    let filled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        copper_fullwave::fill::zone_fill_set(board).map(|set| set.plane_fills())
+    }));
+    Some(filled.unwrap_or_else(|_| Err("the zone fill stopped on an internal error".to_owned())))
+}
+
 /// The work-limit record of the report.
 fn work_limits(arguments: &Arguments, unified: &UnifiedRouterOptions) -> Value {
     let filled_trials = filled_feedback_options(arguments, unified.direct).maximum_trials;
@@ -2119,6 +2138,7 @@ fn finish(
         drc_board_digest: Some(output_drc.token.board_digest.clone()),
         native,
         drc: Some(output_drc.report.clone()),
+        plane_fills: requirement_plane_fills(&output_board),
     };
     let requirements =
         copper_place::requirements::verify_stage_requirements(context.design, &output_board, Some(&evidence))?;

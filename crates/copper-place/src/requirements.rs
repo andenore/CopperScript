@@ -283,13 +283,109 @@ const ROUTE_PARAMETERS: [&str; 13] = [
     "breakout_clearance",
 ];
 
+/// Return-via parameters: verified by the native DRC rule `DRC-RETURN-VIA` (coverage `single_ended_return_vias`) on
+/// the final copper for a single-ended rule; a differential rule's paired return vias have no final-copper check.
+const RETURN_VIA_PARAMETERS: [&str; 4] =
+    ["require_return_vias", "return_via_net", "maximum_return_via_distance", "return_via_policy"];
+
+/// Impedance parameters: screened on the final copper against the declared stack-up and the native zone fill
+/// (`copper_drc::signal_integrity::verify_routed_impedance`); a differential target stays blocked.
+const IMPEDANCE_PARAMETERS: [&str; 3] =
+    ["target_impedance_ohms", "target_single_ended_ohms", "impedance_tolerance_percent"];
+
+/// The return-via requirement of `expected` against the final DRC: `None` when the rule asks for none (no
+/// `require_return_vias = true`), else `(status, detail, measurements)`.
+fn return_vias(
+    expected: &copper_pcb::board::NetRoutingRule,
+    current: &copper_pcb::board::NetRoutingRule,
+    board: &PhysicalBoard,
+    drc: Option<&copper_drc::Report>,
+) -> Option<(&'static str, String, Vec<Value>)> {
+    if !expected.require_return_vias {
+        // `return_via_net`, `maximum_return_via_distance` and `return_via_policy` constrain nothing without it.
+        return None;
+    }
+    let net = expected.net.as_str();
+    if expected.differential_partner.is_some() {
+        return Some((
+            "blocked",
+            "paired return vias have no independent final-copper check (DRC-RETURN-VIA covers single-ended rules; the \
+             router's paired transition gate is not re-verified)"
+                .to_owned(),
+            Vec::new(),
+        ));
+    }
+    let contract = |rule: &copper_pcb::board::NetRoutingRule| {
+        (
+            rule.require_return_vias,
+            rule.differential_partner.clone(),
+            rule.return_via_net.clone(),
+            rule.maximum_return_via_distance_nm,
+            rule.return_via_policy,
+            rule.shared_reference_layer,
+        )
+    };
+    if contract(current) != contract(expected) {
+        return Some((
+            "blocked",
+            "final return-via rule differs from the source; the final DRC checked a different contract".to_owned(),
+            Vec::new(),
+        ));
+    }
+    let executed = drc.is_some_and(|drc| {
+        drc.coverage
+            .iter()
+            .any(|c| c.check == "single_ended_return_vias" && c.status == copper_drc::CoverageStatus::Executed)
+    });
+    let Some(drc) = drc.filter(|_| executed) else {
+        return Some(("blocked", "no current single-ended return-via DRC coverage".to_owned(), Vec::new()));
+    };
+    let signal_vias = board.vias.iter().filter(|via| via.net == net).count() as i64;
+    let failures: Vec<&copper_drc::Finding> =
+        drc.findings.iter().filter(|f| f.code == "DRC-RETURN-VIA" && f.nets.iter().any(|n| n == net)).collect();
+    let limit = expected.maximum_return_via_distance_nm.map_or(Value::Null, Value::from);
+    let measurements = vec![object(vec![
+        ("property", text("return_vias")),
+        ("signal_vias", int(signal_vias)),
+        ("uncovered_signal_vias", int(failures.len() as i64)),
+        ("return_via_net", expected.return_via_net.as_deref().map_or(Value::Null, text)),
+        ("limit_nm", limit),
+    ])];
+    if !failures.is_empty() {
+        let detail: Vec<&str> = failures.iter().map(|f| f.message.as_str()).collect();
+        return Some(("fail", detail.join("; "), measurements));
+    }
+    let returned = expected.return_via_net.as_deref().unwrap_or_default();
+    let detail = if signal_vias == 0 {
+        format!("return vias: {net} has no signal via, so no transition needs a {returned} return via")
+    } else {
+        format!(
+            "return vias: each of {signal_vias} signal via(s) has an existing {returned} return barrel spanning it \
+             within {} nm (exact centre distance; no filled-reference or SI proof)",
+            expected.maximum_return_via_distance_nm.unwrap_or_default()
+        )
+    };
+    Some(("pass", detail, measurements))
+}
+
+/// The native zone fill `RouteEvidence::plane_fills` carries, as the impedance screen takes it.
+fn fill_input(route: Option<&RouteEvidence>) -> copper_drc::emi::return_path::ReturnPathInput<'_> {
+    use copper_drc::emi::return_path::ReturnPathInput;
+    match route.and_then(|route| route.plane_fills.as_ref()) {
+        None => ReturnPathInput::NotRequested,
+        Some(Ok(fills)) => ReturnPathInput::Fills(fills),
+        Some(Err(reason)) => ReturnPathInput::Unavailable(reason.clone()),
+    }
+}
+
 /// `_routing`: a routing declaration against the final copper.
 fn routing(
     constraint: &Constraint,
     lowered: &Lowered,
     board: &PhysicalBoard,
-    drc: Option<&copper_drc::Report>,
+    route: Option<&RouteEvidence>,
 ) -> Verified {
+    let drc = route.and_then(|route| route.drc.as_ref());
     const BUDGET_CODES: [&str; 3] = ["DRC-MAX-LENGTH", "DRC-DIFF-SKEW", "DRC-LENGTH-MATCH"];
     let Some(expected) = lowered.routing.first() else {
         return Err(Unresolved::NotImplemented("an unlowered routing rule (Python crashes)".to_owned()));
@@ -316,7 +412,7 @@ fn routing(
         })
         .collect();
     let optional = |value: Option<i64>| value.map_or(Value::Null, Value::from);
-    let measurements: Vec<Value> = errors
+    let mut measurements: Vec<Value> = errors
         .iter()
         .map(|f| {
             object(vec![
@@ -382,24 +478,63 @@ fn routing(
             return done("fail", &errors.join("; "), &measurements);
         }
     }
-    let mut unknown: Vec<&str> =
-        constraint.parameters.keys().map(String::as_str).filter(|key| !ROUTE_PARAMETERS.contains(key)).collect();
+    // Each further verifier gives a verdict; a fail anywhere wins over a blocked one.
+    let (mut failed, mut blocked, mut passed): (Vec<String>, Vec<String>, Vec<String>) = Default::default();
+    let mut verdict = |status: &str, detail: String| match status {
+        "fail" => failed.push(detail),
+        "pass" => passed.push(detail),
+        _ => blocked.push(detail),
+    };
+    if RETURN_VIA_PARAMETERS.iter().any(|name| has(name))
+        && let Some((status, detail, found)) = return_vias(expected, current, board, drc)
+    {
+        measurements.extend(found);
+        verdict(status, detail);
+    }
+    if IMPEDANCE_PARAMETERS.iter().any(|name| has(name)) {
+        let result = copper_drc::signal_integrity::verify_routed_impedance(&view, &expected.net, &fill_input(route))
+            .map_err(Unresolved::from)?;
+        measurements.extend(result.measurements);
+        verdict(result.status, result.detail);
+    }
+    let mut unknown: Vec<&str> = constraint
+        .parameters
+        .keys()
+        .map(String::as_str)
+        .filter(|key| {
+            !ROUTE_PARAMETERS.contains(key)
+                && !RETURN_VIA_PARAMETERS.contains(key)
+                && !IMPEDANCE_PARAMETERS.contains(key)
+        })
+        .collect();
     unknown.sort_unstable();
     if !unknown.is_empty() {
-        let detail = format!("no complete final-geometry/electrical verifier for parameters: {}", unknown.join(", "));
-        return done("blocked", &detail, &measurements);
+        verdict(
+            "blocked",
+            format!("no complete final-geometry/electrical verifier for parameters: {}", unknown.join(", ")),
+        );
     }
     if has("breakout_gap") {
-        return done("blocked", "pair-gap enforcement needs a complete final pair-geometry verifier", &measurements);
+        verdict("blocked", "pair-gap enforcement needs a complete final pair-geometry verifier".to_owned());
     }
     if has("max_skew") && expected.differential_partner.is_none() {
-        return done("blocked", "pair-skew limit has no declared differential partner", &measurements);
+        verdict("blocked", "pair-skew limit has no declared differential partner".to_owned());
     }
-    done(
-        "pass",
-        "original declaration's implemented geometric limits checked; no electrical performance claim",
-        &measurements,
-    )
+    if !failed.is_empty() {
+        return done("fail", &failed.join("; "), &measurements);
+    }
+    if !blocked.is_empty() {
+        return done("blocked", &blocked.join("; "), &measurements);
+    }
+    let mut detail = "original declaration's implemented geometric limits checked".to_owned();
+    if passed.is_empty() {
+        detail.push_str("; no electrical performance claim");
+    }
+    for item in &passed {
+        detail.push_str("; ");
+        detail.push_str(item);
+    }
+    done("pass", &detail, &measurements)
 }
 
 /// The routing-stage evidence `verify_requirements(..., drc=, native=, stage="route")` reads.
@@ -411,6 +546,9 @@ pub struct RouteEvidence {
     pub native: Option<(bool, bool, String)>,
     /// The final explicit-copper DRC report.
     pub drc: Option<copper_drc::Report>,
+    /// The native zone fill of the final board (`copper_fullwave::fill`), for the reference copper of the impedance
+    /// screen: `None` when it was not made, `Err` with the reason it could not be.
+    pub plane_fills: Option<std::result::Result<copper_drc::emi::return_path::PlaneFills, String>>,
 }
 
 /// `_evaluate` (`route` is the routing-stage evidence, None at the placement stage).
@@ -509,7 +647,7 @@ fn evaluate(
         return outcome("pass", "geometric permission preserved; no claim that an ordered via process is qualified");
     }
     if constraint.kind == ConstraintKind::Routing {
-        return routing(constraint, &lowered, scene.board, route.and_then(|route| route.drc.as_ref()));
+        return routing(constraint, &lowered, scene.board, route);
     }
     let mut selected = flat.clone();
     selected.constraints = vec![constraint.clone()];
@@ -873,6 +1011,8 @@ mod tests {
             assert!(extra.is_empty(), "{kind}: {extra:?}");
         }
         let accepted = ConstraintKind::Routing.parameters().expect("routing has a closed list");
-        assert!(ROUTE_PARAMETERS.iter().all(|name| accepted.contains(name)));
+        for list in [&ROUTE_PARAMETERS[..], &RETURN_VIA_PARAMETERS[..], &IMPEDANCE_PARAMETERS[..]] {
+            assert!(list.iter().all(|name| accepted.contains(name)), "{list:?}");
+        }
     }
 }

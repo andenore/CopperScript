@@ -78,6 +78,23 @@ pub struct PlaneFill {
     pub shapes: Shapes,
 }
 
+impl PlaneFill {
+    /// The fill of one polygon of board points with `holes` cut out of it, for callers (tests among them) that hold
+    /// fill geometry as rings rather than as filler output.
+    pub fn polygon(
+        net: &str,
+        layer: CopperLayer,
+        outer: &[copper_physical::Point],
+        holes: &[Vec<copper_physical::Point>],
+    ) -> PlaneFill {
+        let ring = |points: &[copper_physical::Point]| {
+            poly::polygon(&points.iter().map(|p| (p.x_nm as f64, p.y_nm as f64)).collect::<Vec<_>>())
+        };
+        let cut: Shapes = holes.iter().flat_map(|hole| ring(hole)).collect();
+        PlaneFill { net: net.to_owned(), layer, shapes: poly::difference(&ring(outer), &cut) }
+    }
+}
+
 /// The native zone fills of a board (`copper_fullwave::fill::ZoneFillSet::plane_fills`).
 #[derive(Clone, Debug, Default)]
 pub struct PlaneFills {

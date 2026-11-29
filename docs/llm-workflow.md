@@ -179,8 +179,18 @@ Supported checks include placement poses/orientations/alignment/distances,
 footprint regions/keepouts, routing width, explicit length, via count, layers
 and supported skew. Clearance coverage requires a current bound check at least
 as strict as source intent. Original declarations cannot be weakened by a final
-rule or display rounding. Unsupported complete pair-gap, return-policy, stub,
-topology, tuning and impedance obligations remain blocked. External obligations
+rule or display rounding. A single-ended rule's return vias
+(`require_return_vias`, `return_via_net`, `maximum_return_via_distance`,
+`return_via_policy`) pass or fail on the final DRC's `DRC-RETURN-VIA` check
+when its `single_ended_return_vias` coverage executed and the final rule keeps
+the source's return-via contract; a net with no signal via has no transition
+to return. A single-ended impedance target is screened on the final copper
+(see [signal-integrity screening](language-reference.md#signal-integrity-screening)):
+a pass is a closed-form estimate against the declared stack-up and the native
+fill of the final board, not RF qualification. Unsupported complete pair-gap,
+paired return-via, differential impedance, stub, topology and tuning
+obligations remain blocked, as does an impedance screen whose model or
+reference copper cannot be established. External obligations
 are hard blocked; assumptions retain `assumed`, and notes/groups are advisory.
 Custom verifier names do not grant authority. Required-array geometry does not
 establish fabrication-process qualification; hole findings are conservatively

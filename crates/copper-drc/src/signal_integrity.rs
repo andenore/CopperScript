@@ -18,6 +18,9 @@ use copper_physical::pyfloat::{hypot, round_int};
 use copper_units::Decimal;
 use indexmap::{IndexMap, IndexSet};
 
+mod routed;
+pub use routed::{ROUTED_IMPEDANCE_SCOPE, RoutedImpedance, verify_routed_impedance};
+
 const SI_IMPEDANCE: &str = "SI-IMPEDANCE";
 const SI_NO_STACKUP: &str = "SI-NO-STACKUP";
 const SI_NO_REFERENCE_PLANE: &str = "SI-NO-REFERENCE-PLANE";
