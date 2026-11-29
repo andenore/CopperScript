@@ -245,6 +245,29 @@ fn a_fixed_non_anchor_member_is_respected() {
 }
 
 #[test]
+fn every_anchored_channel_with_another_fixed_member_still_plans() {
+    // Every channel has its connector and its FET fixed, so no channel is
+    // left to build the prototype at without a fixed member in it. The
+    // candidates for the FET slot must not be checked against the FET itself.
+    let mut board = channels(3, false);
+    for k in 1..=3 {
+        let x = 6.0 + 4.0 * (k - 1) as f64;
+        board.placement_rules.push(fixed(&format!("Q{k}"), x + 0.5 * k as f64, 12.0 + k as f64, 0));
+        let pose = board.placements.iter_mut().find(|p| p.reference == format!("Q{k}")).unwrap();
+        pose.position = pt(x + 0.5 * k as f64, 12.0 + k as f64);
+    }
+    let options = options();
+    let candidate = plan(&board, &options);
+    let scene = Scene::new(&board, options.policy());
+    let poses = poses(&candidate);
+    assert!(scene.checker.placement_solution_is_legal(&poses).unwrap());
+    for k in 1..=3 {
+        let x = 6.0 + 4.0 * (k - 1) as f64;
+        assert_eq!(poses[&format!("Q{k}")].position, pt(x + 0.5 * k as f64, 12.0 + k as f64));
+    }
+}
+
+#[test]
 fn replication_is_deterministic() {
     let board = channels(6, true);
     let options = PlannerOptions { seed_count: Some(2), candidate_count: 2, ..options() };

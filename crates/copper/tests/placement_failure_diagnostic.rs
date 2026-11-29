@@ -256,6 +256,69 @@ fn rejected_macro_copper_views_natively_without_acquiring_a_certificate() {
 }
 
 #[test]
+fn a_private_zone_overlap_is_located_and_views_by_issue_id() {
+    use copper_physical::CopperLayer::Front;
+    // The finding names only two macros and their zones: no track, via, pad
+    // or net. The record must still say where it is, or `view --issue` fails.
+    let source =
+        board("zone-overlap", 30.0, 30.0, vec![one_pad()], vec![placement("A", "test/one-pad", 5.0, 5.0)], Vec::new());
+    let mut trial = source.clone();
+    trial.nets.extend([net("N1", &[]), net("N2", &[])]);
+    trial.zones.push(zone("first-zone", "N1", &[Front], rect(18.0, 18.0, 22.0, 22.0)));
+    trial.zones.push(zone("second-zone", "N2", &[Front], rect(20.0, 20.0, 24.0, 24.0)));
+    let finding = copper_drc::Finding {
+        code: "MACRO-ZONE-OVERLAP".into(),
+        severity: copper_drc::Severity::Error,
+        message: "private zones overlap at this pose".into(),
+        objects: vec!["macro:first".into(), "macro:second".into(), "first-zone".into(), "second-zone".into()],
+        nets: Vec::new(),
+        layers: Vec::new(),
+        required_nm: None,
+        measured_nm: None,
+    };
+    let rejection = copper_drc::macros::MacroRejection { board: trial, findings: vec![finding] };
+    let diagnostic = PlacementFailureDiagnostic {
+        seed: 0,
+        failed_reference: None,
+        accepted: source.placements.iter().map(|p| (p.reference.clone(), p.clone())).collect(),
+        proposal: None,
+        reason: rejection.message(),
+        physical_rejection: Some(Box::new(rejection)),
+        bounded_packing: None,
+    };
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("zone-overlap-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let report = directory.join("route-report.json");
+    let artifact = write_placement_failure(&report, &source, &diagnostic).unwrap();
+    let error = write_error_record_with_diagnostic(
+        &report,
+        &source.name,
+        "ValueError",
+        &diagnostic.reason,
+        None,
+        Object::new(),
+        Some(&artifact),
+    )
+    .unwrap();
+    let mut run = copper_report::issues::load_run(&error.to_string_lossy()).unwrap();
+    let issues = copper_report::issues::run_issues(&mut run, 3.0).unwrap();
+    assert_eq!(issues[0].code, Value::from("MACRO-TRIAL-REJECTED"));
+    assert!(!issues[0].points.is_empty(), "the overlapping zones locate the issue");
+    assert!(
+        issues[0].points.iter().all(|p| (18.0..=24.0).contains(&p.0) && (18.0..=24.0).contains(&p.1)),
+        "at the zones, not at unrelated component A at (5,5): {:?}",
+        issues[0].points
+    );
+    let svg = directory.join("zone-overlap.svg");
+    let output = Command::new(env!("CARGO_BIN_EXE_copper"))
+        .args(["view", error.to_str().unwrap(), "--issue", "E1", "-o", svg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert!(std::fs::read_to_string(svg).unwrap().contains("<svg"));
+}
+
+#[test]
 fn only_a_successful_command_removes_its_generated_failure_sibling() {
     let source =
         board("stale-run", 30.0, 30.0, vec![one_pad()], vec![placement("A", "test/one-pad", 5.0, 5.0)], Vec::new());

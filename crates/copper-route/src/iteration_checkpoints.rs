@@ -101,6 +101,7 @@ pub fn write_placement_failure(
                             ("objects".to_owned(), strings(finding.objects.clone())),
                             ("nets".to_owned(), strings(finding.nets.clone())),
                             ("layers".to_owned(), strings(finding.layers.clone())),
+                            ("positions_nm".to_owned(), finding_positions(&rejection.board, &finding.objects)),
                         ]))
                     })
                     .collect(),
@@ -119,6 +120,37 @@ pub fn write_placement_failure(
     }
     copper_json::text::write_text(&path, &state.to_text())?;
     Ok(PlacementFailureArtifacts { state_filename, metadata })
+}
+
+/// Where a rejected-trial finding sits when its objects are not tracks, vias
+/// or pads: the outline of each named zone of the trial board, else the
+/// anchor of each named macro. A zone overlap names only zones and macros.
+fn finding_positions(trial: &PhysicalBoard, objects: &[String]) -> Value {
+    let mut points: Vec<copper_physical::Point> = trial
+        .zones
+        .iter()
+        .filter(|zone| objects.contains(&zone.id))
+        .flat_map(|zone| zone.outer.iter().copied())
+        .collect();
+    if points.is_empty() {
+        for object in objects {
+            let Some(name) = object.strip_prefix("macro:") else { continue };
+            let Some(cluster) = trial.rigid_clusters.iter().find(|cluster| cluster.name == name) else { continue };
+            points.extend(
+                trial
+                    .placements
+                    .iter()
+                    .filter(|pose| pose.reference == cluster.anchor_reference)
+                    .map(|pose| pose.position),
+            );
+        }
+    }
+    Value::Array(
+        points
+            .into_iter()
+            .map(|point| Value::Array(vec![Value::Int(point.x_nm.into()), Value::Int(point.y_nm.into())]))
+            .collect(),
+    )
 }
 
 fn placement_failure_path(report_path: &Path) -> PathBuf {

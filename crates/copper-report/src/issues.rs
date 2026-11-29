@@ -1181,6 +1181,11 @@ pub fn run_issues(run: &mut Run, cluster_mm: f64) -> Py<Vec<RunIssue>> {
                 let found_nets = get(finding, "nets")?.as_array().map(<[Value]>::to_vec).unwrap_or_default();
                 let found_layers = get(finding, "layers")?.as_array().map(<[Value]>::to_vec).unwrap_or_default();
                 points.extend(object_points(scene, &found_objects, &found_nets, &found_layers)?);
+                // Zones and macros are not scene objects: the record carries
+                // their positions (a private-zone overlap names nothing else).
+                if finding.get("positions_nm").is_some() {
+                    points.extend(positions(finding)?);
+                }
                 objects.extend(found_objects);
                 nets.extend(found_nets);
                 layers.extend(found_layers);

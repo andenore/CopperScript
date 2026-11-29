@@ -418,6 +418,13 @@ fn build_prototype(
         .iter()
         .map(|site| {
             let mut obstacles = near(placed, site.anchor.position, reach);
+            // A site's own fixed members are no obstacles to the candidates
+            // for their slots (a member is never checked against itself):
+            // `try_channel` keeps a fixed member where it is and lets the
+            // channel fall back when the arrangement would move it.
+            for member in &plan.channels[site.channel] {
+                obstacles.shift_remove(member);
+            }
             // A free build site's provisional anchor is not held yet.
             obstacles.insert(site.anchor.reference.clone(), site.anchor.clone());
             obstacles
@@ -471,7 +478,10 @@ fn build_prototype(
     // The members already built at every virtual neighbour (their anchors first).
     let mut virtual_world: Vec<Placement> = virtuals.clone();
     // Fixed geometry near the build site, for the escape deficit.
-    let held = near(placed, build.anchor.position, reach);
+    let mut held = near(placed, build.anchor.position, reach);
+    for member in members {
+        held.shift_remove(member);
+    }
     let mut broken = vec![false; sites.len()];
     let mut slots: Vec<Option<(Point, Decimal)>> = vec![None; members.len()];
     slots[plan.anchor_slot] = Some((Point::new(0, 0), angle(0)));

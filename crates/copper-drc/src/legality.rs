@@ -975,8 +975,12 @@ impl MacroCache {
         // (`DRC-HOLE-CLEARANCE`; a via's copper clearing the hole also clears
         // its drill, `DRC-DRILL-SPACING`).
         let clearance = board.rules.minimum_hole_clearance_nm;
-        let holes: Vec<RoundedConvexShape> =
-            board.mechanical_holes.iter().map(hole_shape).chain(board.mechanical_slots.iter().map(slot_shape)).collect();
+        let holes: Vec<RoundedConvexShape> = board
+            .mechanical_holes
+            .iter()
+            .map(hole_shape)
+            .chain(board.mechanical_slots.iter().map(slot_shape))
+            .collect();
         let mut clears_board_holes = true;
         'holes: for hole in &holes {
             for track in &geometry.tracks {
@@ -2188,9 +2192,9 @@ mod macro_cache_tests {
         assert!(legal(10.0, 20.0 - 1.3 - clearance - 0.05));
         // A slot counts the same.
         let mut slotted = fixture();
-        slotted.mechanical_slots.push(
-            copper_physical::MechanicalSlot::new("S", pt(14.0, 20.0), pt(18.0, 20.0), mm(1.0)).unwrap(),
-        );
+        slotted
+            .mechanical_slots
+            .push(copper_physical::MechanicalSlot::new("S", pt(14.0, 20.0), pt(18.0, 20.0), mm(1.0)).unwrap());
         let checker = Checker::new(&slotted, Policy::default());
         assert!(checker.legal(&placement("A", "test/one-pad", 10.0, 10.0), &held, None).unwrap());
         assert!(!checker.legal(&placement("A", "test/one-pad", 10.0, 20.0), &held, None).unwrap());
