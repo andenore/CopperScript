@@ -329,6 +329,20 @@ pub fn segment_in_polygon(start: Point, end: Point, polygon: &[Point]) -> bool {
     if !point_in_polygon(start, polygon) || !point_in_polygon(end, polygon) {
         return false;
     }
+    // A segment that no edge touches stays on its start's side of the
+    // boundary, so it is inside. This is the usual case and needs integer
+    // orientation tests only; the cuts below cost rational arithmetic per
+    // edge, which dominated pin access on boards with a nonconvex outline.
+    let count = polygon.len();
+    if (0..count).all(|i| !segments_intersect(start, end, polygon[i], polygon[(i + 1) % count])) {
+        return true;
+    }
+    segment_in_polygon_by_cuts(start, end, polygon)
+}
+
+/// `segment_in_polygon` for endpoints already known to be inside: cut the
+/// segment where it meets the boundary and test each piece's midpoint.
+fn segment_in_polygon_by_cuts(start: Point, end: Point, polygon: &[Point]) -> bool {
     let count = polygon.len();
     let turns: Vec<i8> = (0..count)
         .map(|i| orientation(polygon[(i + count - 1) % count], polygon[i], polygon[(i + 1) % count]))
@@ -572,5 +586,66 @@ impl SpatialIndex {
         }
         result.sort_unstable();
         result
+    }
+}
+
+#[cfg(test)]
+mod segment_in_polygon_tests {
+    use super::*;
+
+    /// The answer by cuts alone, as before the edge-touch shortcut.
+    fn by_cuts(start: Point, end: Point, polygon: &[Point]) -> bool {
+        point_in_polygon(start, polygon)
+            && point_in_polygon(end, polygon)
+            && segment_in_polygon_by_cuts(start, end, polygon)
+    }
+
+    fn ring(points: &[(i64, i64)]) -> Vec<Point> {
+        points.iter().map(|&(x, y)| Point::new(x, y)).collect()
+    }
+
+    /// Every segment between points of a grid that includes the vertices, the
+    /// edges and both sides of them.
+    fn agrees_on_grid(polygon: &[Point], step: i64, size: i64) {
+        let points: Vec<Point> =
+            (0..=size).flat_map(|x| (0..=size).map(move |y| Point::new(x * step, y * step))).collect();
+        let (mut inside, mut total) = (0, 0);
+        for &start in &points {
+            for &end in &points {
+                let expected = by_cuts(start, end, polygon);
+                assert_eq!(segment_in_polygon(start, end, polygon), expected, "{start:?} -> {end:?}");
+                inside += usize::from(expected);
+                total += 1;
+            }
+        }
+        assert!(inside > 0 && inside < total, "the grid must exercise both answers");
+    }
+
+    #[test]
+    fn the_shortcut_agrees_with_the_cuts_on_a_nonconvex_outline() {
+        // An L, a notch that segments can cross or run along, and a spike.
+        let outline = ring(&[(0, 0), (8, 0), (8, 3), (5, 3), (5, 5), (8, 5), (8, 8), (4, 8), (3, 6), (2, 8), (0, 8)]);
+        agrees_on_grid(&outline, 1, 8);
+        // Off-lattice scale, so cuts fall between grid points.
+        let scaled: Vec<Point> = outline.iter().map(|p| Point::new(p.x_nm * 7, p.y_nm * 7)).collect();
+        agrees_on_grid(&scaled, 4, 14);
+    }
+
+    #[test]
+    fn the_shortcut_agrees_with_the_cuts_on_a_convex_outline() {
+        agrees_on_grid(&ring(&[(1, 1), (7, 1), (7, 7), (1, 7)]), 1, 8);
+    }
+
+    #[test]
+    fn a_segment_across_a_notch_is_outside_and_one_beside_it_is_inside() {
+        let outline = ring(&[(0, 0), (8, 0), (8, 3), (5, 3), (5, 5), (8, 5), (8, 8), (0, 8)]);
+        assert!(!segment_in_polygon(Point::new(7, 1), Point::new(7, 7), &outline));
+        assert!(segment_in_polygon(Point::new(4, 1), Point::new(4, 7), &outline));
+        // Along the notch's edge and through its corner: closed containment.
+        assert!(segment_in_polygon(Point::new(5, 1), Point::new(5, 7), &outline));
+        assert!(
+            segment_in_polygon(Point::new(2, 0), Point::new(8, 6), &outline)
+                == by_cuts(Point::new(2, 0), Point::new(8, 6), &outline)
+        );
     }
 }

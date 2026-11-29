@@ -664,16 +664,17 @@ pub fn route_global(
     };
     let wider = GlobalRouterOptions { pin_access_candidates: 4 * options.pin_access_candidates, ..options.clone() };
     // Pin access after terminal capacity registration, which can drop launches.
-    let registered_access = |graph: &Graph| -> Result<(Graph, AccessOptions)> {
+    let registered_access = |graph: &Graph, generated: AccessOptions| -> Result<(Graph, AccessOptions)> {
         let expand = |key: &(String, PadReference)| -> Result<Vec<PinAccess>> {
             let (name, pad) = key;
             let rule = rules.get(name);
             pin_access_candidates(board, graph, pad, name, &routing_layers(board, name, rule), rule, &clearance, &wider)
         };
-        register_terminal_capacity(board, graph, pin_access(graph)?, Some(&expand))
+        register_terminal_capacity(board, graph, generated, Some(&expand))
     };
+    // Pin access is a pure function of the graph: generate it once per graph.
     let generated_accesses = pin_access(&graph)?;
-    let (registered_graph, mut access_options) = registered_access(&graph)?;
+    let (registered_graph, mut access_options) = registered_access(&graph, generated_accesses.clone())?;
     graph = registered_graph;
     if access_options.values().any(|choices| choices.is_empty()) {
         // A pad near a partial edge tile can be beyond reach of every node, or
@@ -682,7 +683,8 @@ pub fn route_global(
         // all have access keep their grid (and their routes).
         let strip_graph = build_graph(board, options, true)?;
         if (&strip_graph.xs, &strip_graph.ys) != (&graph.xs, &graph.ys) {
-            let (strip_graph, strip_access) = registered_access(&strip_graph)?;
+            let strip_generated = pin_access(&strip_graph)?;
+            let (strip_graph, strip_access) = registered_access(&strip_graph, strip_generated)?;
             let missing = |access: &AccessOptions| access.values().filter(|choices| choices.is_empty()).count();
             if missing(&strip_access) < missing(&access_options) {
                 graph = strip_graph;
