@@ -295,6 +295,68 @@ fn courtyard_area(scene: &Scene, pose: &Placement) -> i128 {
     copper_physical::mechanical::signed_area_twice(&scene.rotated_courtyard(pose)).abs()
 }
 
+/// A channel's wiring as slots: its internal nets and hub pads with every
+/// pad named, except on a two-pad part, whose pads the repeat inference
+/// treats as interchangeable (`repeats`).
+fn wiring_signature(
+    scene: &Scene,
+    plan: &SetPlan,
+    channel: usize,
+) -> (Vec<Vec<(usize, String)>>, Vec<(usize, String)>) {
+    let members = &plan.channels[channel];
+    let two_pad: Vec<bool> = members
+        .iter()
+        .map(|member| {
+            let footprint =
+                scene.board.placements.iter().find(|pose| &pose.reference == member).map(|pose| &pose.footprint);
+            footprint
+                .and_then(|name| scene.board.footprints.get(name))
+                .is_some_and(|footprint| footprint.pads.len() == 2)
+        })
+        .collect();
+    let key = |(slot, pad): &(usize, String)| (*slot, if two_pad[*slot] { String::new() } else { pad.clone() });
+    let nets = channel_nets(scene, plan, channel);
+    let mut internal: Vec<Vec<(usize, String)>> = nets
+        .internal
+        .iter()
+        .map(|net| {
+            let mut pads: Vec<(usize, String)> = net.iter().map(key).collect();
+            pads.sort();
+            pads
+        })
+        .collect();
+    internal.sort();
+    let mut hub_pads: Vec<(usize, String)> = nets.hub_pads.iter().map(key).collect();
+    hub_pads.sort();
+    (internal, hub_pads)
+}
+
+/// The channels (members in slot order) whose wiring between slots is the
+/// most common one among `channels` (the earliest on a tie): their indices,
+/// ascending. Public for tests: inference rarely produces a mismatch itself.
+#[doc(hidden)]
+pub fn wiring_consistent_channels(scene: &Scene, channels: &[Vec<String>], anchor_slot: usize) -> Vec<usize> {
+    let plan = SetPlan {
+        set: 0,
+        channels: channels.to_vec(),
+        anchor_slot,
+        anchored: vec![false; channels.len()],
+        ineligible: 0,
+    };
+    let signatures: Vec<_> = (0..channels.len()).map(|channel| wiring_signature(scene, &plan, channel)).collect();
+    let count = |index: usize| signatures.iter().filter(|other| **other == signatures[index]).count();
+    let Some(reference) = (0..channels.len()).max_by_key(|index| (count(*index), std::cmp::Reverse(*index))) else {
+        return Vec::new();
+    };
+    (0..channels.len()).filter(|index| signatures[*index] == signatures[reference]).collect()
+}
+
+fn same_wiring<'a>(scene: &Scene, kept: Vec<&'a Vec<String>>, anchor_slot: usize) -> Vec<&'a Vec<String>> {
+    let channels: Vec<Vec<String>> = kept.iter().map(|members| (*members).clone()).collect();
+    let consistent = wiring_consistent_channels(scene, &channels, anchor_slot);
+    kept.into_iter().enumerate().filter(|(index, _)| consistent.contains(index)).map(|(_, members)| members).collect()
+}
+
 /// The eligible replica sets of the board, or none.
 fn set_plans(scene: &Scene, targets: &Poses, fixed: &Poses) -> Vec<SetPlan> {
     let repeats = scene.repeats();
@@ -339,6 +401,14 @@ fn set_plans(scene: &Scene, targets: &Poses, fixed: &Poses) -> Vec<SetPlan> {
                 fixed.contains_key(&members[anchor_slot]) || members.iter().all(|m| !fixed.contains_key(m))
             })
             .collect();
+        if kept.len() < MIN_REPLICAS {
+            continue;
+        }
+        // The slot correspondence (class, then reference order) is inferred,
+        // not proven: keep only the channels whose wiring between slots is
+        // the same as most of the set's, so that a copy of the prototype is
+        // a copy of the same circuit.
+        let kept = same_wiring(scene, kept, anchor_slot);
         if kept.len() < MIN_REPLICAS {
             continue;
         }

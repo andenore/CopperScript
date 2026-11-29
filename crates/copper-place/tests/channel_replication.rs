@@ -268,6 +268,21 @@ fn every_anchored_channel_with_another_fixed_member_still_plans() {
 }
 
 #[test]
+fn a_channel_wired_differently_between_its_slots_is_no_copy_site() {
+    // The slot correspondence is inferred. With the gate resistor and the
+    // pull-down of channel 2 in each other's slots, slot for slot it is a
+    // different circuit from the others and must not take their arrangement.
+    let board = channels(4, false);
+    let options = options();
+    let scene = Scene::new(&board, options.policy());
+    let slots = |k: usize| vec![format!("J{k}"), format!("Q{k}"), format!("RG{k}"), format!("RPD{k}")];
+    let mut listed: Vec<Vec<String>> = (1..=4).map(slots).collect();
+    assert_eq!(copper_place::replication::wiring_consistent_channels(&scene, &listed, 0), vec![0, 1, 2, 3]);
+    listed[1].swap(2, 3);
+    assert_eq!(copper_place::replication::wiring_consistent_channels(&scene, &listed, 0), vec![0, 2, 3]);
+}
+
+#[test]
 fn replication_is_deterministic() {
     let board = channels(6, true);
     let options = PlannerOptions { seed_count: Some(2), candidate_count: 2, ..options() };

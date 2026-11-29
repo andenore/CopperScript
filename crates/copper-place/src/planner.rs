@@ -400,15 +400,35 @@ fn seed_outcome(
             _ => 0,
         };
         let failed = !matches!(outcome, SeedOutcome::Candidate { .. });
-        if !report.members.is_empty() && (failed || attributable > 0) {
+        // A net over its length budget is a hard term of the final ranking
+        // too (`quality_vector`), so it also asks for the comparison, beyond
+        // the band that makes two escape deficits a tie: a micrometre of
+        // estimated excess is no reason to give up a whole set of copies.
+        let over_budget = matches!(&outcome, SeedOutcome::Candidate { metrics, .. } if metrics.length_budget_excess_nm >= ESCAPE_TIE_NM);
+        if !report.members.is_empty() && (failed || attributable > 0 || over_budget) {
             scene.progress("channel_replication_check");
             let (plain, _) = run_seed(scene, placements, &continuous, options, spacing, seed, false)?;
             let reason = match (&outcome, &plain) {
                 (SeedOutcome::Candidate { metrics: kept, .. }, SeedOutcome::Candidate { metrics: other, .. }) => {
-                    let hard = |m: &PlacementMetrics| [m.constraint_penalty_nm, m.escape_channel_deficit_nm];
+                    // The first two terms of the final ranking: constraint
+                    // penalty with length-budget excess, then escape deficit.
+                    let hard = |m: &PlacementMetrics| {
+                        [m.constraint_penalty_nm + m.length_budget_excess_nm, m.escape_channel_deficit_nm]
+                    };
                     let (a, b) = (hard(other), hard(kept));
-                    let better = a[0] < b[0] || (a[0] == b[0] && b[1] - a[1] >= ESCAPE_TIE_NM);
-                    better.then(|| format!("escape deficit {} nm replicated against {} nm unreplicated", b[1], a[1]))
+                    if a[0] < b[0]
+                        && (other.constraint_penalty_nm < kept.constraint_penalty_nm || b[0] - a[0] >= ESCAPE_TIE_NM)
+                    {
+                        Some(format!(
+                            "constraint penalty and length-budget excess {} nm replicated against {} nm unreplicated",
+                            b[0], a[0]
+                        ))
+                    } else {
+                        let tied = other.constraint_penalty_nm == kept.constraint_penalty_nm
+                            && (b[0] - a[0]).abs() < ESCAPE_TIE_NM;
+                        (tied && b[1] - a[1] >= ESCAPE_TIE_NM)
+                            .then(|| format!("escape deficit {} nm replicated against {} nm unreplicated", b[1], a[1]))
+                    }
                 }
                 (_, SeedOutcome::Candidate { .. }) => Some("the replicated seed found no legal candidate".to_owned()),
                 _ => None,
