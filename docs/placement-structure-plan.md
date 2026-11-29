@@ -1294,6 +1294,51 @@ over the routing capacity of a side) was looked at, not built: it is
 seed-independent, but CopperLightgun's 0.33 is barely above `bysse_b`'s
 0.26.
 
+### Net-width weighting (not adopted) and macro copper legality
+
+Measured 2026-11-28 and 2026-11-29 on scratch copies of CopperLightgun's
+current source (`ec83cb9`), each a full `copper build --verify native`.
+
+Tried and dropped: a net's pull in the placer scaled by its declared track
+width (wide nets pull harder in the seed and the analytical pass, and the
+spreading moves their parts less), meant to keep the 1 mm coil path short
+when the spreading opens the RECOIL area. It routed longer and closed no
+net:
+
+| Source | Binary | Copper | Vias | Open ordinary nets |
+| --- | --- | --- | --- | --- |
+| unchanged | `98ebdcd1` | 5705 mm | 585 | `PWR/LOGIC_L2`, `V3V3` |
+| unchanged | net-width | 6741 mm | 627 | `IMU_SDA`, `RECOIL_REQUEST` |
+| `In2.Cu` freed | `98ebdcd1` | 4254 mm | 440 | `RECOIL/COIL_SUPPLY` |
+| `In2.Cu` freed | net-width | 5745 mm | 452 | `RECOIL/BOOST12` |
+
+The work is kept on the local branch `placement-net-width-attempt`
+(`a0e13b9b`) and is not part of this branch.
+
+The single open net with `In2.Cu` freed was not a placement problem. Pins
+5 and 6 of `U_EFUSE` (TPS25947, RPW0010A) are parallel 0.3 by 2.4 mm bars
+at 0.5 mm pitch that can only be left at their ends, and the source rule
+`breakout_width = 0.3mm; breakout_length = 0.5mm` under `width = 1mm` does
+not leave room for the 1 mm track to start: it needs about 0.475 mm beyond
+the bar end before it clears the neighbouring bar. With
+`breakout_length = 1mm` on `RECOIL/BOOST12` and `RECOIL/COIL_SUPPLY` the
+build is clean on `98ebdcd1` and on `c42b9697`, with identical copper:
+exit code 0, routing and native DRC pass, 4201 mm, 2564 tracks, 416 vias,
+34 of 35 bypass connections verified, on the compact placement (the
+spreading strength stays 0 with the third signal layer).
+
+A router change that probed open space at full track width through the
+neck was also tried for this pad shape; the probe still reported open
+space and the copper did not change, so it is not adopted (it is on the
+same side branch). Why the search reaches only a few nodes from a bar pad
+while the open-space probe floods is not understood.
+
+Adopted (`c42b9697`): a hard-macro anchor is illegal when the macro's own
+tracks or vias would land on a mechanical hole, or inside another placed
+macro's protected region (and the reverse). Both were accepted by the
+placer and only rejected when the macro was materialised. The twelve
+ladder placements are byte-identical.
+
 ## Out of scope
 
 - Symmetry and common-centroid placement.
