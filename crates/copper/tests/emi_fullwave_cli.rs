@@ -199,3 +199,31 @@ fn a_single_mesh_run_says_so() {
         fullwave.get("flags").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
     assert!(flags.contains(&"single_mesh"), "{flags:?}");
 }
+
+/// A boost cell is no longer refused as unsupported: the model is built for it, and a one-second budget refuses it
+/// by its cost.
+#[test]
+fn a_boost_cell_is_modelled_not_refused_as_unsupported() {
+    let output = copper(&[
+        "emi-check",
+        "examples/emi_boost/board.copper",
+        "--allow-proxy-footprints",
+        "--fullwave",
+        "--fullwave-budget",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let Ok(Value::Object(report)) = copper_json::parse(&stdout(&output)) else { panic!("an object") };
+    let entry = report
+        .get("coverage")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|c| c.get("check").and_then(Value::as_str) == Some("EMI-FULLWAVE:U1"))
+        .expect("an EMI-FULLWAVE:U1 coverage entry");
+    assert_eq!(entry.get("status").and_then(Value::as_str), Some("failed"), "{entry:?}");
+    let detail = entry.get("detail").and_then(Value::as_str).unwrap();
+    assert!(detail.contains("budget allows") && detail.contains("cells"), "{detail}");
+}

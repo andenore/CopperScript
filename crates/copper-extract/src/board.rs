@@ -55,8 +55,10 @@ pub struct LoopPorts {
     pub legs: Vec<(usize, usize)>,
 }
 
-/// The port and shorts of a buck hot loop, as `copper-fullwave` places them: the port across the high-side switch
-/// (hot-supply pad to switch pad), the capacitor and the catch diode (or the low-side switch) shorted.
+/// The port and shorts of a buck or boost hot loop, as `copper-fullwave` places them: for a buck the port across the
+/// high-side switch (hot-supply pad to switch pad), the capacitor and the catch diode (or the low-side switch) shorted;
+/// for a boost with an external rectifier the port across the switch pad and the hot-return pad, the capacitor and the
+/// rectifier shorted, and for a synchronous one the layouts of `LoopPortLayout::standard`.
 pub fn loop_ports(input: &HotLoopInput) -> Result<LoopPorts, String> {
     let layout = input.peec_port_layout().map_err(|e| e.to_string())?;
     let mut pads = input.pads.clone();
@@ -77,9 +79,16 @@ pub fn loop_ports(input: &HotLoopInput) -> Result<LoopPorts, String> {
         .map(|c| match c.kind {
             ClosureKind::Capacitor => format!(
                 "{}capacitor {}",
-                if input.external_contour.is_some() { "selected " } else { "input " },
+                if input.external_contour.is_some() {
+                    "selected "
+                } else if input.topology == "boost" {
+                    "output "
+                } else {
+                    "input "
+                },
                 pads[c.terminals.0].0
             ),
+            ClosureKind::CatchDiode if input.topology == "boost" => format!("rectifier {}", pads[c.terminals.0].0),
             ClosureKind::CatchDiode => format!("catch diode {}", pads[c.terminals.0].0),
             ClosureKind::LowSideSwitch => "low-side switch (hot return to switch pad)".to_owned(),
         })
@@ -1185,7 +1194,11 @@ mod tests {
     use super::{LoopPorts, copper_drawing_shapes, hot_capacitor_return_pad};
 
     fn ports(pad_count: usize, switch_pad: bool) -> LoopPorts {
-        let layout = LoopPortLayout::buck("buck", LoopKind::Standard, pad_count, switch_pad).expect("buck layout");
+        topology_ports("buck", pad_count, switch_pad)
+    }
+
+    fn topology_ports(topology: &str, pad_count: usize, switch_pad: bool) -> LoopPorts {
+        let layout = LoopPortLayout::standard(topology, LoopKind::Standard, pad_count, switch_pad).expect("layout");
         let mut pads: Vec<(String, String)> = (0..pad_count).map(|k| (format!("P{k}"), "1".to_owned())).collect();
         if layout.append_switch_pad {
             pads.push(("U".to_owned(), "SW".to_owned()));
@@ -1210,6 +1223,22 @@ mod tests {
         // Without the switch pad, and the asynchronous loop with its catch diode: the last pad, as before.
         assert_eq!(hot_capacitor_return_pad(&ports(4, false)), 3);
         assert_eq!(hot_capacitor_return_pad(&ports(6, false)), 5);
+    }
+
+    #[test]
+    fn a_boost_loop_shorts_its_rectifier_and_capacitor_and_ports_across_the_switch() {
+        // Asynchronous boost: C.supply, D.rail side, D.switch side, switch pad, hot return, C.return.
+        let asynchronous = topology_ports("boost", 6, false);
+        assert_eq!(asynchronous.port, (3, 4));
+        assert_eq!(asynchronous.shorts, [(1, 2), (5, 0)]);
+        assert_eq!(hot_capacitor_return_pad(&asynchronous), 5);
+        // Synchronous boost: the switch pad appended after the capacitor's return pad, as for a buck.
+        let synchronous = topology_ports("boost", 4, true);
+        assert_eq!(synchronous.pads.len(), 5);
+        assert_eq!(synchronous.port, (1, 4));
+        assert_eq!(synchronous.shorts, [(4, 2), (3, 0)]);
+        assert_eq!(hot_capacitor_return_pad(&synchronous), 3);
+        assert_eq!(topology_ports("boost", 4, false).port, (1, 2));
     }
 
     #[test]

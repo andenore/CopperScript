@@ -1,4 +1,4 @@
-//! `copper emi-check --fullwave`: the region full-wave model of each buck cell's hot loop
+//! `copper emi-check --fullwave`: the region full-wave model of each buck or boost cell's hot loop
 //! (`copper-fullwave`), attached to the cell's `EMI-HOT-LOOP` finding as `measures.fullwave`
 //! and a `fullwave:` line, with an `EMI-FULLWAVE:<cell>` coverage entry. Never part of the default
 //! run: one solver run per cell takes tens of seconds to minutes.
@@ -258,19 +258,16 @@ pub fn apply(board: &PhysicalBoard, report: &mut EmiCheckReport, options: &Optio
             let name = id.key();
             Coverage { check: format!("EMI-FULLWAVE:{name}"), status, required: false, detail }
         };
-        // The elevated fixtures are an assumption of the external buck-boost network only; a buck loop runs with its
-        // standard fixture and says so.
-        let heights_note = (options.capacitor_height_mm.is_some() || options.source_height_mm.is_some()).then_some(
-            "; --fullwave-capacitor-height and --fullwave-source-height apply only to the external buck-boost network: this buck loop used its standard fixture",
-        );
-        if id.kind != LoopKind::Standard || !(topology == "buck" || topology.is_empty()) {
-            new_coverage.push(key(
-                CoverageStatus::Unsupported,
-                format!(
-                    "the full-wave hot-loop extraction is defined for buck cells (asynchronous and synchronous); this loop belongs to a {} cell",
-                    if topology.is_empty() { "cell of unknown topology".to_owned() } else { topology.clone() }
-                ),
-            ));
+        // The elevated fixtures are an assumption of the external buck-boost network only; a buck or boost loop runs
+        // with its standard fixture and says so.
+        let heights_note = (options.capacitor_height_mm.is_some() || options.source_height_mm.is_some()).then(|| {
+            format!(
+                "; --fullwave-capacitor-height and --fullwave-source-height apply only to the external buck-boost network: this {} loop used its standard fixture",
+                if topology == "boost" { "boost" } else { "buck" }
+            )
+        });
+        if id.kind != LoopKind::Standard || !supported_topology(&topology) {
+            new_coverage.push(key(CoverageStatus::Unsupported, unsupported_message(&topology)));
             continue;
         }
         let input = match HotLoopInput::from_finding(finding, &topology) {
@@ -314,7 +311,7 @@ pub fn apply(board: &PhysicalBoard, report: &mut EmiCheckReport, options: &Optio
                         text_line(&result),
                         result.port,
                         result.notes.join("; "),
-                        heights_note.unwrap_or("")
+                        heights_note.as_deref().unwrap_or("")
                     ),
                 ));
             }
@@ -339,6 +336,20 @@ pub fn apply(board: &PhysicalBoard, report: &mut EmiCheckReport, options: &Optio
         );
     }
     report.coverage.extend(new_coverage);
+}
+
+/// The topologies of a standard hot loop the full-wave model is defined for: buck (asynchronous and synchronous, and a
+/// cell of unknown topology, which `emi-check` treats as a buck) and boost (asynchronous and synchronous).
+pub fn supported_topology(topology: &str) -> bool {
+    matches!(topology, "buck" | "boost" | "")
+}
+
+/// The coverage detail of a loop the full-wave model is not defined for.
+pub fn unsupported_message(topology: &str) -> String {
+    format!(
+        "the full-wave hot-loop extraction is defined for buck and boost cells (asynchronous and synchronous); this loop belongs to a {} cell",
+        if topology.is_empty() { "cell of unknown topology".to_owned() } else { topology.to_owned() }
+    )
 }
 
 /// External networks use native validated geometry and their own report contract;
@@ -630,6 +641,18 @@ fn attach(finding: &mut EmiFinding, result: &HotLoopResult) {
 mod tests {
     use super::*;
     use copper_fullwave::hotloop::HotLoopStatus;
+
+    #[test]
+    fn the_full_wave_model_is_defined_for_buck_and_boost_cells_only() {
+        for topology in ["buck", "boost", ""] {
+            assert!(supported_topology(topology), "{topology:?}");
+        }
+        for topology in ["buck_boost", "inverting", "flyback"] {
+            assert!(!supported_topology(topology), "{topology:?}");
+            let message = unsupported_message(topology);
+            assert!(message.contains("buck and boost cells") && message.contains(topology), "{message}");
+        }
+    }
 
     fn result(record_failed: bool, difference: Option<f64>) -> HotLoopResult {
         let (sensitivity, unavailable) = copper_fullwave::hotloop::mesh_sensitivity(difference, record_failed);

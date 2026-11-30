@@ -1,4 +1,4 @@
-//! The hot loop of a buck cell as a full-wave problem.
+//! The hot loop of a buck or boost cell as a full-wave problem.
 //!
 //! Given an `EMI-HOT-LOOP` finding of `copper emi-check` (the loop's pads in
 //! order, the nets, the closed-form inductance and, on a routed board, which
@@ -19,7 +19,15 @@
 //! The inductance seen at the port is then the loop's partial inductance
 //! without the switch, the capacitor and the diode (their ESL and the
 //! package are not included), the quantity `emi-check` computes from the
-//! pad-centre polygon. Other topologies return `Error::NotSupported`.
+//! pad-centre polygon.
+//!
+//! A boost cell's hot supply is the output rail and its loop runs output
+//! capacitor, output pin, rectifier, switch node, low-side switch, power
+//! ground, capacitor. With an external rectifier (loop `C.supply, D.rail side,
+//! D.switch side, switch pad, hot return, C.return`) the port is across the
+//! switch pad and the hot-return pad, and the rectifier and the capacitor are
+//! shorted; a synchronous boost has the four-pad loop of a synchronous buck
+//! and the same ports. Other topologies return `Error::NotSupported`.
 
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -69,7 +77,8 @@ pub struct HotLoopInput {
     /// The loop polygon of the finding, millimetres.
     pub polygon_mm: Vec<[f64; 2]>,
     /// The controller's switch-node pad nearest the hot supply pad, for a synchronous cell
-    /// (the finding's pad sequence of a four-pad loop does not contain it).
+    /// (the finding's pad sequence of a four-pad loop does not contain it). For a boost the hot
+    /// supply pad is the output pin, so this is the switch pad nearest the output pin.
     pub switch_pad: Option<(String, String)>,
     /// Validated identity/contact metadata for the PEEC-only external PCB contour.
     pub external_contour: Option<ExternalContour>,
@@ -87,7 +96,7 @@ fn number(v: &Value) -> Option<f64> {
 
 impl HotLoopInput {
     /// Read the finding's measures. `topology` is the cell's topology
-    /// (`buck`, or empty for an unknown one, which `emi-check` treats as a buck).
+    /// (`buck` or `boost`, or empty for an unknown one, which `emi-check` treats as a buck).
     pub fn from_finding(finding: &EmiFinding, topology: &str) -> Result<HotLoopInput> {
         let measures = &finding.measures;
         let bad = |what: &str| Error::Invalid(format!("EMI-HOT-LOOP finding: {what}"));
@@ -174,12 +183,12 @@ impl HotLoopInput {
     }
 
     /// One topology/closure definition for PEEC and full wave. Named loops must never
-    /// acquire buck ports merely because their screening contours also have four pads.
+    /// acquire buck or boost ports merely because their screening contours also have four pads.
     pub fn port_layout(&self) -> Result<LoopPortLayout> {
         if self.labels.len() != self.pads.len() {
             return Err(Error::Invalid("hot-loop pads and labels have different lengths".to_owned()));
         }
-        LoopPortLayout::buck(&self.topology, self.loop_kind, self.pads.len(), self.switch_pad.is_some())
+        LoopPortLayout::standard(&self.topology, self.loop_kind, self.pads.len(), self.switch_pad.is_some())
             .map_err(Error::NotSupported)
     }
 
@@ -420,6 +429,20 @@ fn invalid(m: &str) -> Error {
     Error::Invalid(m.to_owned())
 }
 
+/// What a boost cell's loop and port mean: the hot supply is the output rail, not the input.
+pub fn boost_note(layout: &LoopPortLayout) -> String {
+    format!(
+        "boost cell: the loop is the output capacitor, the output pin, the rectifier, the switch node, the low-side switch and the power ground, carried by the output rail; the port is {}; the mesh sensitivity floor was measured on a buck loop, not a boost",
+        if layout.append_switch_pad {
+            "across the output pin and the switch pad, the low-side switch shorted"
+        } else if layout.closures.len() == 2 {
+            "across the switch pad and the hot-return pad, the rectifier shorted"
+        } else {
+            "across the output pin and the hot-return pad"
+        }
+    )
+}
+
 /// The region of the hot loop: window, nets, bridges, added traces and the port.
 pub fn hot_loop_spec(
     board: &PhysicalBoard,
@@ -427,6 +450,7 @@ pub fn hot_loop_spec(
     options: &HotLoopOptions,
 ) -> Result<(RegionSpec, Vec<String>)> {
     let layout = input.port_layout()?;
+    let boost = (input.topology == "boost").then(|| boost_note(&layout));
     let n = input.pads.len();
     let mut pad_ids: Vec<(String, String)> = input.pads.clone();
     if layout.append_switch_pad {
@@ -560,6 +584,7 @@ pub fn hot_loop_spec(
         ));
     }
     let _ = nm_to_mm(0);
+    notes.extend(boost);
     Ok((spec, notes))
 }
 

@@ -748,8 +748,9 @@ No accuracy is stated for an absolute level: the estimators are checked against 
 calculations and published closed forms, not against measurements. Margins are screening
 margins and never pass/fail.
 
-`copper emi-check BOARD [--run RUN] --extract` adds, per buck cell, the hot-loop interconnect impedance from a
-quasi-static extraction of the real filled copper beside the closed form (section 13).
+`copper emi-check BOARD [--run RUN] --extract` adds, per buck or boost cell, the hot-loop interconnect impedance from a
+quasi-static extraction of the real filled copper beside the closed form (section 13); `--fullwave` adds the full-wave
+hot-loop inductance of the same cells (section 11). Other topologies stay coverage `unsupported` there.
 
 Not implemented from the original plan: the routed-board reader for a
 `.kicad_pcb` (see `--run` above), traced copper beyond the hot loop (switch
@@ -1422,7 +1423,7 @@ sensitivities ("Cross-check against the extraction").
 port, the others terminated in their reference impedance) and return Z, S and
 Touchstone text. `describe()` states the mesh, the cost estimate, the flags and
 every approximation before anything runs. `hotloop::extract_hot_loop` builds
-the region of a buck cell's hot loop from its `EMI-HOT-LOOP` finding and
+the region of a buck or boost cell's hot loop from its `EMI-HOT-LOOP` finding and
 returns the loop inductance, from two meshes when the budget allows;
 `copper emi-check --fullwave` attaches it to the finding (see the language
 reference).
@@ -1486,6 +1487,21 @@ on one layer.
   PEC posts at the pads (flag `port_strap_in_air`): the package's lead frame, with the port in its middle.
   The bias is then larger and less certain; the closed form uses the bars at that height over the plane
   (the posts are not in the estimate).
+- *Boost.* The hot supply of a boost is its output rail, and the loop is the output capacitor, the output pin, the
+  rectifier (a diode or the synchronous switch), the switch node, the low-side switch, the power ground and the capacitor.
+  A synchronous boost has the finding's four-pad loop of a synchronous buck (capacitor, hot supply = the output pin, hot
+  return, capacitor) and the same ports: with the switch pad found by `copper emi-check` (the controller's pad on a switch
+  net nearest the output pin) the port is across the output pin and the switch pad and the low-side switch is a bridge
+  from the switch pad to the hot return pad; without it the port is across the output pin and the hot return pad. A boost
+  with an external rectifier has the six-pad loop `C.supply, D.rail side, D.switch side, switch pad, hot return,
+  C.return`: the port is across the switch pad and the hot-return pad (the controller's switch), and the rectifier and
+  the capacitor are bridges. These are not the buck's indices (the buck's port is pads 1 and 2 and its diode pads 3 and
+  4; the boost's port is pads 3 and 4 and its rectifier pads 1 and 2); `LoopPortLayout::standard` holds both. The
+  mesh sensitivity floor was measured on a buck loop and is not re-measured for a boost; the result's notes say so.
+  The synchronous boost layout is run by the PEEC extraction on `examples/emi_boost` and on the routed TPS61088 of the
+  CopperLightgun board (1.80 / 1.38 / 1.35 nH at 1 / 10 / 100 MHz against a closed form of 3.31 nH, status
+  `indicative`); the full-wave model of a boost loop is built and tested without the solver on synthetic boards, and on
+  the Lightgun board only up to the cost estimate (774 s, over a 600 s budget).
 - *Synchronous buck.* The finding's four-pad loop (capacitor, hot supply, hot return,
   capacitor) does not name the switch node; `copper emi-check` looks up the controller's pad on a
   switch net nearest the hot supply pad. With it, the port is across the high-side switch (hot supply
@@ -2126,6 +2142,9 @@ Observed with `copper emi-check` (phase 1):
 - `examples/emi_buck`: annotated asynchronous buck with fixed placements and
   proxy footprints; the reference board of the tests
   (`crates/copper-drc/tests/emi_check.rs`).
+- `examples/emi_boost`: a TPS61088-style synchronous boost with integrated switches (hot supply = the output pin
+  `VOUT`, switch `SW`, hot return `GND`), fixed placements and proxy footprints; the board of the `--extract` and
+  `--fullwave` tests for boost cells.
 - `examples/emi_buck_boost`: a TPS63020-style four-switch buck-boost with
   `L1`/`L2`, `VIN`, `VOUT` and `PGND`, giving an input loop and an output loop.
 - `examples/tps62130a_macro`: one inferred cell (the part declares no
@@ -2325,7 +2344,12 @@ meshes: the finest that fits the budget, and two coarser ones with pitches 1.5 a
 The port, the pads and the closures are those of `copper-fullwave`'s hot-loop model (section 11), so the numbers can be
 read beside the closed form and the full-wave value. **Port:** across the high-side switch (hot-supply pad to switch pad
 for an asynchronous buck; for a synchronous one the hot-supply pad to the controller's switch pad, the low-side switch
-being a closure). **Closures:** the capacitor and the catch diode (or low-side switch) are copper bars from pad edge to pad
+being a closure). For a **boost** cell (the hot supply is the output pin; synchronous and asynchronous) a synchronous one has the same port and closure (output pin to switch pad, the low-side switch a
+closure), and one with an external rectifier has the port across the switch pad and the hot-return pad with the
+rectifier and the capacitor as closures. The extraction of a boost cell is the hot loop alone: its other output
+capacitors get no port, `EMI-CONDUCTED` is `not_applicable` for it and nothing of the extraction is substituted there
+(`not_used_in_conducted` says so, flag `boost_cell`); the passive interconnect inductance and resistance of the loop
+do not depend on the topology, what the buck conducted model does with them does. **Closures:** the capacitor and the catch diode (or low-side switch) are copper bars from pad edge to pad
 edge along the line of the pad centres (width: the smaller pad dimension clamped to 0.2 to 1 mm, the bar the closed form
 draws across the body), of the net of one pad and joined to the other pad by a contact 10 um deep. A contact is the equipotential
 merge of the nodes of the bar's end face and of the pad's copper next to it (FastHenry's `.equiv`). **The switch** is

@@ -482,3 +482,120 @@ fn the_filter_example_keeps_the_estimate_for_a_supply_side_capacitor_and_says_wh
         .expect("CUP branch");
     assert_eq!(cup.get("connection_source").and_then(Value::as_str), Some("estimated"));
 }
+
+const BOOST_BOARD: &str = "examples/emi_boost/board.copper";
+
+fn numbers(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| match v {
+            Value::Float(f) => *f,
+            Value::Int(i) => i.to_string().parse().unwrap(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+fn coverage_entry<'a>(report: &'a copper_json::Object, check: &str) -> &'a copper_json::Object {
+    report
+        .get("coverage")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|c| c.get("check").and_then(Value::as_str) == Some(check))
+        .unwrap_or_else(|| panic!("no coverage entry {check}"))
+}
+
+/// A synchronous boost (integrated switches: the loop is the output capacitor, the output pin, the power ground)
+/// is extracted: a finite positive inductance within a factor of two of the closed form at every frequency, the
+/// port across the output pin and the switch pad, and nothing fed into the buck-only conducted model.
+#[test]
+fn a_synchronous_boost_is_extracted_without_touching_the_conducted_model() {
+    let output = copper(&[
+        "emi-check",
+        BOOST_BOARD,
+        "--allow-proxy-footprints",
+        "--extract",
+        "--extract-budget",
+        "3000",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let Ok(Value::Object(report)) = copper_json::parse(&stdout(&output)) else { panic!("an object") };
+    let entry = coverage_entry(&report, "EMI-EXTRACT:U1");
+    assert_eq!(entry.get("status").and_then(Value::as_str), Some("executed"), "{entry:?}");
+    let detail = entry.get("detail").and_then(Value::as_str).unwrap();
+    assert!(detail.contains("port: hot supply U1.1 to switch U1.2"), "{detail}");
+    assert!(detail.contains("low-side switch") && detail.contains("output capacitor COUT shorted"), "{detail}");
+    let measures = hot_loop(&report).get("measures").and_then(Value::as_object).unwrap();
+    let closed = numbers(&Value::Array(vec![measures.get("loop_inductance_nh").unwrap().clone()]))[0];
+    assert!(closed.is_finite() && closed > 0.0, "{closed}");
+    let extract = hot_loop_extract(&report);
+    let inductance = numbers(extract.get("inductance_nh").unwrap());
+    assert_eq!(inductance.len(), 3);
+    for l in &inductance {
+        assert!(l.is_finite() && *l > 0.0, "{inductance:?}");
+        assert!(*l > closed / 2.0 && *l < closed * 2.0, "{inductance:?} against the closed form {closed}");
+    }
+    assert!(numbers(extract.get("resistance_mohm").unwrap()).iter().all(|r| r.is_finite() && *r > 0.0));
+    let flags: Vec<&str> =
+        extract.get("flags").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(flags.contains(&"boost_cell"), "{flags:?}");
+    assert!(extract.get("not_used_in_conducted").and_then(Value::as_str).unwrap().contains("buck model"));
+    // The boost's conducted coverage stays not applicable; nothing of the extraction reaches it.
+    assert_eq!(
+        coverage_entry(&report, "EMI-CONDUCTED:U1").get("status").and_then(Value::as_str),
+        Some("not_applicable")
+    );
+    assert!(!stdout(&output).contains("extracted_connection"));
+}
+
+/// A boost with an external rectifier: the six-pad loop, the port across the switch pad and the hot-return pad.
+#[test]
+fn an_asynchronous_boost_is_extracted_with_the_rectifier_shorted() {
+    let dir = std::env::temp_dir().join(format!("copper-emi-extract-boost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let source = workspace().join("examples");
+    for entry in std::fs::read_dir(source.join("emi_boost/parts")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.join("parts").join(entry.file_name())).unwrap();
+    }
+    std::fs::copy(source.join("emi_buck/parts/diode.copper"), dir.join("parts/diode.copper")).unwrap();
+    let mut board = std::fs::read_to_string(source.join("emi_boost/board.copper")).unwrap();
+    for (from, to) in [
+        ("    component R1:", "    component D1: p.Diode { footprint = \"SOD-123\"; }\n    component R1:"),
+        ("net SW { U1.SW; L1.B; }", "net SW { U1.SW; L1.B; D1.A; }"),
+        ("net VOUT { U1.VOUT; COUT.A;", "net VOUT { U1.VOUT; D1.K; COUT.A;"),
+        (
+            "    constraint fixed_placement(R1)",
+            "    constraint fixed_placement(D1) { x = 24mm; y = 34mm; rotation = 0; }\n    constraint fixed_placement(R1)",
+        ),
+    ] {
+        assert!(board.contains(from), "the example has no {from:?}");
+        board = board.replace(from, to);
+    }
+    std::fs::write(dir.join("board.copper"), board).unwrap();
+    let path = dir.join("board.copper").to_string_lossy().into_owned();
+    let output =
+        copper(&["emi-check", &path, "--allow-proxy-footprints", "--extract", "--extract-budget", "3000", "--json"]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    let Ok(Value::Object(report)) = copper_json::parse(&stdout(&output)) else { panic!("an object") };
+    let measures = hot_loop(&report).get("measures").and_then(Value::as_object).unwrap();
+    let sequence: Vec<&str> =
+        measures.get("pad_sequence").and_then(Value::as_array).unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(sequence.len(), 6, "{sequence:?}");
+    let entry = coverage_entry(&report, "EMI-EXTRACT:U1");
+    assert_eq!(entry.get("status").and_then(Value::as_str), Some("executed"), "{entry:?}");
+    let detail = entry.get("detail").and_then(Value::as_str).unwrap();
+    assert!(
+        detail.contains("port: switch U1.2 to hot return U1.3; rectifier D1 shorted, output capacitor COUT shorted"),
+        "{detail}"
+    );
+    let inductance = numbers(hot_loop_extract(&report).get("inductance_nh").unwrap());
+    assert!(inductance.iter().all(|l| l.is_finite() && *l > 0.0), "{inductance:?}");
+}

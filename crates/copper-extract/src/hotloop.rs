@@ -571,6 +571,13 @@ pub fn extract_hot_loop_with_progress(
     if input.external_contour.is_some() {
         notes.push("external native loop tracks retain width-based resolution; local topology defects refine to a 25 um requested cell floor, including neighbouring copper; three pitches use 1:2:4 with decreasing width resolution (default 4/3/2 cells); all matrix convergence limits are unchanged".to_owned());
     }
+    if input.topology == "boost" {
+        flags.push("boost_cell".to_owned());
+        notes.push(
+            "boost cell: the loop is the output capacitor, the output pin, the rectifier, the switch node, the low-side switch and the power ground, carried by the output rail (the hot supply of a boost is its output, not its input); the interconnect impedance is passive and topology-independent, and it is not used in any conducted prediction"
+                .to_owned(),
+        );
+    }
     for u in &unconnected {
         notes.push(format!(
             "capacitor {}: no copper joins pad(s) {} to the hot capacitor's pad on the same net, so it gets no port and no bar: its connection inductance stays the estimate",

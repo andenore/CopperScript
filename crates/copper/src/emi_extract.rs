@@ -1,4 +1,4 @@
-//! `copper emi-check --extract`: the quasi-static partial-element extraction of each buck cell's hot loop
+//! `copper emi-check --extract`: the quasi-static partial-element extraction of each buck or boost cell's hot loop
 //! (`copper-extract`) from the real filled copper, attached to the cell's `EMI-HOT-LOOP` finding as
 //! `measures.extract` and an `extract:` line, with an `EMI-EXTRACT:<cell>` coverage entry. Never part of the default
 //! run: it fills the board's zones and solves a dense system, which takes seconds to minutes.
@@ -694,14 +694,8 @@ pub fn apply(
             Coverage { check: format!("EMI-EXTRACT:{name}"), status, required: false, detail }
         };
         let external = topology == "buck_boost" && id.kind != LoopKind::Standard;
-        if !external && (id.kind != LoopKind::Standard || !(topology == "buck" || topology.is_empty())) {
-            new_coverage.push(key(
-                CoverageStatus::Unsupported,
-                format!(
-                    "the hot-loop extraction is defined for buck cells (asynchronous and synchronous); this loop belongs to a {} cell",
-                    if topology.is_empty() { "cell of unknown topology".to_owned() } else { topology.clone() }
-                ),
-            ));
+        if !external && (id.kind != LoopKind::Standard || !supported_topology(&topology)) {
+            new_coverage.push(key(CoverageStatus::Unsupported, unsupported_message(&topology)));
             continue;
         }
         let mut input = match HotLoopInput::from_finding(finding, &topology) {
@@ -816,7 +810,8 @@ pub fn apply(
             })
             .unwrap_or_default();
         let mut hot_cell = hot.clone();
-        if !external {
+        // The other capacitors' ports exist for the conducted model's connection inductances, which is a buck model.
+        if !external && topology != "boost" {
             hot_cell.board.capacitor_ports = others;
         }
         if external {
@@ -958,6 +953,20 @@ pub fn apply(
     maps
 }
 
+/// The topologies of a standard hot loop the extraction is defined for: buck (asynchronous and synchronous, and a
+/// cell of unknown topology, which `emi-check` treats as a buck) and boost (asynchronous and synchronous).
+pub fn supported_topology(topology: &str) -> bool {
+    matches!(topology, "buck" | "boost" | "")
+}
+
+/// The coverage detail of a loop the extraction is not defined for.
+pub fn unsupported_message(topology: &str) -> String {
+    format!(
+        "the hot-loop extraction is defined for buck and boost cells (asynchronous and synchronous); this loop belongs to a {} cell",
+        if topology.is_empty() { "cell of unknown topology".to_owned() } else { topology.to_owned() }
+    )
+}
+
 /// The inductance matrix of a cell's input network from the finest mesh at the second frequency (10 MHz), when it
 /// can be the inductance matrix of coupled inductors: symmetric, positive definite.
 #[allow(clippy::needless_range_loop)]
@@ -967,6 +976,9 @@ fn connections_of(cell: &str, result: &HotLoopExtraction) -> Option<ExtractedCon
 
 /// Why the extraction's matrix is not used in `EMI-CONDUCTED` (`None`: it is used).
 fn not_used(result: &HotLoopExtraction) -> Option<String> {
+    if result.flags.iter().any(|f| f == "boost_cell") {
+        return Some("the conducted model is a buck model and a boost cell's EMI-CONDUCTED is not applicable: no connection inductance is substituted".to_owned());
+    }
     if result.flags.iter().any(|f| f == "external_rail_return_contour") {
         return Some("passive external contour only: no converter waveform, package termination or buck conducted-model substitution".to_owned());
     }
@@ -1100,6 +1112,30 @@ fn replace_conducted(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boost_extraction_is_never_used_in_the_buck_conducted_model_and_says_so() {
+        let mut result = extraction(false);
+        assert!(not_used(&result).is_none(), "a buck extraction of a sound mesh is used");
+        result.flags.push("boost_cell".to_owned());
+        let reason = not_used(&result).expect("a boost extraction is not used");
+        assert!(reason.contains("buck model") && reason.contains("not applicable"), "{reason}");
+        assert!(connections_of("U1", &result).is_none());
+        assert!(text_line(&result, None, None).contains("NOT used in EMI-CONDUCTED"));
+    }
+
+    #[test]
+    fn the_extraction_is_defined_for_buck_and_boost_cells_only() {
+        for topology in ["buck", "boost", ""] {
+            assert!(supported_topology(topology), "{topology:?}");
+        }
+        for topology in ["buck_boost", "inverting", "flyback", "charge_pump"] {
+            assert!(!supported_topology(topology), "{topology:?}");
+            let message = unsupported_message(topology);
+            assert!(message.contains("buck and boost cells") && message.contains(topology), "{message}");
+        }
+        assert!(unsupported_message("").contains("unknown topology"));
+    }
 
     fn extraction(single: bool) -> HotLoopExtraction {
         let mesh = |role, l: f64| copper_extract::hotloop::MeshRun {

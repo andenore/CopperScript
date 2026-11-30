@@ -374,10 +374,54 @@ impl ExternalContour {
 }
 
 impl LoopPortLayout {
+    /// The port and closures of a standard hot loop of `topology` (`buck` or `boost`), by the number of pads of the
+    /// finding's loop and whether the controller's switch pad is known.
+    pub fn standard(topology: &str, kind: LoopKind, pad_count: usize, switch_pad: bool) -> Result<Self, String> {
+        match topology {
+            "boost" if kind == LoopKind::Standard => Self::boost_loop(pad_count, switch_pad),
+            _ => Self::buck(topology, kind, pad_count, switch_pad),
+        }
+    }
+
+    /// A boost cell's loop: output capacitor, output pin, (the controller's switch or an external rectifier), switch node,
+    /// (the low-side switch), power ground, capacitor. The hot supply of a boost is the output rail.
+    ///
+    /// * Six pads, an external rectifier (`C.supply, D.rail side, D.switch side, switch pad, hot return, C.return`):
+    ///   the port is across the switch pad and the hot-return pad (the controller's low-side switch), the rectifier
+    ///   and the capacitor are shorted. The legs are the same pairs as the buck's six-pad loop.
+    /// * Four pads and the switch pad known (`C.supply, hot supply, hot return, C.return`, the switch pad appended): the
+    ///   port is across the output pin and the switch pad (the high-side, synchronous-rectifier switch), the low-side
+    ///   switch is shorted by a bar from the switch pad to the hot return, the capacitor is shorted.
+    /// * Four pads, no switch pad: the port is across the output pin and the hot-return pad, the capacitor shorted.
+    fn boost_loop(pad_count: usize, switch_pad: bool) -> Result<Self, String> {
+        let closure = |a, b, kind| LoopClosure { terminals: (a, b), kind };
+        match pad_count {
+            6 => Ok(Self {
+                port: (3, 4),
+                closures: vec![closure(1, 2, ClosureKind::CatchDiode), closure(5, 0, ClosureKind::Capacitor)],
+                legs: vec![(0, 1), (2, 3), (4, 5)],
+                append_switch_pad: false,
+            }),
+            4 if switch_pad => Ok(Self {
+                port: (1, 4),
+                closures: vec![closure(4, 2, ClosureKind::LowSideSwitch), closure(3, 0, ClosureKind::Capacitor)],
+                legs: vec![(0, 1), (2, 3)],
+                append_switch_pad: true,
+            }),
+            4 => Ok(Self {
+                port: (1, 2),
+                closures: vec![closure(3, 0, ClosureKind::Capacitor)],
+                legs: vec![(0, 1), (2, 3)],
+                append_switch_pad: false,
+            }),
+            n => Err(format!("a hot loop of {n} pads has no port definition (a boost loop has 4 or 6)")),
+        }
+    }
+
     pub fn buck(topology: &str, kind: LoopKind, pad_count: usize, switch_pad: bool) -> Result<Self, String> {
         if topology != "buck" || kind != LoopKind::Standard {
             return Err(format!(
-                "the {} loop of topology {topology:?} has no validated port definition; only standard buck loops are supported",
+                "the {} loop of topology {topology:?} has no validated port definition; only standard buck and boost loops are supported",
                 kind.value()
             ));
         }
@@ -547,5 +591,63 @@ impl ExternalNetwork {
             );
         }
         Value::Object(scope)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClosureKind, LoopKind, LoopPortLayout};
+
+    fn kinds(layout: &LoopPortLayout) -> Vec<(usize, usize, ClosureKind)> {
+        layout.closures.iter().map(|c| (c.terminals.0, c.terminals.1, c.kind)).collect()
+    }
+
+    #[test]
+    fn a_boost_with_an_external_rectifier_ports_across_the_switch_and_the_hot_return() {
+        // C.supply 0, D.rail side 1, D.switch side 2, switch pad 3, hot return 4, C.return 5.
+        let layout = LoopPortLayout::standard("boost", LoopKind::Standard, 6, false).expect("layout");
+        assert_eq!(layout.port, (3, 4));
+        assert_eq!(kinds(&layout), [(1, 2, ClosureKind::CatchDiode), (5, 0, ClosureKind::Capacitor)]);
+        assert_eq!(layout.legs, [(0, 1), (2, 3), (4, 5)]);
+        assert!(!layout.append_switch_pad);
+        // Not the buck's: its port is across the hot supply and the switch (1, 2) and its diode is pads 3 and 4.
+        let buck = LoopPortLayout::standard("buck", LoopKind::Standard, 6, false).expect("layout");
+        assert_eq!(buck.port, (1, 2));
+        assert_eq!(kinds(&buck), [(3, 4, ClosureKind::CatchDiode), (5, 0, ClosureKind::Capacitor)]);
+    }
+
+    #[test]
+    fn a_synchronous_boost_has_the_four_pad_ports_of_a_synchronous_buck() {
+        // C.supply 0, hot supply (the output pin) 1, hot return 2, C.return 3, the switch pad appended as 4.
+        let plain = LoopPortLayout::standard("boost", LoopKind::Standard, 4, false).expect("layout");
+        assert_eq!(plain.port, (1, 2));
+        assert_eq!(kinds(&plain), [(3, 0, ClosureKind::Capacitor)]);
+        assert!(!plain.append_switch_pad);
+        let switch = LoopPortLayout::standard("boost", LoopKind::Standard, 4, true).expect("layout");
+        assert_eq!(switch.port, (1, 4));
+        assert_eq!(kinds(&switch), [(4, 2, ClosureKind::LowSideSwitch), (3, 0, ClosureKind::Capacitor)]);
+        assert_eq!(switch.legs, [(0, 1), (2, 3)]);
+        assert!(switch.append_switch_pad);
+    }
+
+    #[test]
+    fn only_standard_buck_and_boost_loops_have_a_port_definition() {
+        for topology in ["buck", "boost"] {
+            for n in [2, 3, 5, 7] {
+                let Err(reason) = LoopPortLayout::standard(topology, LoopKind::Standard, n, false) else {
+                    panic!("{topology} with {n} pads");
+                };
+                assert!(reason.contains(topology) && reason.contains("4 or 6"), "{reason}");
+            }
+            for kind in [LoopKind::Input, LoopKind::Output] {
+                let Err(reason) = LoopPortLayout::standard(topology, kind, 4, false) else {
+                    panic!("{topology} {kind:?}")
+                };
+                assert!(reason.contains("no validated port definition"), "{reason}");
+            }
+        }
+        for topology in ["buck_boost", "inverting", "flyback", ""] {
+            assert!(LoopPortLayout::standard(topology, LoopKind::Standard, 4, false).is_err(), "{topology:?}");
+        }
     }
 }

@@ -177,9 +177,14 @@ fn routed_legs_get_no_straight_trace() {
 #[test]
 fn other_topologies_and_odd_loops_are_refused_clearly() {
     let board = buck_board();
-    let mut boost = input();
-    boost.topology = "boost".to_owned();
-    assert!(matches!(hot_loop_spec(&board, &boost, &HotLoopOptions::default()), Err(Error::NotSupported(_))));
+    for topology in ["inverting", "flyback", "buck_boost"] {
+        let mut other = input();
+        other.topology = topology.to_owned();
+        assert!(
+            matches!(hot_loop_spec(&board, &other, &HotLoopOptions::default()), Err(Error::NotSupported(_))),
+            "{topology}"
+        );
+    }
     let mut odd = input();
     odd.pads.pop();
     odd.labels.pop();
@@ -190,7 +195,7 @@ fn other_topologies_and_odd_loops_are_refused_clearly() {
 fn four_pad_named_loops_cannot_acquire_buck_ports() {
     let board = sync_board();
     for kind in [LoopKind::Input, LoopKind::Output] {
-        for topology in ["buck_boost", "buck"] {
+        for topology in ["buck_boost", "buck", "boost"] {
             let mut named = sync_input();
             named.loop_kind = kind;
             named.topology = topology.to_owned();
@@ -199,6 +204,101 @@ fn four_pad_named_loops_cannot_acquire_buck_ports() {
             };
             assert!(reason.contains("no validated port definition"), "{reason}");
         }
+    }
+}
+
+/// An asynchronous boost: COUT across the output rail (D1 cathode) and ground, D1 from the switch node to the
+/// output rail, U1 with the switch node (pad 1) and the power ground (pad 3) facing each other.
+fn boost_board() -> copper_pcb::board::PhysicalBoard {
+    let mut board = buck_board();
+    board.nets = vec![
+        PhysicalNet { name: "VOUT".to_owned(), pads: vec![reference("COUT", "2"), reference("D1", "1")] },
+        PhysicalNet { name: "SW".to_owned(), pads: vec![reference("U1", "1"), reference("D1", "2")] },
+        PhysicalNet { name: "GND".to_owned(), pads: vec![reference("COUT", "1"), reference("U1", "3")] },
+    ];
+    board.placements = vec![
+        place("U1", "U", 30 * MM, 30 * MM),
+        place("COUT", "P", 24 * MM, 28 * MM),
+        place("D1", "P", 24 * MM, 34 * MM),
+    ];
+    board
+}
+
+fn boost_input() -> HotLoopInput {
+    let mut input = input();
+    input.topology = "boost".to_owned();
+    input.capacitor = "COUT".to_owned();
+    input.pads = [("COUT", "2"), ("D1", "1"), ("D1", "2"), ("U1", "1"), ("U1", "3"), ("COUT", "1")]
+        .iter()
+        .map(|(c, p)| ((*c).to_owned(), (*p).to_owned()))
+        .collect();
+    input.labels = [
+        "COUT supply COUT.2",
+        "D1 rail side D1.1",
+        "D1 switch side D1.2",
+        "switch U1.1",
+        "hot return U1.3",
+        "COUT return COUT.1",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .collect();
+    input.nets = vec!["VOUT".to_owned(), "SW".to_owned(), "GND".to_owned()];
+    input
+}
+
+/// A boost with an external rectifier: the controller's switch is the port (switch pad to hot-return pad), the
+/// rectifier and the output capacitor are bridges, and the three legs are straight traces.
+#[test]
+fn an_asynchronous_boost_ports_across_the_switch_pad_and_the_hot_return_pad() {
+    let board = boost_board();
+    let (spec, notes) = hot_loop_spec(&board, &boost_input(), &HotLoopOptions::default()).expect("spec");
+    match &spec.ports[0].kind {
+        PortKind::Gap { from, to } => {
+            assert_eq!(*from, Terminal::pad("U1", "1"));
+            assert_eq!(*to, Terminal::pad("U1", "3"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let bridged: Vec<_> = spec.bridges.iter().map(|b| (b.a.label(), b.b.label())).collect();
+    assert_eq!(bridged, [("D1.1".to_owned(), "D1.2".to_owned()), ("COUT.1".to_owned(), "COUT.2".to_owned())]);
+    assert_eq!(spec.bridges.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["D1", "COUT"]);
+    assert_eq!(spec.extra_traces.len(), 3);
+    // Three straight legs and the note that names a boost's output rail and the buck-calibrated floor.
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    assert!(notes.last().unwrap().contains("boost cell") && notes.last().unwrap().contains("rectifier shorted"));
+    RegionModel::build(&board, &spec).expect("model");
+}
+
+/// A synchronous boost has the four-pad loop of a synchronous buck: the same ports, the supply pad being the output.
+#[test]
+fn a_synchronous_boost_gets_the_ports_of_the_four_pad_loop() {
+    let board = sync_board();
+    let mut input = sync_input();
+    input.topology = "boost".to_owned();
+    let (spec, notes) = hot_loop_spec(&board, &input, &HotLoopOptions::default()).expect("spec");
+    match &spec.ports[0].kind {
+        PortKind::Gap { from, to } => {
+            assert_eq!(*from, Terminal::pad("U1", "1"));
+            assert_eq!(*to, Terminal::pad("U1", "3"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(spec.bridges.len(), 2);
+    assert!(notes.last().unwrap().contains("output pin and the switch pad"), "{notes:?}");
+    input.switch_pad = None;
+    let (spec, _) = hot_loop_spec(&board, &input, &HotLoopOptions::default()).expect("spec");
+    match &spec.ports[0].kind {
+        PortKind::Gap { from, to } => {
+            assert_eq!((from.label(), to.label()), ("U1.1".to_owned(), "U1.2".to_owned()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(spec.bridges.len(), 1);
+    // A named (input or output) loop of a boost has no port definition.
+    for kind in [LoopKind::Input, LoopKind::Output] {
+        input.loop_kind = kind;
+        assert!(matches!(hot_loop_spec(&board, &input, &HotLoopOptions::default()), Err(Error::NotSupported(_))));
     }
 }
 
