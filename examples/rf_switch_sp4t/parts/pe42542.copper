@@ -1,0 +1,50 @@
+// pSemi PE42542 absorptive SP4T RF switch, 9 kHz to 18 GHz, 29-lead 4 x 4 mm LGA.
+// Data sheet DOC-12214-6.01 (07/2026), https://www.psemi.com/pdf/datasheets/pe42542ds.pdf:
+//   Table 4 and Figure 21 (p. 14): pins.
+//   Table 2 (p. 3): VDD 2.3 V to 5.5 V with VSS_EXT at 0 V (the internal negative-voltage
+//   generator runs); V1 and V2 high 1.17 V to 3.6 V, low -0.3 V to 0.6 V.
+//   Truth table (p. 6): V1 V2 = 00 RF1, 10 RF2, 01 RF3, 11 RF4.
+//   Table 3 (p. 4), 7.5 GHz to 10 GHz: insertion loss 1.75 dB typical, RFC to RFx isolation
+//   38 dB typical.
+// The RF pins must sit at 0 V DC and then need no blocking capacitors (p. 14, note 1).
+part PE42542 {
+    category = "rf.switch";
+    manufacturer = "pSemi";
+    footprint = "./lga29_pe42542.kicad_mod";
+    source_url = "https://www.psemi.com/pdf/datasheets/pe42542ds.pdf";
+    source_location = "DOC-12214-6.01 Table 4, Figure 21, Figure 22";
+    pin RFC { number = "12"; domains = "rf"; directions = "passive"; }
+    pin RF1 { number = "22"; domains = "rf"; directions = "passive"; }
+    pin RF2 { number = "2"; domains = "rf"; directions = "passive"; }
+    pin RF3 { number = "17"; domains = "rf"; directions = "passive"; }
+    pin RF4 { number = "7"; domains = "rf"; directions = "passive"; }
+    pin VDD { number = "24"; domains = "power"; directions = "input"; voltage_min = 2.3V; voltage_max = 5.5V; }
+    pin V1 { number = "28"; domains = "digital"; directions = "input"; }
+    pin V2 { number = "27"; domains = "digital"; directions = "input"; }
+    // Tied to ground on the board: the internal negative-voltage generator runs.
+    pin VSS_EXT { number = "29"; domains = "ground"; directions = "input"; }
+    pin GND_1 { number = "1"; domains = "ground"; directions = "input"; }
+    pin GND_3 { number = "3"; domains = "ground"; directions = "input"; }
+    pin GND_4 { number = "4"; domains = "ground"; directions = "input"; }
+    pin GND_5 { number = "5"; domains = "ground"; directions = "input"; }
+    pin GND_6 { number = "6"; domains = "ground"; directions = "input"; }
+    pin GND_8 { number = "8"; domains = "ground"; directions = "input"; }
+    pin GND_9 { number = "9"; domains = "ground"; directions = "input"; }
+    pin GND_10 { number = "10"; domains = "ground"; directions = "input"; }
+    pin GND_11 { number = "11"; domains = "ground"; directions = "input"; }
+    pin GND_13 { number = "13"; domains = "ground"; directions = "input"; }
+    pin GND_14 { number = "14"; domains = "ground"; directions = "input"; }
+    pin GND_15 { number = "15"; domains = "ground"; directions = "input"; }
+    pin GND_16 { number = "16"; domains = "ground"; directions = "input"; }
+    pin GND_18 { number = "18"; domains = "ground"; directions = "input"; }
+    pin GND_19 { number = "19"; domains = "ground"; directions = "input"; }
+    pin GND_20 { number = "20"; domains = "ground"; directions = "input"; }
+    pin GND_21 { number = "21"; domains = "ground"; directions = "input"; }
+    pin GND_23 { number = "23"; domains = "ground"; directions = "input"; }
+    pin GND_25 { number = "25"; domains = "ground"; directions = "input"; }
+    pin GND_26 { number = "26"; domains = "ground"; directions = "input"; }
+    pin GND_PAD_1 { number = "30"; domains = "ground"; directions = "input"; }
+    pin GND_PAD_2 { number = "31"; domains = "ground"; directions = "input"; }
+    pin GND_PAD_3 { number = "32"; domains = "ground"; directions = "input"; }
+    pin GND_PAD_4 { number = "33"; domains = "ground"; directions = "input"; }
+}

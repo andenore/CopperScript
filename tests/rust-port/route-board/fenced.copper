@@ -1,0 +1,17 @@
+// Rust-port corpus input: an arc-style net with a via fence between ground
+// poured on both layers; not a circuit.
+board Fenced {
+    import parts "./bga/parts";
+    component J1: parts.Pair;
+    component J2: parts.Pair;
+    net RF { J1.A; J2.A; }
+    net GND { J1.B; J2.B; }
+    constraint fixed_placement(J1) { x = 20 mm; y = 20 mm; rotation = 0; }
+    constraint fixed_placement(J2) { x = 70 mm; y = 55 mm; rotation = 0; }
+    constraint copper_zone(GND) { layers = "F.Cu,B.Cu"; }
+    constraint routing(RF) {
+        kind = rf_feed; width = 0.4mm; clearance = 0.25mm; max_vias = 0; allowed_layers = "F.Cu";
+        corner_style = "arc"; corner_radius = 5mm;
+        via_fence_pitch = 1.5mm;
+    }
+}

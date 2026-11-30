@@ -112,6 +112,7 @@ pub mod surface_path;
 pub mod terminal_preferences;
 pub mod unified_error;
 pub mod unified_router;
+pub mod via_fence;
 pub mod via_lattice;
 
 // The crate-private half of the ported planes/stitching/tuning tests, which

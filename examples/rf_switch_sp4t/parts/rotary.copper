@@ -1,0 +1,21 @@
+// Nidec Copal SH-7010TB (reel) / SH-7010MB (stick): 7 mm rotary coded switch, 10 positions,
+// real code, top setting, gull-wing terminals.
+// Data sheet https://www.nidec-copal-electronics.com/e/catalog/switch/sh-7000.pdf:
+//   p. 2 code format: terminal 1, 2, 4 or 8 is closed in every position whose value has that
+//   bit set (position 0: all open); switching rating DC 5 V 100 mA, minimum DC 20 mV 1 uA,
+//   contact resistance 100 mohm maximum, 10000 steps.
+//   p. 3 and p. 5: three terminals a side at 2.54 mm, the centre one of each side is common.
+// The data sheet does not say whether the contacts short between positions: other codes can
+// appear briefly while the rotor turns.
+part NIDEC_SH_7010B {
+    category = "switch.rotary_coded";
+    manufacturer = "Nidec Copal Electronics";
+    footprint = "Button_Switch_SMD:Nidec_Copal_SH-7010B";
+    model = "github.com/KiCad/kicad-packages3D/Button_Switch_SMD.3dshapes/Nidec_Copal_SH-7010B.step";
+    source_url = "https://www.nidec-copal-electronics.com/e/catalog/switch/sh-7000.pdf";
+    pin C { number = "C"; domains = "digital,power"; directions = "passive"; }
+    pin B1 { number = "1"; domains = "digital"; directions = "passive"; }
+    pin B2 { number = "2"; domains = "digital"; directions = "passive"; }
+    pin B4 { number = "4"; domains = "digital"; directions = "passive"; }
+    pin B8 { number = "8"; domains = "digital"; directions = "passive"; }
+}

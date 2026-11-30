@@ -312,6 +312,11 @@ pub struct NetRoutingRule {
     pub corner_style: CornerStyle,
     /// CS-174: the arc radius, None for the default of three widths.
     pub corner_radius_nm: Option<i64>,
+    /// `via_fence_pitch`: a row of ground vias along both sides of the net's tracks at this pitch (route-board,
+    /// after the arc-corner stage). `None`: no fence.
+    pub via_fence_pitch_nm: Option<i64>,
+    /// `via_fence_gap`: track edge to via pad edge, None for the pour's clearance from the net plus 0.05 mm.
+    pub via_fence_gap_nm: Option<i64>,
 }
 
 impl NetRoutingRule {
@@ -350,6 +355,8 @@ impl NetRoutingRule {
             ("tuning amplitude limit", self.tuning_amplitude_limit_nm),
             ("tuning spacing", self.tuning_spacing_nm),
             ("corner radius", self.corner_radius_nm),
+            ("via fence pitch", self.via_fence_pitch_nm),
+            ("via fence gap", self.via_fence_gap_nm),
             ("maximum return via distance", self.maximum_return_via_distance_nm),
         ] {
             if value.is_some_and(|value| value <= 0) {
@@ -364,6 +371,9 @@ impl NetRoutingRule {
         }
         if self.corner_radius_nm.is_some() && self.corner_style != CornerStyle::Arc {
             return fail("routing corner radius requires corner_style \"arc\"");
+        }
+        if self.via_fence_gap_nm.is_some() && self.via_fence_pitch_nm.is_none() {
+            return fail("routing via fence gap requires a via fence pitch");
         }
         if self.tuning_group.is_some() && self.corner_style == CornerStyle::Arc {
             return fail("routing tuning_group requires corner_style \"octilinear\"");
@@ -951,4 +961,13 @@ pub struct PhysicalBoard {
     pub silkscreen: Vec<Artwork>,
     pub power_feeds: Vec<PowerFeedBoundary>,
     pub mechanical_references: Vec<copper_lang::mechanical::MechanicalReference>,
+}
+
+/// Whether a declared `via_in_pad` permission (filled and capped through vias in a GND land) can be ordered on
+/// this board: JLCPCB's six-layer process includes it, and its four-layer process sells it as an option.
+pub fn filled_capped_profile(profile: Option<&String>, copper_layers: usize) -> bool {
+    matches!(
+        (profile.map(String::as_str), copper_layers),
+        (Some("jlcpcb-six-layer"), 6) | (Some("jlcpcb-four-layer"), 4)
+    )
 }

@@ -524,10 +524,11 @@ fn validate_board(board: &PhysicalBoard) -> Result<()> {
         if lands.iter().any(|p| p.kind != PadKind::Smd) {
             return fail("via-in-pad permission requires SMD lands");
         }
-        if board.metadata.get("fabrication_profile").map(String::as_str) != Some("jlcpcb-six-layer")
-            || board.stackup.copper_layers.len() != 6
-        {
-            return fail("filled-capped via-in-pad requires the JLCPCB six-layer profile");
+        if !copper_pcb::board::filled_capped_profile(
+            board.metadata.get("fabrication_profile"),
+            board.stackup.copper_layers.len(),
+        ) {
+            return fail("filled-capped via-in-pad requires the JLCPCB four-layer or six-layer profile");
         }
         if !board
             .zones
@@ -1526,46 +1527,51 @@ fn e_target(target: &PlacementTarget) -> StateValue {
 }
 
 fn e_rule(rule: &NetRoutingRule) -> StateValue {
-    dc(
-        "pcbir.physical:NetRoutingRule",
-        vec![
-            ("net", s(&rule.net)),
-            ("kind", en("pcbir.physical:RouteKind", rule.kind.value())),
-            ("priority", i(rule.priority)),
-            ("width_nm", opt_int(rule.width_nm)),
-            ("clearance_nm", opt_int(rule.clearance_nm)),
-            ("allowed_layers", tuple(&rule.allowed_layers, e_layer)),
-            ("max_vias", opt_int(rule.max_vias)),
-            ("max_length_nm", opt_int(rule.max_length_nm)),
-            ("differential_partner", opt_text(&rule.differential_partner)),
-            ("pair_gap_nm", opt_int(rule.pair_gap_nm)),
-            ("max_skew_nm", opt_int(rule.max_skew_nm)),
-            ("topology", s(&rule.topology)),
-            ("target_impedance_ohms", opt_int(rule.target_impedance_ohms)),
-            ("maximum_uncoupled_length_nm", opt_int(rule.maximum_uncoupled_length_nm)),
-            ("maximum_stub_length_nm", opt_int(rule.maximum_stub_length_nm)),
-            ("tuning_amplitude_limit_nm", opt_int(rule.tuning_amplitude_limit_nm)),
-            ("require_return_vias", b(rule.require_return_vias)),
-            ("reserve_corridor", b(rule.reserve_corridor)),
-            ("return_via_net", opt_text(&rule.return_via_net)),
-            ("maximum_return_via_distance_nm", opt_int(rule.maximum_return_via_distance_nm)),
-            ("impedance_evidence_digest", opt_text(&rule.impedance_evidence_digest)),
-            ("return_via_policy", en("pcbir.physical:ReturnViaPolicy", rule.return_via_policy.value())),
-            ("shared_reference_layer", opt(&rule.shared_reference_layer, e_layer)),
-            ("target_single_ended_ohms", opt_int(rule.target_single_ended_ohms)),
-            ("impedance_tolerance_percent", opt(&rule.impedance_tolerance_percent, dec)),
-            ("layer_group", opt_text(&rule.layer_group)),
-            ("breakout_length_nm", opt_int(rule.breakout_length_nm)),
-            ("breakout_width_nm", opt_int(rule.breakout_width_nm)),
-            ("breakout_gap_nm", opt_int(rule.breakout_gap_nm)),
-            ("breakout_clearance_nm", opt_int(rule.breakout_clearance_nm)),
-            ("tuning_style", en("pcbir.physical:TuningStyle", rule.tuning_style.value())),
-            ("tuning_spacing_nm", opt_int(rule.tuning_spacing_nm)),
-            ("tuning_group", opt_text(&rule.tuning_group)),
-            ("corner_style", en("pcbir.physical:CornerStyle", rule.corner_style.value())),
-            ("corner_radius_nm", opt_int(rule.corner_radius_nm)),
-        ],
-    )
+    let mut fields = vec![
+        ("net", s(&rule.net)),
+        ("kind", en("pcbir.physical:RouteKind", rule.kind.value())),
+        ("priority", i(rule.priority)),
+        ("width_nm", opt_int(rule.width_nm)),
+        ("clearance_nm", opt_int(rule.clearance_nm)),
+        ("allowed_layers", tuple(&rule.allowed_layers, e_layer)),
+        ("max_vias", opt_int(rule.max_vias)),
+        ("max_length_nm", opt_int(rule.max_length_nm)),
+        ("differential_partner", opt_text(&rule.differential_partner)),
+        ("pair_gap_nm", opt_int(rule.pair_gap_nm)),
+        ("max_skew_nm", opt_int(rule.max_skew_nm)),
+        ("topology", s(&rule.topology)),
+        ("target_impedance_ohms", opt_int(rule.target_impedance_ohms)),
+        ("maximum_uncoupled_length_nm", opt_int(rule.maximum_uncoupled_length_nm)),
+        ("maximum_stub_length_nm", opt_int(rule.maximum_stub_length_nm)),
+        ("tuning_amplitude_limit_nm", opt_int(rule.tuning_amplitude_limit_nm)),
+        ("require_return_vias", b(rule.require_return_vias)),
+        ("reserve_corridor", b(rule.reserve_corridor)),
+        ("return_via_net", opt_text(&rule.return_via_net)),
+        ("maximum_return_via_distance_nm", opt_int(rule.maximum_return_via_distance_nm)),
+        ("impedance_evidence_digest", opt_text(&rule.impedance_evidence_digest)),
+        ("return_via_policy", en("pcbir.physical:ReturnViaPolicy", rule.return_via_policy.value())),
+        ("shared_reference_layer", opt(&rule.shared_reference_layer, e_layer)),
+        ("target_single_ended_ohms", opt_int(rule.target_single_ended_ohms)),
+        ("impedance_tolerance_percent", opt(&rule.impedance_tolerance_percent, dec)),
+        ("layer_group", opt_text(&rule.layer_group)),
+        ("breakout_length_nm", opt_int(rule.breakout_length_nm)),
+        ("breakout_width_nm", opt_int(rule.breakout_width_nm)),
+        ("breakout_gap_nm", opt_int(rule.breakout_gap_nm)),
+        ("breakout_clearance_nm", opt_int(rule.breakout_clearance_nm)),
+        ("tuning_style", en("pcbir.physical:TuningStyle", rule.tuning_style.value())),
+        ("tuning_spacing_nm", opt_int(rule.tuning_spacing_nm)),
+        ("tuning_group", opt_text(&rule.tuning_group)),
+        ("corner_style", en("pcbir.physical:CornerStyle", rule.corner_style.value())),
+        ("corner_radius_nm", opt_int(rule.corner_radius_nm)),
+    ];
+    // Written only when set, so a rule without a fence encodes exactly as before.
+    if let Some(pitch) = rule.via_fence_pitch_nm {
+        fields.push(("via_fence_pitch_nm", i(pitch)));
+    }
+    if let Some(gap) = rule.via_fence_gap_nm {
+        fields.push(("via_fence_gap_nm", i(gap)));
+    }
+    dc("pcbir.physical:NetRoutingRule", fields)
 }
 
 fn e_artwork(artwork: &Artwork) -> StateValue {

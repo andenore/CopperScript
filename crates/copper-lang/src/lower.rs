@@ -2291,6 +2291,10 @@ fn validate_routing(declaration: &ConstraintDecl, parameters: &IndexMap<String, 
     if positive_length(parameters, "corner_radius", "routing", location)?.is_some() && !arc {
         return Err(error("CMP110", "'corner_radius' requires corner_style = \"arc\"", location));
     }
+    let fence = positive_length(parameters, "via_fence_pitch", "routing", location)?.is_some();
+    if positive_length(parameters, "via_fence_gap", "routing", location)?.is_some() && !fence {
+        return Err(error("CMP110", "'via_fence_gap' requires 'via_fence_pitch'", location));
+    }
     if arc && parameters.contains_key("tuning_group") {
         return Err(error("CMP110", "'tuning_group' requires corner_style = \"octilinear\"", location));
     }

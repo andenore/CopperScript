@@ -1699,6 +1699,8 @@ fn lower_routing_rule(net: &str, parameters: &Parameters) -> Result<NetRoutingRu
     let tuning_group = optional_string(parameters, "tuning_group")?;
     let corner_style = enum_value(parameters, "corner_style", "octilinear", "CornerStyle", CornerStyle::parse)?;
     let corner_radius_nm = optional_length(parameters, "corner_radius")?;
+    let via_fence_pitch_nm = optional_length(parameters, "via_fence_pitch")?;
+    let via_fence_gap_nm = optional_length(parameters, "via_fence_gap")?;
     Ok(NetRoutingRule {
         net: net.to_owned(),
         kind,
@@ -1735,6 +1737,8 @@ fn lower_routing_rule(net: &str, parameters: &Parameters) -> Result<NetRoutingRu
         tuning_group,
         corner_style,
         corner_radius_nm,
+        via_fence_pitch_nm,
+        via_fence_gap_nm,
     })
 }
 
@@ -2401,10 +2405,8 @@ fn validate_references(
         if lands.iter().any(|p| p.kind != PadKind::Smd) {
             return fail("via-in-pad permission requires SMD lands");
         }
-        if board.metadata.get("fabrication_profile").map(String::as_str) != Some("jlcpcb-six-layer")
-            || layers.len() != 6
-        {
-            return fail("filled-capped via-in-pad requires the JLCPCB six-layer profile");
+        if !crate::board::filled_capped_profile(board.metadata.get("fabrication_profile"), layers.len()) {
+            return fail("filled-capped via-in-pad requires the JLCPCB four-layer or six-layer profile");
         }
         if !board
             .zones

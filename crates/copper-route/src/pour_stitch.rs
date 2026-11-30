@@ -39,7 +39,7 @@ pub struct StitchOutcome {
 }
 
 /// The native fills of `board` by `(net, layer)`.
-fn fills(board: &PhysicalBoard) -> Result<Vec<(String, CopperLayer, Shapes)>, String> {
+pub(crate) fn fills(board: &PhysicalBoard) -> Result<Vec<(String, CopperLayer, Shapes)>, String> {
     let manifest = copper_pcb::kicad_pcb::generate(board).map_err(|e| format!("KiCad export for the fill: {e:?}"))?;
     let find = |suffix: &str| manifest.artifacts.iter().find(|a| a.name.ends_with(suffix));
     let pcb = find(".kicad_pcb").ok_or("the KiCad export holds no .kicad_pcb")?;
@@ -63,7 +63,7 @@ fn fills(board: &PhysicalBoard) -> Result<Vec<(String, CopperLayer, Shapes)>, St
 }
 
 /// Every drill of `board`: `(centre, diameter)`, nm.
-fn drills(board: &PhysicalBoard) -> Vec<(Point, i64)> {
+pub(crate) fn drills(board: &PhysicalBoard) -> Vec<(Point, i64)> {
     let mut out: Vec<(Point, i64)> = board.vias.iter().map(|v| (v.position, v.drill_nm)).collect();
     for placement in &board.placements {
         let Some(footprint) = board.footprints.get(&placement.footprint) else { continue };
@@ -79,7 +79,7 @@ fn drills(board: &PhysicalBoard) -> Vec<(Point, i64)> {
 }
 
 /// The bounds `[x0, y0, x1, y1]` (nm) of the pads of `net`.
-fn net_pads(board: &PhysicalBoard, net: &str) -> Vec<[i64; 4]> {
+pub(crate) fn net_pads(board: &PhysicalBoard, net: &str) -> Vec<[i64; 4]> {
     let mut out = Vec::new();
     for n in board.nets.iter().filter(|n| n.name == net) {
         for reference in &n.pads {
@@ -97,7 +97,7 @@ fn net_pads(board: &PhysicalBoard, net: &str) -> Vec<[i64; 4]> {
     out
 }
 
-fn distance_to_box(p: Point, b: [i64; 4]) -> f64 {
+pub(crate) fn distance_to_box(p: Point, b: [i64; 4]) -> f64 {
     let dx = (b[0] - p.x_nm).max(p.x_nm - b[2]).max(0) as f64;
     let dy = (b[1] - p.y_nm).max(p.y_nm - b[3]).max(0) as f64;
     dx.hypot(dy)

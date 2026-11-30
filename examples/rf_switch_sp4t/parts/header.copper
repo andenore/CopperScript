@@ -1,0 +1,8 @@
+// Supply header: 3.3 V to 6 V in, and ground.
+part HEADER_1X02 {
+    category = "connector.header";
+    footprint = "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical";
+    model = "github.com/KiCad/kicad-packages3D/Connector_PinHeader_2.54mm.3dshapes/PinHeader_1x02_P2.54mm_Vertical.step";
+    pin 1 { number = "1"; domains = "power"; directions = "passive"; }
+    pin 2 { number = "2"; domains = "power"; directions = "passive"; }
+}

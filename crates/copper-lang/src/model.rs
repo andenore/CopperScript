@@ -116,7 +116,7 @@ text_enum!(ConstraintKind {
 pub const CONSTRAINT_METADATA: [&str; 4] = ["id", "mode", "consumers", "verifier"];
 
 /// `routing`: every name `copper_pcb::physicalize::lower_routing_rule` reads into a `NetRoutingRule`.
-pub const ROUTING_PARAMETERS: [&str; 34] = [
+pub const ROUTING_PARAMETERS: [&str; 36] = [
     "kind",
     "priority",
     "width",
@@ -151,6 +151,8 @@ pub const ROUTING_PARAMETERS: [&str; 34] = [
     "tuning_group",
     "corner_style",
     "corner_radius",
+    "via_fence_pitch",
+    "via_fence_gap",
 ];
 
 /// `copper_zone`: the zone settings and one boundary form (rectangle, `polygon_mm` or a named `region`).

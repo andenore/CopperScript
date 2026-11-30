@@ -1,0 +1,199 @@
+// Four-way RF switch: one SMA on the left edge switched to one of four SMAs on the right edge.
+// A pSemi PE42542 (SP4T, 9 kHz to 18 GHz) is set by a rotary coded switch: its two low bits
+// are the control lines V1 and V2. A 3.0 V LDO supplies both. No firmware.
+//
+// The five RF lines are grounded coplanar waveguide on F.Cu over the In1.Cu ground. Each one
+// asks for arched corners (`corner_style = "arc"`) and a via fence (`via_fence_pitch`): a row of
+// ground vias along both sides that follows the arcs and shields the line from its neighbours.
+// Routed geometry only: the launches, the line impedance and the isolation are not field-solved
+// or measured. See README.md.
+board RfSwitchSp4t {
+    use library "tiny";
+    import parts "./parts";
+
+    build { fab_profile = "jlcpcb-four-layer"; }
+
+    component U1: parts.PE42542;
+    component SW1: parts.NIDEC_SH_7010B;
+    component U3: parts.TPS7A2030PDBVR;
+    component J_COM: parts.AMPHENOL_132289 { value = "COM"; }
+    component J_RF1: parts.AMPHENOL_132289 { value = "RF1"; }
+    component J_RF2: parts.AMPHENOL_132289 { value = "RF2"; }
+    component J_RF3: parts.AMPHENOL_132289 { value = "RF3"; }
+    component J_RF4: parts.AMPHENOL_132289 { value = "RF4"; }
+    component J_PWR: parts.HEADER_1X02 { value = "VIN / GND"; }
+
+    component C_IN: CAPACITOR { value = 1uF; footprint = "Capacitor_SMD:C_0402_1005Metric"; }
+    component C_OUT: CAPACITOR { value = 1uF; footprint = "Capacitor_SMD:C_0402_1005Metric"; }
+    component R_V1: RESISTOR { value = 100kohm; footprint = "Resistor_SMD:R_0402_1005Metric"; }
+    component R_V2: RESISTOR { value = 100kohm; footprint = "Resistor_SMD:R_0402_1005Metric"; }
+    component C_SW: CAPACITOR { value = 100nF; footprint = "Capacitor_SMD:C_0402_1005Metric"; role = decoupling; decouples = "U1.VDD"; }
+
+    net VIN { J_PWR.1; U3.IN; U3.EN; C_IN.1; }
+    net V3V0 { U3.OUT; C_OUT.1; U1.VDD; C_SW.1; SW1.C; }
+    net GND {
+        J_PWR.2; U3.GND; U1.GND*; U1.VSS_EXT;
+        C_IN.2; C_OUT.2; C_SW.2; R_V1.2; R_V2.2;
+        J_COM.GND; J_RF1.GND; J_RF2.GND; J_RF3.GND; J_RF4.GND;
+    }
+    // Real code: a contact is closed to common (3.0 V) when its bit is 1, and the pull-down holds
+    // the line low otherwise. Position 0 selects RF1, 1 RF2, 2 RF3, 3 RF4 (PE42542: V1 V2 = 00
+    // RF1, 10 RF2, 01 RF3, 11 RF4); positions 4 to 9 repeat that on their two low bits.
+    net SW_V1 { SW1.B1; U1.V1; R_V1.1; }
+    net SW_V2 { SW1.B2; U1.V2; R_V2.1; }
+    no_connect SW1.B4, SW1.B8 { reason = "only the two low bits select a port"; }
+
+    net RF_COM { J_COM.SIGNAL; U1.RFC; }
+    net RF_1 { U1.RF1; J_RF1.SIGNAL; }
+    net RF_2 { U1.RF2; J_RF2.SIGNAL; }
+    net RF_3 { U1.RF3; J_RF3.SIGNAL; }
+    net RF_4 { U1.RF4; J_RF4.SIGNAL; }
+
+    // 3.3 V to 6 V on the header; the RF switch and the control lines run from the 3.0 V rail.
+    supply VIN { voltage = 5V; external = true; }
+    supply V3V0 { voltage = 3V; source = U3.OUT; }
+    supply GND { voltage = 0V; external = true; }
+
+    // Ground on every layer: the coplanar side grounds on F.Cu, the reference plane on In1.Cu,
+    // and pours for the fence and stitching vias to join on In2.Cu and B.Cu.
+    constraint copper_zone(GND) {
+        id = "ground";
+        layers = "F.Cu,In1.Cu,In2.Cu,B.Cu";
+        clearance = 0.2mm;
+        pad_connection = solid;
+        island_policy = remove_all;
+        stitch_pitch = 2.5mm;
+    }
+
+    // Around the switch the same ground is stitched at 0.9 mm, as on the manufacturer's evaluation
+    // board, so the pour between neighbouring RF lines is tied down right up to the package.
+    constraint copper_zone(GND) {
+        id = "ground-switch"; priority = 1;
+        layers = "F.Cu,In1.Cu,In2.Cu,B.Cu";
+        x = 7mm; y = 22mm; width = 10mm; height = 10mm;
+        clearance = 0.2mm;
+        pad_connection = solid;
+        island_policy = remove_all;
+        stitch_pitch = 0.9mm;
+    }
+
+    // The four centre lands are the switch's ground return: a 2 x 2 array of filled and capped
+    // vias in each takes it straight to the planes.
+    constraint via_in_pad(U1.GND_PAD_1) { process = "filled-capped"; rows = 2; columns = 2; }
+    constraint via_in_pad(U1.GND_PAD_2) { process = "filled-capped"; rows = 2; columns = 2; }
+    constraint via_in_pad(U1.GND_PAD_3) { process = "filled-capped"; rows = 2; columns = 2; }
+    constraint via_in_pad(U1.GND_PAD_4) { process = "filled-capped"; rows = 2; columns = 2; }
+
+    // 50 ohm grounded coplanar lines: 0.34 mm wide with a 0.2 mm gap over 0.21 mm of prepreg.
+    // The fence stands 0.25 mm off the track edge at a 1 mm pitch (a tenth of a wavelength at
+    // 10 GHz in FR-4 is about 1.4 mm).
+    constraint routing(RF_COM) {
+        kind = rf_feed; width = 0.34mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+        target_impedance_ohms = 50;
+        breakout_length = 0.6mm; breakout_width = 0.3mm; breakout_clearance = 0.1mm;
+        corner_style = "arc"; corner_radius = 10mm;
+        via_fence_pitch = 1mm;
+    }
+    constraint routing(RF_1) {
+        kind = rf_feed; width = 0.34mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+        target_impedance_ohms = 50;
+        breakout_length = 0.6mm; breakout_width = 0.3mm; breakout_clearance = 0.1mm;
+        corner_style = "arc"; corner_radius = 10mm;
+        via_fence_pitch = 1mm;
+    }
+    constraint routing(RF_2) {
+        kind = rf_feed; width = 0.34mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+        target_impedance_ohms = 50;
+        breakout_length = 0.6mm; breakout_width = 0.3mm; breakout_clearance = 0.1mm;
+        corner_style = "arc"; corner_radius = 10mm;
+        via_fence_pitch = 1mm;
+    }
+    constraint routing(RF_3) {
+        kind = rf_feed; width = 0.34mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+        target_impedance_ohms = 50;
+        breakout_length = 0.6mm; breakout_width = 0.3mm; breakout_clearance = 0.1mm;
+        corner_style = "arc"; corner_radius = 10mm;
+        via_fence_pitch = 1mm;
+    }
+    constraint routing(RF_4) {
+        kind = rf_feed; width = 0.34mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+        target_impedance_ohms = 50;
+        breakout_length = 0.6mm; breakout_width = 0.3mm; breakout_clearance = 0.1mm;
+        corner_style = "arc"; corner_radius = 10mm;
+        via_fence_pitch = 1mm;
+    }
+
+    // The switch has RFC on its bottom side: turned so that RFC faces the common jack, RF2 and
+    // RF4 leave upwards, RF1 and RF3 downwards, and the supply and control pins face right.
+    constraint fixed_placement(U1) { x = 12mm; y = 27mm; rotation = 270; side = front; }
+    constraint fixed_placement(J_COM) { x = 2.84mm; y = 27mm; rotation = 180; side = front; }
+    constraint fixed_placement(J_RF4) { x = 47.16mm; y = 7.95mm; rotation = 0; side = front; }
+    constraint fixed_placement(J_RF2) { x = 47.16mm; y = 20.65mm; rotation = 0; side = front; }
+    constraint fixed_placement(J_RF1) { x = 47.16mm; y = 33.35mm; rotation = 0; side = front; }
+    constraint fixed_placement(J_RF3) { x = 47.16mm; y = 46.05mm; rotation = 0; side = front; }
+
+    // Supply and control sit in the wedge between the two inner RF lines, so no other net
+    // crosses an RF line or its fence.
+    constraint fixed_placement(C_SW) { x = 15.4mm; y = 28.6mm; rotation = 90; side = front; }
+    constraint fixed_placement(R_V1) { x = 15.4mm; y = 25.4mm; rotation = 90; side = front; }
+    constraint fixed_placement(R_V2) { x = 17.8mm; y = 29.6mm; rotation = 0; side = front; }
+    constraint fixed_placement(SW1) { x = 25.4mm; y = 25.2mm; rotation = 0; side = front; }
+    constraint fixed_placement(U3) { x = 35.8mm; y = 25mm; rotation = 0; side = front; }
+    constraint fixed_placement(C_OUT) { x = 32.6mm; y = 25mm; rotation = 90; side = front; }
+    constraint fixed_placement(C_IN) { x = 39mm; y = 25mm; rotation = 90; side = front; }
+    constraint fixed_placement(J_PWR) { x = 35mm; y = 29.8mm; rotation = 90; side = front; }
+
+    mechanical {
+        outline rectangle { width = 50mm; height = 54mm; }
+        edge LEFT { start = (0mm, 0mm); end = (0mm, 54mm); }
+        edge RIGHT { start = (50mm, 0mm); end = (50mm, 54mm); }
+        overhang SMA_COM {
+            component = J_COM; edge = LEFT; start = 19.4mm; end = 34.6mm; distance = 14mm;
+            reason = "SMA end-launch body beyond the board edge";
+        }
+        overhang SMA_RF4 {
+            component = J_RF4; edge = RIGHT; start = 0.35mm; end = 15.55mm; distance = 14mm;
+            reason = "SMA end-launch body beyond the board edge";
+        }
+        overhang SMA_RF2 {
+            component = J_RF2; edge = RIGHT; start = 13.05mm; end = 28.25mm; distance = 14mm;
+            reason = "SMA end-launch body beyond the board edge";
+        }
+        overhang SMA_RF1 {
+            component = J_RF1; edge = RIGHT; start = 25.75mm; end = 40.95mm; distance = 14mm;
+            reason = "SMA end-launch body beyond the board edge";
+        }
+        overhang SMA_RF3 {
+            component = J_RF3; edge = RIGHT; start = 38.45mm; end = 53.65mm; distance = 14mm;
+            reason = "SMA end-launch body beyond the board edge";
+        }
+        // JLCPCB four-layer 1.6 mm (JLC04161H-7628): published prepreg and core values; the
+        // loss tangent is assumed.
+        stackup {
+            copper F.Cu { thickness = 0.035mm; }
+            dielectric P1 { thickness = 0.2104mm; er = 4.4; loss_tangent = 0.02; material = "7628 prepreg"; type = prepreg; }
+            copper In1.Cu { thickness = 0.0152mm; }
+            dielectric C1 { thickness = 1.065mm; er = 4.6; loss_tangent = 0.02; material = "FR4"; type = core; }
+            copper In2.Cu { thickness = 0.0152mm; }
+            dielectric P2 { thickness = 0.2104mm; er = 4.4; loss_tangent = 0.02; material = "7628 prepreg"; type = prepreg; }
+            copper B.Cu { thickness = 0.035mm; }
+        }
+        rules {
+            minimum_track_width = 0.1mm; minimum_clearance = 0.1mm;
+            default_track_width = 0.2mm;
+            default_via_size = 0.5mm; default_via_drill = 0.25mm;
+        }
+    }
+
+    silkscreen {
+        branding { position = (9mm, 45mm); size = 6mm; layout = stacked; }
+        text TITLE { text = "SP4T 10 GHz"; position = (9mm, 7mm); size = 1.5mm; thickness = 0.2mm; }
+        text L_POS { text = "0-3 = RF1-RF4"; position = (25.4mm, 30.2mm); size = 0.8mm; thickness = 0.12mm; }
+        text L_PWR { text = "VIN GND"; position = (36.3mm, 31.6mm); size = 0.8mm; thickness = 0.12mm; }
+        text L_COM { text = "COM"; position = (4mm, 21mm); size = 1mm; thickness = 0.15mm; }
+        text L_RF4 { text = "RF4"; position = (41mm, 4mm); size = 1mm; thickness = 0.15mm; }
+        text L_RF2 { text = "RF2"; position = (41mm, 16.6mm); size = 1mm; thickness = 0.15mm; }
+        text L_RF1 { text = "RF1"; position = (41mm, 37.4mm); size = 1mm; thickness = 0.15mm; }
+        text L_RF3 { text = "RF3"; position = (41mm, 50mm); size = 1mm; thickness = 0.15mm; }
+    }
+}

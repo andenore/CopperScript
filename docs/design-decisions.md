@@ -1229,3 +1229,24 @@ Unannotated sources MUST compile to byte-identical IR and report no new
 diagnostics; `profile.emi` and `part.emi` are serialized only when declared.
 See the [EMI noise-source analysis](emi-noise-analysis.md) and the
 [language reference](language-reference.md#emi-roles-and-switching-metadata).
+
+## CS-176 — Via fences along routed nets (Accepted)
+
+A routing rule MAY declare `via_fence_pitch` and, with it, `via_fence_gap`.
+After the arc-corner stage (CS-174) and before pour stitching, `route-board`
+places through vias of the board's default size along both sides of the
+net's tracks and arcs, at a constant distance from the centre line (half the
+width, the gap, half the via pad). The fence is a post-routing stage like
+pour stitching and uses its legality rule: a via goes only where the fence
+net is filled on every copper layer with the pad inside the native fill, so
+the stage adds copper that meets nothing but its own net and never moves
+routed copper. Positions are taken greedily along each side at the pitch.
+
+The fence follows the emitted geometry, not the route plan, because the arcs
+exist only after the arc-corner stage; that stage stays the last change to
+tracks, and the fence adds vias only. The fence net is inferred (the rule's
+`return_via_net`, else any net poured on every layer) so that the common
+board with one ground needs one parameter. The stage does not reserve room
+during routing; the report's `largest_opening_nm` per net is the evidence a
+reader holds against the wavelength. An impedance or isolation claim needs a
+field solve and is not made.

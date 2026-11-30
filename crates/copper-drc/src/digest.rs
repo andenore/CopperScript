@@ -609,6 +609,9 @@ fn routing_rule_document(rule: &NetRoutingRule) -> Json {
     if rule.corner_style != CornerStyle::Octilinear || rule.corner_radius_nm.is_some() {
         document.push(j_list(vec![j_str("corners"), j_str(rule.corner_style.value()), j_opt(rule.corner_radius_nm)]));
     }
+    if rule.via_fence_pitch_nm.is_some() || rule.via_fence_gap_nm.is_some() {
+        document.push(j_list(vec![j_str("via_fence"), j_opt(rule.via_fence_pitch_nm), j_opt(rule.via_fence_gap_nm)]));
+    }
     j_list(document)
 }
 

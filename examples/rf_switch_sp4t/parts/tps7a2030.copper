@@ -1,0 +1,16 @@
+// TI TPS7A2030PDBVR: fixed 3.0 V, 300 mA low-noise LDO in SOT-23-5 (DBV).
+// Data sheet SBVS338H: Figure 4-4 pins; VIN 1.6 V to 6.0 V; dropout 145 mV maximum at 300 mA;
+// 1 uF ceramic on the input and on the output (at least 0.47 uF effective).
+part TPS7A2030PDBVR {
+    category = "ldo";
+    manufacturer = "Texas Instruments";
+    footprint = "Package_TO_SOT_SMD:SOT-23-5";
+    model = "github.com/KiCad/kicad-packages3D/Package_TO_SOT_SMD.3dshapes/SOT-23-5.step";
+    source_url = "https://www.ti.com/lit/ds/symlink/tps7a20.pdf";
+    source_location = "SBVS338H Figure 4-4, sections 5.3 and 5.5";
+    pin IN { number = "1"; domains = "power"; directions = "input"; voltage_max = 6V; }
+    pin GND { number = "2"; domains = "ground"; directions = "input"; }
+    pin EN { number = "3"; domains = "digital"; directions = "input"; }
+    pin NC { number = "4"; connection = do_not_connect; }
+    pin OUT { number = "5"; domains = "power"; directions = "output"; }
+}

@@ -866,6 +866,8 @@ pub fn routing_rule(value: &StateValue) -> Result<NetRoutingRule> {
         "tuning_group",
         "corner_style",
         "corner_radius_nm",
+        "via_fence_pitch_nm",
+        "via_fence_gap_nm",
     ])?;
     let flag = |name: &str| fields.get(name).map(boolean).transpose().map(|v| v.unwrap_or(false));
     let rule = NetRoutingRule {
@@ -916,6 +918,8 @@ pub fn routing_rule(value: &StateValue) -> Result<NetRoutingRule> {
             Some(style) => enumeration(style, "CornerStyle", CornerStyle::parse)?,
         },
         corner_radius_nm: optional_integer(fields.get("corner_radius_nm"))?,
+        via_fence_pitch_nm: optional_integer(fields.get("via_fence_pitch_nm"))?,
+        via_fence_gap_nm: optional_integer(fields.get("via_fence_gap_nm"))?,
     };
     rule.validate()?;
     Ok(rule)

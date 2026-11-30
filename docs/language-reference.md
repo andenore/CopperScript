@@ -1761,7 +1761,9 @@ constraint via_in_pad(BT1.NEG) { process = "filled-capped"; }
 
 The target is one semantic component pin, resolved through the part/device pin
 mapping to `PadViaInPadRule` in physical IR. This initial implementation supports
-only connected SMD GND lands, an inner GND zone, and the six-layer JLCPCB profile.
+only connected SMD GND lands, an inner GND zone, and the JLCPCB six-layer or
+four-layer profile (JLCPCB includes filled and capped vias on six layers and
+sells them as an option on four).
 The only process is `filled-capped` (also the default); unsupported processes,
 unknown targets, duplicate permissions and incompatible profiles
 fail closed, and an unknown parameter is a compile error (`CMP134`). The plane-contact stage may use a checked centred 0.30/0.20 mm
@@ -2531,6 +2533,68 @@ Invalid values fail with `CMP110` (`corner_style` outside the two names,
 `corner_radius` without `"arc"`, `tuning_group` with `"arc"`), and pair
 members that disagree on corner style or radius fail when the board is
 physicalized.
+
+### Via fences
+
+```copper
+constraint routing(RF_OUT) {
+    kind = rf_feed; width = 0.36mm; clearance = 0.2mm; allowed_layers = "F.Cu"; max_vias = 0;
+    corner_style = "arc"; corner_radius = 3mm;
+    via_fence_pitch = 1mm;
+}
+constraint copper_zone(GND) { layers = "F.Cu,In1.Cu,In2.Cu,B.Cu"; pad_connection = solid; }
+```
+
+- `via_fence_pitch` (a positive length) asks for a row of ground vias along
+  both sides of the net's routed copper: the shielding of a grounded
+  coplanar line. The pours beside a surface trace act as its side grounds
+  only while they are tied to the plane below; a row of vias along each pour
+  edge does that and keeps the field of one line from reaching the next.
+  Keep the pitch below about a tenth of the wavelength in the board at the
+  highest frequency (10 GHz in FR-4 is about 14 mm, so 1 mm is ample).
+  A pitch below one via pad plus the board clearance is raised to that.
+- `via_fence_gap` (a positive length, only with `via_fence_pitch`) is the
+  distance from the track's edge to the edge of the via pads. The default is
+  the clearance the pour keeps from the net (the rule's `clearance`, else
+  the board minimum) plus 0.05 mm, the closest the vias can stand while their
+  pads stay inside the pour.
+- `route-board` places the fence after the arc-corner stage and before pour
+  stitching (`stitch_pitch`), so it follows the final copper: a parallel
+  line beside a track, a concentric arc beside an arc, and an arc around a
+  joint where two pieces meet at an angle. Where a side would come closer
+  than its distance to another piece of the same net (inside a sharp
+  corner, at a branch), that part of the side is left out. A side also ends
+  beside a land of the net itself, where the track runs into its own pad.
+- Vias are through vias of the board's default size. Along each side the
+  first legal position takes one, then the next legal position at least a
+  pitch further along, so a blocked stretch costs only its own length. A
+  position is legal where the fence net is filled on every copper layer with
+  the whole via pad inside the fill (which keeps it clear of other nets'
+  copper, keep-outs and antipads), the drill keeps the board's hole
+  clearance from every other drill, the pad keeps the board clearance from
+  every pad of the fence net, and the centre is at least a via pad plus the
+  board clearance from every other fence via.
+- A through via of the fence net that already stands within a via pad of a
+  side, such as a plane contact the router placed beside a package, is part
+  of the fence: the pitch counts on from it.
+- The fence net is the rule's `return_via_net` when it declares one. Without
+  it, every net that has a `copper_zone` on every copper layer is tried, in
+  the order of the zones; a board with one ground poured on all layers needs
+  no declaration. A net with no such pour gets no fence, and the report says
+  why.
+- The route report's `via_fences` lists, per net, the `fence_nets`,
+  `pitch_nm`, `gap_nm`, the fenced `length_nm`, `vias_added`, `vias_reused` (vias that already stood on
+  a side),
+  `largest_opening_nm` (the longest stretch of one side without a via,
+  between two vias or from a via to the end of the side; hold it against the
+  wavelength), `largest_opening_ends_nm` (the two ends of that stretch, for
+  `copper view --window`) and `skipped`. The exact DRC and the native fill verification
+  see the vias like any other. The fence does not reserve room while the
+  board is routed: other copper that already stands where a via would go
+  leaves an opening there, which `largest_opening_nm` shows.
+
+Invalid values fail with `CMP110` (a length that is not positive,
+`via_fence_gap` without `via_fence_pitch`).
 
 ### Breakout regions
 

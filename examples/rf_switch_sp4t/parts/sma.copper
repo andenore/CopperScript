@@ -1,0 +1,12 @@
+// Amphenol RF 132289 SMA end-launch jack, 50 ohm, DC to 18 GHz, for a 1.57 mm board
+// (customer drawing 132289 rev B). Centre contact pad 1; both ground legs pad 2.
+// The body and nose stand off the board edge: the host declares that overhang.
+part AMPHENOL_132289 {
+    category = "connector.coaxial";
+    manufacturer = "Amphenol RF";
+    footprint = "./sma_132289_edge.kicad_mod";
+    model = "github.com/KiCad/kicad-packages3D/Connector_Coaxial.3dshapes/SMA_Amphenol_132289_EdgeMount.step";
+    source_document = "Amphenol Connex customer drawing 132289 rev B";
+    pin SIGNAL { number = "1"; domains = "rf"; directions = "passive"; }
+    pin GND { number = "2"; domains = "ground"; directions = "passive"; }
+}

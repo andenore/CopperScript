@@ -261,6 +261,8 @@ pub fn rule(net: &str) -> NetRoutingRule {
         tuning_group: None,
         corner_style: copper_pcb::board::CornerStyle::Octilinear,
         corner_radius_nm: None,
+        via_fence_pitch_nm: None,
+        via_fence_gap_nm: None,
     }
 }
 

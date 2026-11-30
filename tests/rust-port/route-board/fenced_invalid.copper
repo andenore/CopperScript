@@ -1,0 +1,10 @@
+// Rust-port corpus input: a via_fence_gap without via_fence_pitch fails
+// CMP110; not a circuit.
+board FencedInvalid {
+    import parts "./bga/parts";
+    component J1: parts.Pair;
+    component J2: parts.Pair;
+    net A { J1.A; J2.A; }
+    net B { J1.B; J2.B; }
+    constraint routing(A) { via_fence_gap = 0.3mm; }
+}

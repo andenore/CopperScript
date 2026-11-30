@@ -1594,6 +1594,27 @@ fn finish(
             None => (output_board, None),
         }
     };
+    // Opt-in via fences (`routing ... via_fence_pitch`): ground vias along both sides of a net, placed on the final
+    // copper (after the arcs, which they follow) and before the pour grid, which then keeps clear of them.
+    let (output_board, via_fences) = if stopped {
+        (output_board, Vec::new())
+    } else {
+        let (fenced, outcomes) = copper_route::via_fence::fence_nets(&output_board)
+            .map_err(|error| copper_pcb::Error::Value(format!("via fence: {error}")))?;
+        for outcome in &outcomes {
+            emit(
+                progress,
+                "via_fence",
+                "finished",
+                vec![
+                    ("net", Value::from(outcome.net.as_str())),
+                    ("vias", Value::from(outcome.added as i64)),
+                    ("largest_opening_nm", Value::from(outcome.largest_opening_nm)),
+                ],
+            );
+        }
+        (fenced, outcomes)
+    };
     // Opt-in pour stitching (`copper_zone ... stitch_pitch`): a via grid joining a zone's layers, placed after the
     // last change to the routed copper so the exact DRC and the native checks below see it like any other copper.
     let (output_board, pour_stitching) = if stopped {
@@ -1617,6 +1638,7 @@ fn finish(
     };
     let output_drc = if !stopped
         && (pour_stitching.iter().any(|outcome| outcome.added != 0)
+            || via_fences.iter().any(|outcome| outcome.added != 0)
             || (context.stitch_enabled && stitch.is_some())
             || duplicate_stitch.added_track_count != 0
             || trimmed_overhangs
@@ -2135,6 +2157,34 @@ fn finish(
             })
             .collect();
         report.insert("pour_stitching".to_owned(), Value::Array(zones));
+    }
+    if !via_fences.is_empty() {
+        let nets = via_fences
+            .iter()
+            .map(|o| {
+                object_of(vec![
+                    ("net", Value::from(o.net.as_str())),
+                    ("fence_nets", Value::Array(o.fence_nets.iter().map(|n| Value::from(n.as_str())).collect())),
+                    ("pitch_nm", Value::from(o.pitch_nm)),
+                    ("gap_nm", Value::from(o.gap_nm)),
+                    ("length_nm", Value::from(o.length_nm)),
+                    ("vias_added", Value::from(o.added as i64)),
+                    ("vias_reused", Value::from(o.reused as i64)),
+                    ("largest_opening_nm", Value::from(o.largest_opening_nm)),
+                    (
+                        "largest_opening_ends_nm",
+                        o.largest_opening_ends.map_or(Value::Null, |(a, b)| {
+                            Value::Array(vec![
+                                Value::Array(vec![Value::from(a.x_nm), Value::from(a.y_nm)]),
+                                Value::Array(vec![Value::from(b.x_nm), Value::from(b.y_nm)]),
+                            ])
+                        }),
+                    ),
+                    ("skipped", o.skipped.as_deref().map_or(Value::Null, Value::from)),
+                ])
+            })
+            .collect();
+        report.insert("via_fences".to_owned(), Value::Array(nets));
     }
     if let Some(outcome) = &arc_corners {
         report.insert("arc_corners".to_owned(), outcome.document());

@@ -20,6 +20,7 @@ packages under `packages/` are separate from these board and language examples.
 | Mechanical outline | `mechanical_outline/board.copper` |
 | Mechanical reference assets | `mechanical_reference/board.copper` |
 | nRF52832 coin-cell board | `nrf52_coin_cell/board.copper` |
+| Four-way RF switch to 10 GHz: arched coplanar lines with via fences | [`rf_switch_sp4t/board.copper`](rf_switch_sp4t/README.md) |
 | nRF antenna hard-macro probe | `nrf_antenna_macro/board.copper` |
 | Placement benchmark boards (synthetic; channel replication, density spreading, rows) | [six boards](placement_benchmarks/README.md) |
 | TPS62130A regulator hard-macro probe | `tps62130a_macro/board.copper` |
