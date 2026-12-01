@@ -1,7 +1,7 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1 implemented on branch `editor-direct-save`;
-the other steps are not started.
+Status: started 2026-12-01. E1 and E2 implemented on branch
+`editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
 contract is in [mechanical editor](mechanical-editor.md); the browser-hosted
@@ -55,7 +55,7 @@ passing.
 | Step | Work | Done when |
 |---|---|---|
 | E1 | `save_lock`: lock, unlock or re-pose one part and save it in one request. **L** saves position, rotation and side locks; **U** removes them; dragging, rotating, flipping or nudging a locked part saves the new pose. Ctrl+Z and Ctrl+Shift+Z fall through to source undo and redo when the session history is empty. A pose finer than 0.0001 mm (an auto-placed seed) is rounded to the micrometre when saved. A lone constraint is removed with its line. | `crates/copper-editor/tests/save_lock.rs` covers save, re-pose, refusal on an overlapping pose with the file unchanged, unlock and source undo/redo; the browser flow was tried by hand on a three-part board. Implemented 2026-12-01. Not yet: locked parts inside a multi-selection, and members of a locked rigid unit, still cannot be dragged |
-| E2 | Save moved parts only. **Save** (and Ctrl+S) writes locks for the parts moved or selected in this session instead of every part, in one step. "Lock whole layout" keeps today's behaviour behind the review. | A save after moving two parts changes two constraints; the source reproduces the layout for those parts |
+| E2 | Save moved parts only. **Save** (and Ctrl+S) writes locks for the parts moved or selected in this session instead of every part, in one step. "Lock whole layout" keeps today's behaviour behind the review. | `save_placement` with no names saves the moved parts, with names those parts; tests cover both, the nothing-moved refusal and that unmoved parts get no constraint. The whole-layout review moved to **More**. Implemented 2026-12-01 |
 | E3 | Direct save for mechanical and physical features (holes, keepouts, outline, artwork): valid means saved, invalid means shown. Staging several edits stays for edits that are only valid together. | Feature edits need one action; the review panel opens only on request or on a conflict |
 | E4 | Setting "Review source changes before saving" (off by default) that restores the two-step flow for every source edit. | Both flows covered by tests |
 
@@ -113,5 +113,6 @@ other browsers keep download.
   scene shape; the adapter in R2 is the unknown part.
 - S2 needs a rule for which edits may skip the rebuild. Start with fixed
   placements of parts that no relative constraint, attachment or macro names.
-- Whether **Save** in E2 should also lock parts moved by auto-placement, or
-  only parts moved by hand.
+- **Save** in E2 locks parts moved by an applied auto-placement as well as
+  parts moved by hand, because the session does not record who moved a part.
+  Decide whether auto-placed parts should stay drafts.

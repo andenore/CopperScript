@@ -119,10 +119,11 @@ Automatic placement is a preview, with explicit apply/discard. Applying poses
 does NOT create fixed constraints for every component. Movable poses are session
 seeds. Only deliberate locks are persistent design intent. Reopening a board
 may regenerate movable poses. After dragging or auto-placement, the top action
-**Review placement to save…** proposes position, rotation and side locks for
-the current layout. Inspect the source diff, then **Save reviewed changes**.
-This is an explicit decision to fix the layout: edit **Saved source locks** to
-move these components later. Rigid macros save their anchors only; their members
+**Save moved parts** locks the parts that moved (see
+[Direct source locks](#direct-source-locks)), and **More → Lock whole layout
+(review)…** proposes position, rotation and side locks for every part: inspect
+the source diff, then **Save reviewed changes**. Either is an explicit decision
+to fix those poses; move a locked part and its new pose is saved. Rigid macros save their anchors only; their members
 and private copper remain immutable. Existing imported/attachment ownership is
 preserved, and ambiguous ownership is reported before saving. Invalid placement
 cannot be saved. Discarding a source review retains the placement draft.
@@ -267,9 +268,15 @@ redo works the same way. A pose with more than four decimals of a millimetre
 (an auto-placed seed such as `28.333333mm`) is rounded to the micrometre when
 it is locked; values on a grid are written exactly.
 
-Read-only scenes keep the session-only lock. **Review placement to save…**
-still locks the whole layout through a reviewed diff, and feature edits are
-still reviewed; see the [improvement plan](editor-improvement-plan.md).
+**Save moved parts** (the top **Save** button, or **Ctrl/Cmd+S**) locks every
+part whose pose differs from the source, in one source edit (`save_placement`)
+with the same checks. Parts that were not moved get no constraint, so the
+placer may still move them. **L** on a multi-selection locks the selection the
+same way. Parts moved by an applied auto-placement count as moved.
+
+Read-only scenes keep the session-only lock. **More → Lock whole layout
+(review)…** still locks every part through a reviewed diff, and feature edits
+are still reviewed; see the [improvement plan](editor-improvement-plan.md).
 
 ## Reviewed persistent editing
 

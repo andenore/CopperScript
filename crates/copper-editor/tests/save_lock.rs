@@ -118,3 +118,48 @@ fn a_valid_lock_is_saved_at_once_and_an_invalid_one_writes_nothing() {
     operate(&mut session, r#"{"action":"redo_source","revision":REVISION}"#).expect("redo");
     assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
 }
+
+fn save_placement(session: &mut Session, references: &str) -> copper_editor::Result<Object> {
+    operate(session, &format!(r#"{{"action":"save_placement","revision":REVISION,"references":{references}}}"#))
+}
+
+#[test]
+fn save_writes_locks_for_the_moved_parts_only() {
+    let source = project("save-moved");
+    let mut session = open(&source);
+    // Nothing moved: nothing to save.
+    assert!(save_placement(&mut session, "[]").is_err());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
+
+    place(&mut session, "R1", 10, 10);
+    let result = save_placement(&mut session, "[]").expect("the moved part saves");
+    let text = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        text.contains("constraint fixed_placement(R1) { x = 10mm; y = 10mm; rotation = 0; side = front; }"),
+        "{text}"
+    );
+    assert!(!text.contains("fixed_placement(R2)"), "{text}");
+    assert_eq!(result["placement_saved"], Value::Array(vec![Value::from("R1")]));
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    assert_eq!(scene["placement_unsaved"], Value::from(false));
+    assert_eq!(scene["source_review"], Value::Null);
+}
+
+#[test]
+fn save_can_lock_named_parts_and_leave_other_moves_as_drafts() {
+    let source = project("save-named");
+    let mut session = open(&source);
+    place(&mut session, "R1", 10, 10);
+    place(&mut session, "R2", 20, 10);
+    let result = save_placement(&mut session, r#"["R2"]"#).expect("the named part saves");
+    let text = std::fs::read_to_string(&source).unwrap();
+    assert!(text.contains("fixed_placement(R2) { x = 20mm; y = 10mm;"), "{text}");
+    assert!(!text.contains("fixed_placement(R1)"), "{text}");
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    assert_eq!(scene["placement_unsaved"], Value::from(true));
+    assert_eq!(
+        component(scene, "R1").get("position"),
+        Some(&Value::Array(vec![Value::from(10_000_000i64), Value::from(10_000_000i64)]))
+    );
+    assert!(save_placement(&mut session, r#"["NOPE"]"#).is_err());
+}

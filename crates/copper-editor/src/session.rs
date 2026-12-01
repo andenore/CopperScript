@@ -506,7 +506,7 @@ fn int_value(value: i128, name: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-const FIELDS: [(&str, &[&str]); 22] = [
+const FIELDS: [(&str, &[&str]); 23] = [
     ("auto_place", &[]),
     ("move", &["reference", "x_nm", "y_nm", "rotation", "side"]),
     ("move_group", &["references", "dx_nm", "dy_nm"]),
@@ -518,6 +518,7 @@ const FIELDS: [(&str, &[&str]); 22] = [
     ("prepare_lock", &["reference", "x_nm", "y_nm", "rotation", "side", "locks"]),
     ("save_lock", &["reference", "x_nm", "y_nm", "rotation", "side", "locks"]),
     ("prepare_placement", &[]),
+    ("save_placement", &["references"]),
     ("prepare_mechanical", &["kind", "name", "shape", "parameters", "remove"]),
     ("prepare_mechanical_batch", &["features"]),
     ("review_feature", &["category", "kind", "name", "parameters"]),
@@ -531,8 +532,9 @@ const FIELDS: [(&str, &[&str]); 22] = [
     ("cancel_auto_place", &[]),
 ];
 
-const SOURCE_ACTIONS: [&str; 11] = [
+const SOURCE_ACTIONS: [&str; 12] = [
     "prepare_placement",
+    "save_placement",
     "prepare_lock",
     "save_lock",
     "prepare_mechanical",
@@ -965,6 +967,13 @@ impl EditorSession {
         let seeds = self.state.board.clone();
         match action {
             "prepare_placement" => self.review_placement(&snapshot)?,
+            // Locks for the moved (or the named) parts only, saved at once.
+            "save_placement" => {
+                let (review, saved) = self.placement_locks(&snapshot, &request["references"])?;
+                let mut result = self.save_review(review)?;
+                result.insert("placement_saved".to_owned(), strings(&saved));
+                return Ok(result);
+            }
             "review_features" => {
                 let (raw, scope) = crate::features::feature_batch(&snapshot, &request["features"])?;
                 self.source_pending = Some(workspace.review(&snapshot, raw, &seeds, scope)?);
@@ -1230,6 +1239,79 @@ impl EditorSession {
         );
         self.source_pending = Some(review);
         Ok(())
+    }
+
+    /// The review that locks the named parts, or with no names the parts moved
+    /// since the source was read, at their session poses. Rigid members save
+    /// through their anchor; other parts keep their seeds.
+    fn placement_locks(&self, snapshot: &SourceSnapshot, named: &Value) -> Result<(ReviewedSource, Vec<String>)> {
+        let board = self.state.board.clone();
+        let current = poses(&board);
+        let named: BTreeSet<String> = match named {
+            Value::Array(items) if items.iter().all(|i| matches!(i, Value::Str(s) if current.contains_key(s))) => {
+                items.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+            }
+            _ => return editor("references must be a list of component references"),
+        };
+        let chosen: BTreeSet<String> = if named.is_empty() {
+            current.iter().filter(|(r, pose)| self.source_poses.get(*r) != Some(pose)).map(|(r, _)| r.clone()).collect()
+        } else {
+            named
+        };
+        let anchor = |reference: &str| -> String {
+            board
+                .rigid_clusters
+                .iter()
+                .find(|c| c.members.iter().any(|m| m.reference == reference))
+                .map_or(reference, |c| c.anchor_reference.as_str())
+                .to_owned()
+        };
+        let chosen: BTreeSet<String> = chosen.iter().map(|r| anchor(r)).collect();
+        let design = self.compile(&snapshot.raw)?;
+        let imported: BTreeSet<String> =
+            imported_fixed_targets(&design, &self.source)?.into_iter().flat_map(|(targets, _)| targets).collect();
+        let attachments = metadata_object(&board, "mechanical_attachment_owners")?;
+        let references: BTreeSet<String> = current.keys().cloned().collect();
+        let mut text = snapshot.clone();
+        let mut saved: Vec<(String, Pose)> = Vec::new();
+        for pose in &board.placements {
+            let reference = pose.reference.as_str();
+            if !chosen.contains(reference) {
+                continue;
+            }
+            if imported.contains(reference) || attachments.contains_key(reference) {
+                return editor(format!(
+                    "{reference}: pose is owned by an imported module or mechanical attachment; edit its binding before saving placement"
+                ));
+            }
+            // Seeds finer than 0.0001 mm are saved to the micrometre; grid values exactly.
+            let tidy = |nm: i64| if nm % 100 == 0 { nm } else { (nm as f64 / 1000.0).round() as i64 * 1000 };
+            let position = Point::new(tidy(pose.position.x_nm), tidy(pose.position.y_nm));
+            let edit = crate::source::PlacementEdit {
+                x_nm: Some(Value::from(position.x_nm)),
+                y_nm: Some(Value::from(position.y_nm)),
+                rotation: Some(crate::source::Rotation::Decimal(pose.rotation_degrees.clone())),
+                side: Some(Value::from(pose.side.value())),
+                clear: Vec::new(),
+            };
+            let patch = crate::source::fixed_placement_patch(&text, reference, &edit, &references)?;
+            let raw = patch.apply(&text)?;
+            if raw != text.raw {
+                text = SourceSnapshot::new(raw, &snapshot.filename)?;
+            }
+            saved.push((reference.to_owned(), (position, pose.rotation_degrees.clone(), pose.side)));
+        }
+        if saved.is_empty() {
+            return editor("no moved parts to save");
+        }
+        let review = self.workspace()?.review(snapshot, text.raw, &board, None)?;
+        let rebuilt = poses(&self.build(&review.design)?);
+        if let Some((reference, _)) = saved.iter().find(|(reference, pose)| rebuilt.get(reference) != Some(pose)) {
+            return editor(format!(
+                "saved source does not reproduce the pose of {reference}; resolve placement ownership before saving"
+            ));
+        }
+        Ok((review, saved.into_iter().map(|(reference, _)| reference).collect()))
     }
 
     /// `_saved`: the session continues from the saved source.

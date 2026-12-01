@@ -392,11 +392,13 @@ function updateControls() {
   $("reload").disabled = busy;
   $("reload-source").disabled=busy || !accepted?.source_writable;
   $("save-source").disabled=busy || (!sourceReview && !placementSave) || !!accepted?.source_stale || job?.status==="running";
-  $("save-source").textContent=sourceReview ? "Save reviewed changes" : placementUnsaved ? "Review placement to save…" : "Save";
+  $("save-source").textContent=sourceReview ? "Save reviewed changes" : placementUnsaved ? "Save moved parts" : "Save";
+  $("save-source").title=sourceReview ? "" : "Lock the parts moved in this session and save them to the source (Ctrl/Cmd+S)";
+  $("review-placement").disabled=$("save-source").disabled || sourceReview || !placementSave;
   $("save-help").textContent=accepted?.source_stale ? "Source changed externally. Reload source before reviewing changes." :
     sourceReview ? (accepted.source_review.summary || "Changes are reviewed but unsaved. Inspect the diff, then save or discard.") :
     placementUnsaved ? preview && !preview.placement_hard_legal ? "Fix the invalid placement before saving. The draft remains editable." :
-    "Some parts are moved but not locked. Lock a part (L) to save just that part, or Review placement to lock the whole layout." :
+    "Some parts are moved but not locked. Save (Ctrl/Cmd+S) locks the moved parts; L locks the selection. More has a reviewed lock of the whole layout." :
     accepted?.source_writable ? "Edit a feature in Properties or on the canvas, then review and save. Stage related changes to validate them together." :
     "This scene is read-only; open a .copper source board to save changes.";
   $("discard-source").disabled=busy || !sourceReview || !!accepted?.source_stale;
@@ -507,6 +509,8 @@ function saveLock(c,locks,pose={}) {
     rotation:Number(pose.rotation??c.rotation),side:pose.side??c.side,locks});
 }
 function toggleLock(c,lock) {
+  // Locking a multi-selection saves all of it in one source edit.
+  if (directMode() && lock && selectionSet().size>1) {operation("save_placement",{references:[...selectionSet()]});return;}
   if (!directMode()) {if (c.session_locked!==lock) operation("lock",{reference:c.reference,locked:lock},true);return;}
   const target=lockTarget(c);
   if (!target) return;
@@ -541,6 +545,7 @@ async function operation(action, fields={}, applyImmediately=false) {
         status("Preview discarded." +(accepted.outputs_stale ? " Earlier applied changes still leave route, fill and manufacturing outputs stale." : ""));
       } else
       status(accepted.source_review ? "Source preview — inspect the exact diff, then Save or Discard." :
+        action==="save_placement" ? `Saved ${(result.placement_saved||[]).join(", ")} to the source as ${(result.placement_saved||[]).length===1 ? "a lock" : "locks"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
         action==="save_lock" ? `${fields.reference}: ${fields.locks.length ? "pose saved to the source as a lock" : "source lock removed"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
         action==="undo_source" || action==="redo_source" ? `Source save ${action==="undo_source" ? "undone" : "redone"}; the file is updated. Rebuild routing, fills and manufacturing outputs.` :
         action==="save_source" ? "Source saved. " +(accepted.placement_unsaved ? "Placement remains unsaved; use Review placement to save it. " : "") +"Rebuild routing, fills and manufacturing outputs." :
@@ -550,7 +555,7 @@ async function operation(action, fields={}, applyImmediately=false) {
     // Recover the authoritative revision after conflicts and rejected poses.
     // Otherwise every subsequent edit can fail until the page is reloaded.
     try {acceptScene(await api("/api/scene"));populate();} catch (_) { /* Keep the original failure visible. */ }
-    status(`${action==="save_lock" ? "Not saved; the source is unchanged. " : ""}${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
+    status(`${action==="save_lock" || action==="save_placement" ? "Not saved; the source is unchanged. " : ""}${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
   }
   finally {busy=false;render();}
   // A rejected edit may be the first sign of an external save; never retry a failed reload.
@@ -752,7 +757,13 @@ $("prepare-lock").onclick=()=>operation("prepare_lock",{reference:selected,
   x_nm:Math.round(Number($("x").value)*1e6),y_nm:Math.round(Number($("y").value)*1e6),
   rotation:Number($("rotation").value),side:$("pose-side").value,
   locks:["position","rotation","side"].filter(k=>$(k+"-lock").checked)});
-$("save-source").onclick=()=>accepted.source_review ? operation("save_source",{review_id:accepted.source_review.id}) : operation("prepare_placement");
+$("save-source").onclick=()=>accepted.source_review ? operation("save_source",{review_id:accepted.source_review.id}) : operation("save_placement",{references:[]});
+$("review-placement").onclick=()=>operation("prepare_placement");
+document.addEventListener("keydown",event=>{
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="s") return;
+  event.preventDefault();
+  if (!$("save-source").disabled) $("save-source").click();
+});
 $("open-board").onclick=()=>api("/api/open-board").catch(e=>status(e.message,true));
 for (const [id,action] of [["discard-source","discard_source"],["undo-source","undo_source"],["redo-source","redo_source"]]) $(id).onclick=()=>operation(action);
 $("reload-source").onclick=()=>{if (confirm("Reload the current source? Previews and history are discarded; unsaved positions are kept for parts the new source does not fix.")) operation("reload_source");};
@@ -907,6 +918,8 @@ $("board").addEventListener("keydown",event=>{
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="y") {
     event.preventDefault();undoRedo(true);return;
   }
+  // Ctrl/Cmd+S saves (document handler); no single-key shortcut takes a modifier.
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
   if(event.key==="+" || event.key==="="){event.preventDefault();zoom(.8);return;}
   if(event.key==="-"){event.preventDefault();zoom(1.25);return;}
   if(event.key.toLowerCase()==="f" || event.key==="Home"){event.preventDefault();resetFit();render();return;}

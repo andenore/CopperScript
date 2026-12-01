@@ -10,6 +10,7 @@
 <button id="save-source" class="primary" disabled>Save reviewed changes</button>
 <details id="file-menu" class="toolbar-menu"><summary>More</summary><div class="menu-content">
 <button id="reload">Refresh view</button><button id="reload-source" disabled>Reload source…</button>
+<button id="review-placement" disabled>Lock whole layout (review)…</button>
 <button id="undo-source" disabled>Undo source change</button><button id="redo-source" disabled>Redo source change</button>
 </div></details></nav></header>
 <div class="source-banner"><p id="notice">Loading source workspace…</p><p id="save-help">Loading save status…</p></div>
@@ -29,7 +30,7 @@
 <label>Rotation (degrees) <input id="rotation" type="number" step="45"></label>
 <div class="rotation-actions"><button id="rotate-left" title="Rotate to the previous allowed angle (Shift+R)" disabled>Rotate left</button><button id="rotate-right" title="Rotate to the next allowed angle (R)" disabled>Rotate right</button></div>
 <label>Placement side <select id="pose-side"><option value="front">Front</option><option value="back">Rear</option></select></label>
-<fieldset><legend>Placement</legend><p>Drag and rotate freely. Lock a part to save its pose to the source; a locked part saves again when you move it. Review placement at the top locks the whole layout.</p>
+<fieldset><legend>Placement</legend><p>Drag and rotate freely. Lock a part to save its pose to the source; a locked part saves again when you move it. Save at the top locks every part you moved.</p>
 <button id="move" disabled>Preview pose</button><button id="lock" disabled>Lock for this session</button><p id="temporary-lock-state">No component selected.</p></fieldset>
 <div id="pose-validation" role="alert" hidden><strong id="pose-validation-title">Invalid temporary pose</strong><p id="pose-validation-reasons"></p></div>
 <fieldset id="persistent-controls" disabled><legend>Saved source locks</legend>
