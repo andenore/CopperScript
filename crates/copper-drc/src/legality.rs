@@ -340,6 +340,9 @@ pub fn assembly_pose_legal(board: &PhysicalBoard, pose: &Placement, polygon: &[P
             return Ok(false);
         }
     }
+    if board.assembly_access.is_empty() {
+        return Ok(true);
+    }
     let mut poses = placed.clone();
     poses.insert(pose.reference.clone(), pose.clone());
     for region in &board.assembly_access {
@@ -1893,7 +1896,73 @@ pub fn placement_solution_is_legal(board: &PhysicalBoard, placements: &Poses) ->
 
 /// `placement_rejection_reasons`: why a pose is rejected, by the planner's own predicates.
 pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) -> Result<Vec<String>> {
-    rejection_reasons(board, placements, None)
+    rejection_reasons(board, placements, None, None)
+}
+
+/// The pair verdicts of earlier `placement_rejection_reasons_with` calls on
+/// layouts of one board: whether two parts, each at a given pose, pass the
+/// drill and the courtyard checks against each other. A verdict depends on the
+/// two poses and on nothing else that changes between layouts, so a layout
+/// that moves one part re-checks only the pairs that part is in.
+///
+/// A memo belongs to one board apart from its poses: `clear` it when the
+/// footprints, rules, nets or macros change. A rigid unit's private copper
+/// follows its anchor, so every verdict is dropped when a member of a rigid
+/// unit has moved since the last call.
+#[derive(Default)]
+pub struct ReasonMemo {
+    pairs: std::collections::BTreeMap<String, std::collections::BTreeMap<String, PairVerdict>>,
+    /// Whether a part may stand at a pose with nothing else placed. That
+    /// reads the pose and the reserved corridors, which follow their
+    /// terminals: the verdicts are dropped when `corridors` changes.
+    alone: std::collections::BTreeMap<String, (Placement, bool)>,
+    corridors: String,
+    /// The poses of the rigid units' members at the last call.
+    rigid: Vec<Placement>,
+}
+
+struct PairVerdict {
+    first: Placement,
+    second: Placement,
+    holes_clear: Option<bool>,
+    courtyards_clear: Option<bool>,
+}
+
+impl ReasonMemo {
+    pub fn clear(&mut self) {
+        self.pairs.clear();
+        self.alone.clear();
+        self.corridors.clear();
+        self.rigid.clear();
+    }
+
+    /// The verdict slot of (`first`, `second`) at these poses, emptied when either pose changed.
+    fn slot(&mut self, first: &Placement, second: &Placement) -> &mut PairVerdict {
+        let slot =
+            self.pairs.entry(first.reference.clone()).or_default().entry(second.reference.clone()).or_insert_with(
+                || PairVerdict {
+                    first: first.clone(),
+                    second: second.clone(),
+                    holes_clear: None,
+                    courtyards_clear: None,
+                },
+            );
+        if slot.first != *first || slot.second != *second {
+            *slot =
+                PairVerdict { first: first.clone(), second: second.clone(), holes_clear: None, courtyards_clear: None };
+        }
+        slot
+    }
+}
+
+/// `placement_rejection_reasons`, keeping pair verdicts in `memo` between
+/// calls on layouts of the same board. The reasons are the same.
+pub fn placement_rejection_reasons_with(
+    board: &PhysicalBoard,
+    placements: &Poses,
+    memo: &mut ReasonMemo,
+) -> Result<Vec<String>> {
+    rejection_reasons(board, placements, None, Some(memo))
 }
 
 /// The rejection reasons that involve only the parts in `only`: each part's
@@ -1906,14 +1975,20 @@ pub fn rejection_reasons_among(
     placements: &Poses,
     only: &std::collections::BTreeSet<String>,
 ) -> Result<Vec<String>> {
-    rejection_reasons(board, placements, Some(only))
+    rejection_reasons(board, placements, Some(only), None)
 }
 
 fn rejection_reasons(
     board: &PhysicalBoard,
     placements: &Poses,
     only: Option<&std::collections::BTreeSet<String>>,
+    memo: Option<&mut ReasonMemo>,
 ) -> Result<Vec<String>> {
+    // Without a memo every pair is computed: the same code path, with nothing to find.
+    let mut scratch = ReasonMemo::default();
+    let memo = memo.unwrap_or(&mut scratch);
+    let rigid: std::collections::BTreeSet<&str> =
+        board.rigid_clusters.iter().flat_map(|c| c.members.iter().map(|m| m.reference.as_str())).collect();
     // One checker and pose cache for every pair below: rules, gaps, derived corridors
     // and each component's hole and via-array geometry are computed once.
     let checker = Checker::new(board, Policy::default());
@@ -1926,6 +2001,19 @@ fn rejection_reasons(
         return Ok(vec!["component inventory differs from physical source".to_owned()]);
     }
     let mut errors: Vec<String> = copper_pcb::hard_macros::cluster_edge_opening_rejections(board, placements)?;
+    let corridors = format!("{:?}{:?}", checker.reserved_corridors()?, checker.automatic_pair_corridors()?);
+    if memo.corridors != corridors {
+        memo.alone.clear();
+        memo.corridors = corridors;
+    }
+    let mut rigid_poses: Vec<Placement> =
+        placements.values().filter(|pose| rigid.contains(pose.reference.as_str())).cloned().collect();
+    rigid_poses.sort_by(|a, b| a.reference.cmp(&b.reference));
+    if memo.rigid != rigid_poses {
+        memo.pairs.clear();
+        memo.alone.clear();
+        memo.rigid = rigid_poses;
+    }
     let mut sorted: Vec<(&String, &Placement)> =
         placements.iter().filter(|(reference, _)| only.is_none_or(|only| only.contains(*reference))).collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
@@ -1936,8 +2024,20 @@ fn rejection_reasons(
             errors.push(format!("{reference}: own non-plated drill violates pad clearance"));
         }
         for (other_reference, other) in &sorted {
-            let single: Poses = [((*other_reference).clone(), (*other).clone())].into_iter().collect();
-            if other_reference < reference && !footprint_holes_clear_in(&cache, pose, &single)? {
+            if other_reference >= reference {
+                continue;
+            }
+            let known = memo.slot(pose, other).holes_clear;
+            let clear = match known {
+                Some(clear) => clear,
+                None => {
+                    let single: Poses = [((*other_reference).clone(), (*other).clone())].into_iter().collect();
+                    let clear = footprint_holes_clear_in(&cache, pose, &single)?;
+                    memo.slot(pose, other).holes_clear = Some(clear);
+                    clear
+                }
+            };
+            if !clear {
                 errors.push(format!(
                     "{reference} / {other_reference}: footprint drill or required via array violates courtyard/copper clearance"
                 ));
@@ -1976,11 +2076,16 @@ fn rejection_reasons(
                 errors.push(format!("{reference}: courtyard intersects screw-head clearance {}", hole.id));
             }
         }
-        let others: Poses = placements
-            .iter()
-            .filter(|(k, _)| *k != *reference && only.is_none_or(|only| only.contains(*k)))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        // `assembly_pose_legal` reads the other poses only for tool-access regions.
+        let others: Poses = if board.assembly_access.is_empty() {
+            IndexMap::new()
+        } else {
+            placements
+                .iter()
+                .filter(|(k, _)| *k != *reference && only.is_none_or(|only| only.contains(*k)))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
         if !assembly_pose_legal(board, pose, &polygon, &others)? {
             let height = component_height(board, pose);
             let limits: Vec<String> = board
@@ -2002,7 +2107,16 @@ fn rejection_reasons(
                 errors.push(format!("{reference}: component height {height} violates enclosure {}", limits.join(", ")));
             }
         }
-        if !checker.legal_with(pose, &empty, None, true, &cache)? {
+        let known = memo.alone.get(reference.as_str()).filter(|(at, _)| at == *pose).map(|(_, legal)| *legal);
+        let legal_alone = match known {
+            Some(legal) => legal,
+            None => {
+                let legal = checker.legal_with(pose, &empty, None, true, &cache)?;
+                memo.alone.insert((*reference).clone(), ((*pose).clone(), legal));
+                legal
+            }
+        };
+        if !legal_alone {
             let prefix = format!("{reference}:");
             if !errors.iter().any(|e| e.starts_with(&prefix)) {
                 let mut names: Vec<String> = board
@@ -2039,9 +2153,18 @@ fn rejection_reasons(
                 if other_reference >= reference || other.side != pose.side {
                     continue;
                 }
-                let single: Poses = [((*other_reference).clone(), (*other).clone())].into_iter().collect();
-                // This branch runs only after `legal(pose, {}, None)` passed.
-                if !checker.legal_against(pose, &single, None, &cache)? {
+                let known = memo.slot(pose, other).courtyards_clear;
+                let clear = match known {
+                    Some(clear) => clear,
+                    None => {
+                        let single: Poses = [((*other_reference).clone(), (*other).clone())].into_iter().collect();
+                        // This branch runs only after `legal(pose, {}, None)` passed.
+                        let clear = checker.legal_against(pose, &single, None, &cache)?;
+                        memo.slot(pose, other).courtyards_clear = Some(clear);
+                        clear
+                    }
+                };
+                if !clear {
                     errors.push(format!(
                         "{reference} / {other_reference}: courtyard or footprint keepout clearance conflict"
                     ));
@@ -2142,6 +2265,33 @@ mod macro_cache_tests {
             width_contracts: Vec::new(),
         });
         board
+    }
+
+    /// A memo kept over a walk of the part and of the macro anchor gives the
+    /// reasons a fresh computation gives for every layout.
+    #[test]
+    fn remembered_pair_verdicts_give_the_same_reasons() {
+        let mut board = fixture();
+        let mut memo = ReasonMemo::default();
+        let (mut illegal, mut lines) = (0, 0);
+        for step in 0..240 {
+            // The part sweeps across the anchor's macro; every 17th step the anchor moves instead.
+            let (index, dx, dy) =
+                if step % 17 == 16 { (0, 0.5, 0.25) } else { (1, -0.5, if step % 5 == 0 { -0.25 } else { 0.0 }) };
+            board.placements[index].position.x_nm += mm(dx);
+            board.placements[index].position.y_nm += mm(dy);
+            if step % 40 == 39 {
+                board.placements[1].position = board.placements[0].position;
+            }
+            let poses = placement_map(&board);
+            let fresh = placement_rejection_reasons(&board, &poses).unwrap();
+            let kept = placement_rejection_reasons_with(&board, &poses, &mut memo).unwrap();
+            assert_eq!(kept, fresh, "step {step}");
+            illegal += usize::from(!fresh.is_empty());
+            lines += fresh.len();
+        }
+        assert!(illegal > 0 && illegal < 240, "the walk has legal and rejected layouts: {illegal} rejected");
+        assert!(lines >= illegal);
     }
 
     #[test]

@@ -196,6 +196,8 @@ pub struct RatsnestCache {
     /// The caller's shared handle of the board it is about to pass to `get`,
     /// kept instead of a copy of the board.
     pub shared: Option<std::sync::Arc<PhysicalBoard>>,
+    /// Pair verdicts of the rejection reasons, for layouts of this board.
+    pub reasons: copper_drc::legality::ReasonMemo,
     edges: BTreeMap<String, Vec<Value>>,
     pub recomputed_nets: Vec<String>,
 }
@@ -474,7 +476,7 @@ pub fn board_scene(
     source_revision: &str,
     revision: i64,
     session_locks: &BTreeSet<String>,
-    ratsnest_cache: Option<&mut RatsnestCache>,
+    mut ratsnest_cache: Option<&mut RatsnestCache>,
 ) -> Result<copper_json::Object> {
     let mut rules = IndexMap::new();
     for rule in &board.placement_rules {
@@ -490,7 +492,12 @@ pub fn board_scene(
     let relative_messages: BTreeSet<&str> = relative_violations.iter().map(|v| v.message.as_str()).collect();
     let mut physical_issues: Vec<(String, Vec<String>)> = Vec::new();
     if !hard_legal {
-        for message in placement_rejection_reasons(board, &pose_map).map_err(drc)? {
+        // A session keeps pair verdicts between layouts, so a move re-checks only the moved part's pairs.
+        let reasons = match ratsnest_cache.as_deref_mut() {
+            Some(cache) => copper_drc::legality::placement_rejection_reasons_with(board, &pose_map, &mut cache.reasons),
+            None => placement_rejection_reasons(board, &pose_map),
+        };
+        for message in reasons.map_err(drc)? {
             if relative_messages.contains(message.as_str()) {
                 continue;
             }

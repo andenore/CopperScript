@@ -1534,6 +1534,8 @@ impl EditorSession {
 
     /// `_saved`: the session continues from the saved source.
     fn saved(&mut self, review: &ReviewedSource) -> Result<()> {
+        // The board's rules and footprints may have changed with the source.
+        self.ratsnest_cache.reasons.clear();
         // The review compiled and built exactly these bytes; nothing is redone.
         let (raw, board) = (review.after.raw.clone(), &review.board);
         let source_poses = poses(&review.built);
@@ -1595,6 +1597,7 @@ impl EditorSession {
         workspace.references = board.mechanical_references.clone();
         self.source_revision = sha256_hex(&raw);
         self.source_raw = raw;
+        self.ratsnest_cache.reasons.clear();
         self.state = State::new(Arc::new(board), BTreeSet::new());
         self.source_poses = poses(&source_board);
         self.pending = None;

@@ -110,6 +110,41 @@ fn relock(session: &mut Session, components: &[Value], board: &str, runs: usize)
     std::fs::write(board, original).expect("the source restored");
 }
 
+/// Random single-part moves, each layout's reasons with a kept memo against a fresh computation.
+fn verify_memo(board: &copper_pcb::board::PhysicalBoard, count: usize) {
+    use copper_drc::legality::{ReasonMemo, placement_rejection_reasons, placement_rejection_reasons_with};
+    let mut board = board.clone();
+    let mut memo = ReasonMemo::default();
+    // A fixed linear congruential sequence: the same moves on every run.
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |bound: u64| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 33) % bound
+    };
+    let (mut lines, mut illegal, mut fresh_ms, mut memo_ms) = (0, 0, 0.0, 0.0);
+    for step in 0..count {
+        let index = next(board.placements.len() as u64) as usize;
+        let (dx, dy) = (next(41) as i64 - 20, next(41) as i64 - 20);
+        board.placements[index].position.x_nm += dx * 250_000;
+        board.placements[index].position.y_nm += dy * 250_000;
+        let poses = copper_pcb::keepouts::placement_map(&board);
+        let start = Instant::now();
+        let fresh = placement_rejection_reasons(&board, &poses).expect("reasons");
+        fresh_ms += start.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let kept = placement_rejection_reasons_with(&board, &poses, &mut memo).expect("reasons");
+        memo_ms += start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(kept, fresh, "step {step}: moved {}", board.placements[index].reference);
+        lines += fresh.len();
+        illegal += usize::from(!fresh.is_empty());
+    }
+    println!(
+        "memo verified on {count} layouts ({illegal} not legal, {lines} reason lines): fresh {:.1} ms, with memo {:.1} ms per layout",
+        fresh_ms / count as f64,
+        memo_ms / count as f64
+    );
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let board = arguments.iter().find(|a| a.ends_with(".copper")).expect("a board file");
@@ -145,6 +180,11 @@ fn main() {
             && matches!(c.get("source_attachment"), Some(Value::Null))
             && matches!(c.get("profile_role"), Some(Value::Null))
     };
+    if let (Session::Board(board_session), Some(count)) =
+        (&session, option("--verify-memo").and_then(|n| n.parse::<usize>().ok()))
+    {
+        verify_memo(&board_session.state.board, count);
+    }
     let Some(part) = components.iter().find(free) else {
         println!("no free part to move");
         if write {
