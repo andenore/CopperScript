@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1, E2, P0 and P1 implemented on branch
+Status: started 2026-12-01. E1, E2, P0, P1 and S0 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -66,9 +66,8 @@ The save is now refused only for problems among source-fixed parts or problems
 the edit adds (`Workspace::validate_against`, `rejection_reasons_among`).
 
 `cargo run --release -p copper-editor --example editor_timing -- BOARD.copper`
-times open, scene, a move and a lock save on a board. CopperAssetTracker
-(88 parts, 2026-12-01): scene 15 ms, move preview 255 ms, lock save or refusal
-about 450–600 ms.
+times open, scene, a move and a lock save on a board, and checks the
+incremental ratsnest against a full one.
 
 ### Speed
 
@@ -95,6 +94,35 @@ The scene is byte-identical in every column. With P0 alone and
 default because it lets a digest from an earlier run stand in for current
 bytes, and P1 made it unnecessary for locked runs. See
 [footprint dependencies](footprint-dependencies.md) for what each mode hashes.
+
+S0 (2026-12-01), measured with `editor_timing` on CopperAssetTracker (88
+parts, 479 KB scene, a layout with 28 rejection reasons):
+
+| Step | Before | After |
+|---|---|---|
+| Scene of an unchanged session | 14.5 ms | 7.4 ms |
+| Move preview (one request) | about 58 ms | about 45 ms |
+| Move preview and discard | 92 ms | 70 ms |
+| Lock save or its refusal | 450–700 ms | not changed |
+
+What S0 changed, with the same scene bytes:
+- The parts of the scene that come from the source text alone (power nets,
+  source features, mechanical features, lock ownership) are computed once per
+  source revision instead of on every scene.
+- The static scene parts of the accepted board, the preview and a source
+  review are all kept; one slot made a preview and the accepted board evict
+  each other.
+- The ratsnest stays incremental on boards with hard macros unless a macro
+  member moved, and its cache shares the board instead of copying it.
+- Input digests checked before every operation are kept while a file's size
+  and modification time are unchanged (the lock file alone is 2 MB).
+
+Where a move preview's 45 ms goes now: rejection reasons 21 ms, ratsnest cache
+bookkeeping about 6 ms, components 2.5 ms, the rest assembling and copying the
+scene. The reasons run only while the layout is not legal: a legal layout
+costs 1.4 ms for the hard check. That changes P2b's value: it pays on
+unplaced boards, not on placed ones, and the scene size (S1) is now the larger
+cost for a placed board, in the server and in the page.
 
 ### Usage
 

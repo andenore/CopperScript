@@ -192,7 +192,10 @@ pub fn ratsnest(board: &PhysicalBoard, only_nets: Option<&IndexSet<String>>) -> 
 /// `RatsnestCache`: recompute only nets incident to changed placements.
 #[derive(Default)]
 pub struct RatsnestCache {
-    board: Option<PhysicalBoard>,
+    board: Option<std::sync::Arc<PhysicalBoard>>,
+    /// The caller's shared handle of the board it is about to pass to `get`,
+    /// kept instead of a copy of the board.
+    pub shared: Option<std::sync::Arc<PhysicalBoard>>,
     edges: BTreeMap<String, Vec<Value>>,
     pub recomputed_nets: Vec<String>,
 }
@@ -202,14 +205,13 @@ impl RatsnestCache {
         let mut nets: BTreeSet<String> = board.nets.iter().map(|n| n.name.clone()).collect();
         nets.extend(board.tracks.iter().map(|t| t.net.clone()));
         nets.extend(board.vias.iter().map(|v| v.net.clone()));
-        let affected: BTreeSet<String> = match &self.board {
+        let changed: Option<BTreeSet<&str>> = match &self.board {
             Some(old)
                 if old.nets == board.nets
                     && old.footprints == board.footprints
                     && old.tracks == board.tracks
                     && old.vias == board.vias
                     && old.hard_macros == board.hard_macros
-                    && board.hard_macros.is_empty()
                     && old.rigid_clusters == board.rigid_clusters =>
             {
                 let previous: IndexMap<&str, &Placement> =
@@ -222,14 +224,23 @@ impl RatsnestCache {
                     .collect();
                 let current: BTreeSet<&str> = board.placements.iter().map(|p| p.reference.as_str()).collect();
                 changed.extend(previous.keys().filter(|r| !current.contains(*r)));
-                board
-                    .nets
-                    .iter()
-                    .filter(|n| n.pads.iter().any(|p| changed.contains(p.component.as_str())))
-                    .map(|n| n.name.clone())
-                    .collect()
+                // A moved macro member moves private copper of other nets too.
+                let in_macro = !board.hard_macros.is_empty()
+                    && board.rigid_clusters.iter().any(|cluster| {
+                        cluster.members.iter().any(|member| changed.contains(member.reference.as_str()))
+                    });
+                (!in_macro).then_some(changed)
             }
-            _ => {
+            _ => None,
+        };
+        let affected: BTreeSet<String> = match changed {
+            Some(changed) => board
+                .nets
+                .iter()
+                .filter(|n| n.pads.iter().any(|p| changed.contains(p.component.as_str())))
+                .map(|n| n.name.clone())
+                .collect(),
+            None => {
                 self.edges.clear();
                 nets
             }
@@ -245,7 +256,10 @@ impl RatsnestCache {
                 );
             }
         }
-        self.board = Some(board.clone());
+        self.board = Some(match self.shared.take() {
+            Some(shared) if std::ptr::eq(&*shared, board) => shared,
+            _ => std::sync::Arc::new(board.clone()),
+        });
         Ok(self.edges.values().flatten().cloned().collect())
     }
 }

@@ -4,7 +4,7 @@
 //! This implementation covers a freshly opened session's scene (`--scene-output`);
 //! previews, jobs and source transactions come with the HTTP transport.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,11 +37,37 @@ pub struct Workspace {
     pub settings: crate::project::BuildSettings,
 }
 
+/// Input digests by path, with the size and modification time they were read
+/// at. The inputs are checked before every operation; a file whose size and
+/// time are unchanged is not read again. A file modified in the last two
+/// seconds is always read, so a write in the same timestamp tick is noticed.
+static INPUT_DIGESTS: std::sync::Mutex<BTreeMap<PathBuf, (u64, u128, String)>> = std::sync::Mutex::new(BTreeMap::new());
+
 fn file_digest(path: &Path) -> Result<Option<String>> {
-    if !path.is_file() {
+    let Ok(metadata) = std::fs::metadata(path) else { return Ok(None) };
+    if !metadata.is_file() {
         return Ok(None);
     }
-    Ok(Some(sha256_hex(&crate::dependencies::read_source(path)?)))
+    let since_epoch =
+        |time: std::time::SystemTime| time.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_nanos());
+    let stat = metadata
+        .modified()
+        .ok()
+        .and_then(since_epoch)
+        .filter(|modified| since_epoch(std::time::SystemTime::now()).is_some_and(|now| modified + 2_000_000_000 < now))
+        .map(|modified| (metadata.len(), modified));
+    let mut known = INPUT_DIGESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let (Some((size, modified)), Some(earlier)) = (stat, known.get(path))
+        && (earlier.0, earlier.1) == (size, modified)
+    {
+        return Ok(Some(earlier.2.clone()));
+    }
+    let digest = sha256_hex(&crate::dependencies::read_source(path)?);
+    match stat {
+        Some((size, modified)) => known.insert(path.to_path_buf(), (size, modified, digest.clone())),
+        None => known.remove(path),
+    };
+    Ok(Some(digest))
 }
 
 impl Workspace {
@@ -116,13 +142,30 @@ pub struct EditorSession {
     pub workspace: Option<Workspace>,
     pub overlay: Option<RoutedOverlay>,
     ratsnest_cache: RatsnestCache,
-    template: Option<(Arc<PhysicalBoard>, BTreeSet<String>, Object)>,
+    /// The static scene parts of the boards shown most recently (accepted,
+    /// preview and source review), newest last.
+    templates: Vec<(Arc<PhysicalBoard>, BTreeSet<String>, Object)>,
+    /// What the scene takes from the source text alone, for one source revision.
+    source_facts: Option<(String, Arc<SourceFacts>)>,
     job: Option<crate::jobs::PlacementJob>,
     job_consumed: bool,
     source_pending: Option<ReviewedSource>,
     source_undo: Vec<SourceHistory>,
     source_redo: Vec<SourceHistory>,
 }
+
+/// The scene parts that depend only on the source text and its electrical
+/// identity: computed once per source revision, not once per scene.
+struct SourceFacts {
+    power_nets: Value,
+    features: Vec<Value>,
+    mechanical: Vec<Value>,
+    /// Components whose fixed placement is one constraint of their own.
+    lock_owned: BTreeSet<String>,
+}
+
+/// How many boards keep their static scene parts.
+const TEMPLATES: usize = 3;
 
 /// One source history entry: the bytes, the session state and the edit's scope.
 type SourceHistory = (Vec<u8>, State, Option<Vec<Scope>>);
@@ -168,7 +211,8 @@ impl EditorSession {
             workspace,
             overlay,
             ratsnest_cache: RatsnestCache::default(),
-            template: None,
+            templates: Vec::new(),
+            source_facts: None,
             job: None,
             job_consumed: false,
             source_pending: None,
@@ -215,22 +259,36 @@ impl EditorSession {
 
     /// `_document` of a state; the static part is reused while its board and locks are.
     fn document(&mut self, state: &State, pending: bool) -> Result<Object> {
-        let reuse = self
-            .template
-            .as_ref()
-            .is_some_and(|(board, locks, _)| Arc::ptr_eq(board, &state.board) && *locks == state.locks);
-        if !reuse {
-            let mut template = board_scene(
-                &state.board,
-                &self.source_revision,
-                self.revision,
-                &state.locks,
-                Some(&mut self.ratsnest_cache),
-            )?;
-            merge(&mut template, physical_feature_geometry(&state.board)?);
-            self.template = Some((state.board.clone(), state.locks.clone(), template));
-        }
-        let mut scene = self.template.as_ref().expect("template").2.clone();
+        let known = self
+            .templates
+            .iter()
+            .position(|(board, locks, _)| Arc::ptr_eq(board, &state.board) && *locks == state.locks);
+        let mut scene = match known {
+            Some(index) => {
+                // Most recently shown last, so a preview does not evict the accepted board.
+                let entry = self.templates.remove(index);
+                let scene = entry.2.clone();
+                self.templates.push(entry);
+                scene
+            }
+            None => {
+                self.ratsnest_cache.shared = Some(state.board.clone());
+                let mut template = board_scene(
+                    &state.board,
+                    &self.source_revision,
+                    self.revision,
+                    &state.locks,
+                    Some(&mut self.ratsnest_cache),
+                )?;
+                merge(&mut template, physical_feature_geometry(&state.board)?);
+                if self.templates.len() == TEMPLATES {
+                    self.templates.remove(0);
+                }
+                self.templates.push((state.board.clone(), state.locks.clone(), template.clone()));
+                template
+            }
+        };
+        let facts = self.facts()?;
         scene.insert("revision".to_owned(), Value::from(self.revision));
         scene.insert("source_revision".to_owned(), Value::from(self.source_revision.as_str()));
         let board: &PhysicalBoard = &state.board.clone();
@@ -278,10 +336,8 @@ impl EditorSession {
                 scene.insert("ratsnest".to_owned(), Value::Array(edges));
             }
         }
-        if let Some(workspace) = &self.workspace {
-            let flat = copper_lang::elaborate::elaborate(&workspace.identity).map_err(Error::Value)?;
-            let nets: BTreeSet<&str> = flat.supplies.iter().map(|s| s.net.as_str()).collect();
-            scene.insert("power_nets".to_owned(), Value::Array(nets.into_iter().map(Value::from).collect()));
+        if self.workspace.is_some() {
+            scene.insert("power_nets".to_owned(), facts.power_nets.clone());
         }
         scene.insert(
             "scene_profile".to_owned(),
@@ -295,13 +351,10 @@ impl EditorSession {
         scene.insert("placement_unsaved".to_owned(), Value::from(poses(board) != self.source_poses));
         scene.insert("preview_editable".to_owned(), Value::from(pending && state.manual_preview));
         scene.insert("document_kind".to_owned(), Value::from("board"));
-        let feature_raw = match self.reviewing(state) {
-            Some(review) => review.after.raw.clone(),
-            None => self.source_raw.clone(),
+        let mut features = match self.reviewing(state) {
+            Some(review) if writable => source_features(&SourceSnapshot::new(review.after.raw.clone(), &filename)?)?,
+            _ => facts.features.clone(),
         };
-        let mut features =
-            if writable { source_features(&SourceSnapshot::new(feature_raw, &filename)?)? } else { Vec::new() };
-        let snapshot = SourceSnapshot::new(self.source_raw.clone(), &filename)?;
         features.extend(crate::definitions::board_macro_features(board)?);
         if let Some(workspace) = &self.workspace {
             let electrical = match self.reviewing(state) {
@@ -348,43 +401,13 @@ impl EditorSession {
                     "Locking a part saves its pose to the source at once. Other source edits require diff review and explicit Save. Unlocked placement stays temporary. No manufacturing signoff.",
                 ),
             );
-            let document = copper_lang::parse(&snapshot.text, &filename)?;
-            let tokens = copper_lang::tokenize(&snapshot.text, &filename)?;
-            let mut mechanical = Vec::new();
-            for declaration in &document.declarations {
-                let Declaration::Mechanical(block) = declaration else { continue };
-                for item in &block.items {
-                    let MechanicalItem::Feature(item) = item else { continue };
-                    let spans = declaration_spans(&tokens, item.location.offset, false);
-                    let parameters: Object =
-                        spans.parameters(&snapshot).into_iter().map(|(k, v)| (k, Value::from(v))).collect();
-                    mechanical.push(object(vec![
-                        ("kind", Value::from(item.kind.as_str())),
-                        ("name", Value::from(item.name.as_str())),
-                        ("shape", Value::from(item.shape.as_str())),
-                        ("line", Value::from(item.location.line as i64)),
-                        ("editable", Value::from(true)),
-                        ("parameters", Value::Object(parameters)),
-                    ]));
-                }
-            }
-            scene.insert("mechanical_features".to_owned(), Value::Array(mechanical));
+            scene.insert("mechanical_features".to_owned(), Value::Array(facts.mechanical.clone()));
             if let Some(Value::Array(components)) = scene.get_mut("components") {
                 for component in components.iter_mut() {
-                    let reference = component.get("reference").and_then(Value::as_str).unwrap_or("").to_owned();
-                    let own: Vec<&Vec<String>> = document
-                        .declarations
-                        .iter()
-                        .filter_map(|d| match d {
-                            Declaration::Constraint(c)
-                                if c.kind == "fixed_placement" && c.targets.contains(&reference) =>
-                            {
-                                Some(&c.targets)
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    let owned = own.len() == 1 && *own[0] == [reference.clone()];
+                    let owned = component
+                        .get("reference")
+                        .and_then(Value::as_str)
+                        .is_some_and(|reference| facts.lock_owned.contains(reference));
                     if let Value::Object(entry) = component {
                         entry.insert("source_lock_owned".to_owned(), Value::from(owned));
                     }
@@ -404,6 +427,67 @@ impl EditorSession {
             }
         }
         Ok(scene)
+    }
+
+    /// The source-only scene parts of the current source revision.
+    fn facts(&mut self) -> Result<Arc<SourceFacts>> {
+        if let Some((revision, facts)) = &self.source_facts
+            && *revision == self.source_revision
+        {
+            return Ok(facts.clone());
+        }
+        let filename = copper_lang::paths::display(&self.source);
+        let power_nets = match &self.workspace {
+            Some(workspace) => {
+                let flat = copper_lang::elaborate::elaborate(&workspace.identity).map_err(Error::Value)?;
+                let nets: BTreeSet<&str> = flat.supplies.iter().map(|s| s.net.as_str()).collect();
+                Value::Array(nets.into_iter().map(Value::from).collect())
+            }
+            None => Value::Null,
+        };
+        let mut facts =
+            SourceFacts { power_nets, features: Vec::new(), mechanical: Vec::new(), lock_owned: BTreeSet::new() };
+        if self.workspace.is_some() {
+            let snapshot = SourceSnapshot::new(self.source_raw.clone(), &filename)?;
+            facts.features = source_features(&snapshot)?;
+            let document = copper_lang::parse(&snapshot.text, &filename)?;
+            let tokens = copper_lang::tokenize(&snapshot.text, &filename)?;
+            let mut placements: IndexMap<&str, Vec<&Vec<String>>> = IndexMap::new();
+            for declaration in &document.declarations {
+                match declaration {
+                    Declaration::Mechanical(block) => {
+                        for item in &block.items {
+                            let MechanicalItem::Feature(item) = item else { continue };
+                            let spans = declaration_spans(&tokens, item.location.offset, false);
+                            let parameters: Object =
+                                spans.parameters(&snapshot).into_iter().map(|(k, v)| (k, Value::from(v))).collect();
+                            facts.mechanical.push(object(vec![
+                                ("kind", Value::from(item.kind.as_str())),
+                                ("name", Value::from(item.name.as_str())),
+                                ("shape", Value::from(item.shape.as_str())),
+                                ("line", Value::from(item.location.line as i64)),
+                                ("editable", Value::from(true)),
+                                ("parameters", Value::Object(parameters)),
+                            ]));
+                        }
+                    }
+                    Declaration::Constraint(constraint) if constraint.kind == "fixed_placement" => {
+                        for target in &constraint.targets {
+                            placements.entry(target.as_str()).or_default().push(&constraint.targets);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            facts.lock_owned = placements
+                .into_iter()
+                .filter(|(reference, own)| own.len() == 1 && own[0].len() == 1 && own[0][0] == *reference)
+                .map(|(reference, _)| reference.to_owned())
+                .collect();
+        }
+        let facts = Arc::new(facts);
+        self.source_facts = Some((self.source_revision.clone(), facts.clone()));
+        Ok(facts)
     }
 
     /// `scene`.

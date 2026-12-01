@@ -13,17 +13,36 @@ use std::time::Instant;
 use copper_editor::project::{BuildSettings, Session, document_session};
 use copper_json::{Object, Value};
 
-fn revision(session: &mut Session) -> String {
-    match &session.scene().expect("a scene")["revision"] {
-        Value::Int(n) => n.to_string(),
-        other => panic!("revision {other:?}"),
+/// The session revision a response leaves: a preview's, or the accepted scene's.
+fn revision_of(response: &Object) -> Option<String> {
+    let scene = response.get("preview").or_else(|| response.get("scene"))?;
+    match scene.get("revision") {
+        Some(Value::Int(n)) => Some(n.to_string()),
+        _ => None,
     }
 }
 
+thread_local! {
+    static REVISION: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// One operation at the revision the last response left, as the page sends it.
 fn operate(session: &mut Session, json: &str) -> copper_editor::Result<Object> {
-    let json = json.replace("REVISION", &revision(session));
+    let json = json.replace("REVISION", &REVISION.with(|r| r.borrow().clone()));
     let Ok(Value::Object(request)) = copper_json::parse(&json) else { panic!("request {json}") };
-    session.operation(&request)
+    let response = session.operation(&request);
+    match response.as_ref().ok().and_then(revision_of) {
+        Some(revision) => REVISION.with(|r| *r.borrow_mut() = revision),
+        // A refused operation: read the revision as the page does after an error.
+        None => resync(session),
+    }
+    response
+}
+
+fn resync(session: &mut Session) {
+    if let Value::Int(n) = &session.scene().expect("a scene")["revision"] {
+        REVISION.with(|r| *r.borrow_mut() = n.to_string());
+    }
 }
 
 fn integer(value: &Value) -> i64 {
@@ -66,6 +85,7 @@ fn main() {
         timed("open", 1, || document_session(Path::new(board), &settings, None, None).expect("the board opens"));
     let scene = timed("first scene", 1, || session.scene().expect("a scene"));
     timed("scene again", runs, || session.scene().expect("a scene"));
+    resync(&mut session);
     let components = scene["components"].as_array().expect("components");
     println!(
         "{} components, scene {} bytes",
@@ -89,8 +109,30 @@ fn main() {
     let (x, y) = (integer(&position[0]), integer(&position[1]));
     let rotation = part.get("rotation").and_then(Value::as_str).expect("a rotation").to_owned();
     let side = part.get("side").and_then(Value::as_str).expect("a side").to_owned();
+    if let Session::Board(board_session) = &session {
+        let board = &board_session.state.board;
+        let poses = copper_pcb::keepouts::placement_map(board);
+        timed("  hard legality of the layout", runs, || {
+            copper_drc::legality::placement_solution_is_hard_legal(board, &poses).expect("legality")
+        });
+        let reasons = timed("  rejection reasons of the layout", runs, || {
+            copper_drc::legality::placement_rejection_reasons(board, &poses).expect("reasons")
+        });
+        println!("  {} rejection reasons", reasons.len());
+        timed("  relative violations", runs, || {
+            copper_drc::legality::relative_placement_violations(board, &poses).expect("violations")
+        });
+    }
     println!("moving {reference}");
     let mut step = 0;
+    timed("move (preview)", 1, || {
+        let request = format!(
+            r#"{{"action":"move","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{y},"rotation":"{rotation}","side":"{side}"}}"#,
+            x + 5_000
+        );
+        operate(&mut session, &request).expect("a preview")
+    });
+    operate(&mut session, r#"{"action":"discard","revision":REVISION}"#).expect("discard");
     timed("move (preview) + discard", runs, || {
         step += 1;
         let request = format!(
@@ -101,6 +143,27 @@ fn main() {
         operate(&mut session, r#"{"action":"discard","revision":REVISION}"#).expect("discard");
         result
     });
+    // The incremental ratsnest of the preview equals a full recomputation.
+    let request = format!(
+        r#"{{"action":"move","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{},"rotation":"{rotation}","side":"{side}"}}"#,
+        x + 3_000_000,
+        y + 2_000_000
+    );
+    let preview = operate(&mut session, &request).expect("a preview");
+    if let Session::Board(board_session) = &session {
+        let board = &board_session.pending.as_ref().expect("a pending preview").board;
+        let full = copper_editor::scene::ratsnest(board, None).expect("a ratsnest");
+        let Value::Object(shown) = &preview["preview"] else { panic!("a preview scene") };
+        let same = shown["ratsnest"].as_array().is_some_and(|edges| {
+            let mut edges: Vec<String> = edges.iter().map(|e| copper_json::Dumps::default().dumps(e)).collect();
+            let mut full: Vec<String> = full.iter().map(|e| copper_json::Dumps::default().dumps(e)).collect();
+            edges.sort();
+            full.sort();
+            edges == full
+        });
+        println!("incremental ratsnest equals a full one: {same} ({} airwires)", full.len());
+    }
+    operate(&mut session, r#"{"action":"discard","revision":REVISION}"#).expect("discard");
     if !write {
         return;
     }
