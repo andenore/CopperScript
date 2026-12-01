@@ -504,6 +504,27 @@ so a viewer can list and frame it. Build options (`--locked`,
 `--offline`, `--fab-profile`, `--layers`, `--footprint-root`,
 `--allow-proxy-footprints`) are those of `edit-mechanical`.
 
+## Realistic look and 3D
+
+**Realistic** (or **V**) draws the side in view as the board looks: solder
+mask, silkscreen, metal pads, paste and lit part bodies, under the same
+selection, drag and lock handling as the plain view. It follows every move and
+view change. It is a picture, not a check: mask expansion and paste reduction
+are not modelled, and each body is a box sized from its pads.
+
+**3D** (or **3**) shows the board and a generated body for every part: drag
+orbits, Shift-drag or right-drag pans, the wheel zooms, **7**, **1** and **3**
+look from the top, front and right (with Shift from the bottom, back and
+left), **5** switches between perspective and orthographic, and Escape
+returns. The view is for inspection; editing stays in 2D, and the 3D view
+follows the layout when it changes. The bodies are the approximate ones the
+KiCad export writes for every footprint (`/api/bodies`), not vendor STEP
+models, and the board is drawn as its bounding rectangle at the stackup
+thickness.
+
+Both views are drawn by the renderers CopperReview uses
+(`crates/copper-editor/assets/render/`), from the editor's own scene.
+
 ## Nets, problems and drag readout
 
 Double-click a pad, or choose **Highlight net** in the View tab, to highlight

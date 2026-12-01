@@ -314,3 +314,15 @@ fn probe_reports_a_pose_without_changing_the_session() {
         Some(&Value::Array(vec![Value::from(10_000_000i64), Value::from(10_000_000i64)]))
     );
 }
+
+#[test]
+fn every_placed_footprint_has_a_generated_body() {
+    let source = project("bodies");
+    let session = open(&source);
+    let served = session.bodies().expect("bodies");
+    let Value::Object(bodies) = &served["bodies"] else { panic!("bodies") };
+    assert_eq!(bodies.len(), 1, "R1 and R2 share one footprint");
+    let body = bodies.values().next().unwrap();
+    assert!(body.get("wrl").and_then(Value::as_str).unwrap().starts_with("#VRML V2.0"));
+    assert!(body.get("kind").and_then(Value::as_str).is_some());
+}

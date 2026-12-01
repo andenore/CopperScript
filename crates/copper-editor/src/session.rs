@@ -490,6 +490,26 @@ impl EditorSession {
         Ok(facts)
     }
 
+    /// The generated body of each footprint a placed part uses, as VRML in
+    /// millimetres in the footprint's own frame: the bodies the KiCad export
+    /// writes, for the editor's 3D view.
+    pub fn bodies(&self) -> Object {
+        let board = &self.pending.as_ref().unwrap_or(&self.state).board;
+        let used: BTreeSet<&str> = board.placements.iter().map(|pose| pose.footprint.as_str()).collect();
+        let bodies: Object = used
+            .into_iter()
+            .filter_map(|name| {
+                let footprint = board.footprints.get(name)?;
+                let body = copper_physical::body::generate_body(footprint);
+                Some((
+                    name.to_owned(),
+                    object(vec![("kind", Value::from(body.kind.value())), ("wrl", Value::from(body.to_wrl()))]),
+                ))
+            })
+            .collect();
+        response(vec![("bodies", Value::Object(bodies))])
+    }
+
     /// `scene`.
     pub fn scene(&mut self) -> Result<Object> {
         self.poll_job()?;

@@ -399,6 +399,8 @@ function render() {
   $("placement-constraint-warnings").hidden=!placementWarnings.length;
   $("constraint-warnings").textContent=placementWarnings.map(item=>item.message).join("\n")||"No relative placement warnings.";
   updateControls();
+  drawLook();
+  if (!$("view3d").hidden) draw3d();
 }
 function updateControls() {
   const s = scene(), component = s?.components.find(c => c.reference===selected);
@@ -1129,6 +1131,8 @@ $("board").addEventListener("keydown",event=>{
   }
   // Ctrl/Cmd+S saves (document handler); no single-key shortcut takes a modifier.
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if(event.key.toLowerCase()==="v"){event.preventDefault();$("look-toggle").click();return;}
+  if(event.key==="3"){event.preventDefault();set3d(true);return;}
   if(event.key==="+" || event.key==="="){event.preventDefault();zoom(.8);return;}
   if(event.key==="-"){event.preventDefault();zoom(1.25);return;}
   if(event.key.toLowerCase()==="f" || event.key==="Home"){event.preventDefault();resetFit();render();return;}
@@ -1348,3 +1352,175 @@ $("board").addEventListener("click",event=>{
 });
 featureMode();
 updateControls();reloadScene();
+
+// ---------------------------------------------------------------------------
+// Realistic look and 3D view. The renderers in ./render/ are the ones
+// CopperReview uses; `renderScene` gives them the editor's scene in the shape
+// they draw (millimetres, y down, KiCad layer names).
+let renderLib=null, renderLoading=null, view3d=null, bodyCache={key:"",bodies:new Map()};
+function loadRender() {
+  renderLoading ||= Promise.all(["board-look","view3d","model3d","silk-text"].map(name=>import(`./render/${name}.js`)))
+    .then(([look,view,model,text])=>{renderLib={look,view,model,text};return renderLib;});
+  return renderLoading;
+}
+const toMm=p=>[p[0]/1e6,p[1]/1e6];
+// A pad or drill shape (a spine swept by a radius) as the size, angle and kind the renderers draw.
+function shapeBox(shape) {
+  const spine=shape.spine.map(toMm), r=shape.radius_nm/1e6;
+  const centre=[spine.reduce((s,p)=>s+p[0],0)/spine.length, spine.reduce((s,p)=>s+p[1],0)/spine.length];
+  const span=(a,b)=>Math.hypot(b[0]-a[0],b[1]-a[1]), angle=(a,b)=>-Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI;
+  if (spine.length<2 || (spine.length===2 && span(spine[0],spine[1])<1e-6)) return {centre,size:[2*r,2*r],rotation:0,shape:"circle",ratio:0};
+  if (spine.length===2) return {centre,size:[span(spine[0],spine[1])+2*r,2*r],rotation:angle(spine[0],spine[1]),shape:"oval",ratio:0};
+  const w=span(spine[0],spine[1])+2*r, h=span(spine[1],spine[2])+2*r;
+  return {centre,size:[w,h],rotation:angle(spine[0],spine[1]),shape:r>0?"roundrect":"rect",ratio:r>0?Math.min(.5,r/Math.min(w,h)):0};
+}
+function circleLoop(centre,radius,steps=48) {
+  const loop=[];for(let i=0;i<=steps;i++){const a=i*2*Math.PI/steps;loop.push([centre[0]+radius*Math.cos(a),centre[1]+radius*Math.sin(a)]);}
+  return loop;
+}
+function outlineDrawings(s) {
+  const edge=points=>({layer:"Edge.Cuts",points});
+  const o=s.outline, drawings=[];
+  if (o.path) {
+    const points=[toMm(o.path[0].start)];
+    for (const segment of o.path) {
+      if (segment.kind==="arc" && segment.mid) {
+        // Sample the arc through start, mid and end.
+        const [a,m,b]=[segment.start,segment.mid,segment.end].map(toMm);
+        const d=2*(a[0]*(m[1]-b[1])+m[0]*(b[1]-a[1])+b[0]*(a[1]-m[1]));
+        if (Math.abs(d)>1e-9) {
+          const sq=p=>p[0]*p[0]+p[1]*p[1];
+          const cx=(sq(a)*(m[1]-b[1])+sq(m)*(b[1]-a[1])+sq(b)*(a[1]-m[1]))/d, cy=(sq(a)*(b[0]-m[0])+sq(m)*(a[0]-b[0])+sq(b)*(m[0]-a[0]))/d;
+          const radius=Math.hypot(a[0]-cx,a[1]-cy), at=p=>Math.atan2(p[1]-cy,p[0]-cx);
+          let [t0,tm,t1]=[at(a),at(m),at(b)];
+          const turn=(from,to,ccw)=>{let v=to-from;if(ccw){while(v<0)v+=2*Math.PI;}else{while(v>0)v-=2*Math.PI;}return v;};
+          const ccw=turn(t0,tm,true)<turn(t0,t1,true), sweep=turn(t0,t1,ccw);
+          for (let i=1;i<=16;i++) points.push([cx+radius*Math.cos(t0+sweep*i/16),cy+radius*Math.sin(t0+sweep*i/16)]);
+          continue;
+        }
+      }
+      points.push(toMm(segment.end));
+    }
+    drawings.push(edge(points));
+  } else if (o.circle) drawings.push(edge(circleLoop(toMm(o.circle.center),o.circle.radius_nm/1e6,96)));
+  else {const points=o.vertices.map(toMm);drawings.push(edge([...points,points[0]]));}
+  for (const cutout of o.cutouts||[]) {
+    const vertices=Array.isArray(cutout) ? cutout : cutout.vertices;
+    if (vertices?.length>2) {const points=vertices.map(toMm);drawings.push(edge([...points,points[0]]));}
+  }
+  for (const hole of s.holes||[]) drawings.push(edge(circleLoop(toMm(hole.position),hole.diameter_nm/2e6)));
+  for (const slot of s.slots||[]) {
+    // A slot is a stadium: two half circles joined by its sides.
+    const [a,b]=[toMm(slot.start),toMm(slot.end)], r=slot.width_nm/2e6, t=Math.atan2(b[1]-a[1],b[0]-a[0]), loop=[];
+    for (let i=0;i<=16;i++){const u=t+Math.PI/2+i*Math.PI/16;loop.push([a[0]+r*Math.cos(u),a[1]+r*Math.sin(u)]);}
+    for (let i=0;i<=16;i++){const u=t-Math.PI/2+i*Math.PI/16;loop.push([b[0]+r*Math.cos(u),b[1]+r*Math.sin(u)]);}
+    drawings.push(edge([...loop,loop[0]]));
+  }
+  return drawings;
+}
+function renderScene(s) {
+  const drawings=outlineDrawings(s), texts=[];
+  for (const item of s.artwork||[]) {
+    if (item.material!=="silkscreen") continue;
+    const layer=item.layer || (item.side==="back" ? "B.SilkS" : "F.SilkS");
+    if (item.kind==="text") {const size=item.size_nm/1e6;texts.push({text:item.text,layer,position_mm:toMm(item.position),size_mm:[size,size],thickness_mm:(item.width_nm||0)/1e6,rotation_deg:Number(item.rotation)||0,mirror:!!item.mirrored,justify:[]});}
+    else if (item.vertices?.length>1) {const points=item.vertices.map(toMm);drawings.push({layer,points:item.kind==="polygon"?[...points,points[0]]:points,width_mm:(item.width_nm||120000)/1e6,filled:!!item.filled});}
+  }
+  const components=s.components.map(c=>{
+    const back=c.side==="back", copper=back?"B.Cu":"F.Cu", prefix=back?"B.":"F.";
+    const pads=c.pads.filter(pad=>pad.shape && pad.kind!=="aperture").map(pad=>{
+      const box=shapeBox(pad.shape), through=pad.kind==="through_hole", bare=pad.kind==="non_plated_through_hole";
+      const drill=pad.drill ? shapeBox(pad.drill).size : [];
+      return {number:pad.number,position_mm:box.centre,size_mm:box.size,shape:box.shape,roundrect_ratio:box.ratio,rotation_deg:box.rotation,
+        kind:through?"thru_hole":bare?"np_thru_hole":"smd",layers:bare?[]:through?["F.Cu","B.Cu"]:[copper],drill_mm:drill,
+        paste_layers:pad.kind==="smd"?[prefix+"Paste"]:[]};
+    });
+    const graphics=(c.silkscreen||[]).map(g=>g.kind==="circle" ?
+      {layer:prefix+"SilkS",points:circleLoop(toMm(g.center),Math.hypot(g.end[0]-g.center[0],g.end[1]-g.center[1])/1e6,24),width_mm:(g.width_nm||120000)/1e6,filled:!!g.filled} :
+      {layer:prefix+"SilkS",points:[toMm(g.start),toMm(g.end)],width_mm:(g.width_nm||120000)/1e6,filled:false});
+    // No fabrication outline is passed: the scene's body box covers the pads, so the
+    // renderers size each body from its pad centres and the pads show around it.
+    return {reference:c.reference,side:c.side,position_mm:toMm(c.position),rotation_deg:Number(c.rotation)||0,pads,graphics,
+      body_input:{pads:[],name:c.footprint,side:c.side}};
+  });
+  return {board:{bounds_mm:s.bounds.map(v=>v/1e6)},thickness_mm:(s.stackup_thickness_nm||1600000)/1e6,drawings,texts,components,zones:[],tracks:[],vias:[]};
+}
+// The realistic look is a canvas under the SVG, redrawn for every scene and view change.
+function drawLook() {
+  const canvas=$("look"), on=$("look-toggle").getAttribute("aria-pressed")==="true" && !!renderLib && !!scene() && !!viewbox && $("view3d").hidden;
+  $("board").classList.toggle("realistic",on);canvas.hidden=!on;
+  if (!on) return;
+  const box=$("board").getBoundingClientRect(), dpr=window.devicePixelRatio||1, [vx,vy,vw,vh]=viewbox;
+  const width=Math.max(1,Math.round(box.width*dpr)), height=Math.max(1,Math.round(box.height*dpr));
+  if (canvas.width!==width || canvas.height!==height) {canvas.width=width;canvas.height=height;}
+  const ctx=canvas.getContext("2d"), k=Math.min(box.width/vw,box.height/vh);
+  ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,width,height);
+  // The SVG fits its viewBox centred (preserveAspectRatio xMidYMid meet); do the same.
+  ctx.setTransform(k*dpr,0,0,k*dpr,((box.width-vw*k)/2-vx*k)*dpr,((box.height-vh*k)/2-vy*k)*dpr);
+  const drawn=renderScene(scene());
+  try {renderLib.look.drawRealistic(ctx,drawn,{side:$("side").value==="back"?"back":"front",zoom:k,outline:renderLib.look.outlineLoops(drawn.drawings)});}
+  catch (error) {status(`Realistic look failed: ${error.message}`,true);}
+}
+async function setRealistic(on) {
+  $("look-toggle").setAttribute("aria-pressed",String(on));
+  if (on) {try {await loadRender();} catch (error) {$("look-toggle").setAttribute("aria-pressed","false");status(`Realistic look unavailable: ${error.message}`,true);}}
+  drawLook();
+}
+$("look-toggle").onclick=()=>setRealistic($("look-toggle").getAttribute("aria-pressed")!=="true");
+new MutationObserver(drawLook).observe($("board"),{attributes:true,attributeFilter:["viewBox"]});
+new ResizeObserver(()=>{drawLook();}).observe($("stage"));
+// 3D: the same scene as a board slab with generated bodies. Inspect only; editing stays in 2D.
+async function loadBodies(lib,drawn) {
+  const footprints=[...new Set(scene().components.map(c=>c.footprint))].sort(), key=`${accepted.source_revision}:${footprints.join("|")}`;
+  if (bodyCache.key!==key) {
+    const served=(await api("/api/bodies")).bodies||{}, parsed=new Map();
+    for (const [name,body] of Object.entries(served)) {
+      try {
+        const front=lib.model.parseVrml(body.wrl);
+        // A back-side footprint is mirrored about its y axis, like its pads.
+        const back={...front,parts:front.parts.map(part=>({...part,points:part.points.map((value,index)=>index%3===0?-value:value)}))};
+        parsed.set(name,{front,back});
+      } catch (_) { /* That footprint is drawn without a body. */ }
+    }
+    bodyCache={key,bodies:parsed};
+  }
+  const bodies=new Map();
+  for (const component of drawn.components) {
+    const body=bodyCache.bodies.get(component.body_input.name), inputKey=lib.model.bodyInputKey(component);
+    if (body && inputKey) bodies.set("input:"+inputKey,component.side==="back"?body.back:body.front);
+  }
+  return bodies;
+}
+async function draw3d(keepCamera=true) {
+  if ($("view3d").hidden || !scene()) return;
+  try {
+    const lib=await loadRender(), drawn=renderScene(scene()), bodies=await loadBodies(lib,drawn);
+    view3d ||= lib.view.createView3d($("view3d"));
+    if (!view3d) throw new Error("this browser has no WebGL");
+    const camera=keepCamera && view3d.loaded ? {...view3d.camera} : null;
+    const soup=lib.model.buildSoup(drawn,bodies,drawn.thickness_mm,{textRects:lib.text.textRects});
+    view3d.setSoup(soup,drawn.board.bounds_mm);view3d.loaded=true;
+    if (camera) view3d.camera=camera;
+    const {drawn:shown,missing}=soup.summary;
+    status(`3D: ${shown} generated bod${shown===1?"y":"ies"}${missing ? `, ${missing} part${missing===1?"":"s"} without one` : ""}. Bodies are approximate. Drag orbits, Shift-drag pans, wheel zooms; Escape or the 3D button returns to editing.`);
+  } catch (error) {
+    $("view3d").hidden=true;$("view3d-toggle").setAttribute("aria-pressed","false");$("board").style.visibility="";
+    status(`3D view failed: ${error.message}`,true);drawLook();
+  }
+}
+function set3d(on) {
+  $("view3d").hidden=!on;$("view3d-toggle").setAttribute("aria-pressed",String(on));
+  // The SVG keeps its place in the layout; it is only not shown or hit under the 3D canvas.
+  $("board").style.visibility=on ? "hidden" : "";
+  drawLook();
+  if (on) {draw3d(false);$("view3d").focus({preventScroll:true});} else $("board").focus({preventScroll:true});
+}
+$("view3d-toggle").onclick=()=>set3d($("view3d").hidden);
+$("view3d").addEventListener("keydown",event=>{
+  if (event.ctrlKey || event.metaKey || event.altKey || !view3d || !scene()) return;
+  const bounds=scene().bounds.map(v=>v/1e6), named={Digit7:event.shiftKey?"bottom":"top",Digit1:event.shiftKey?"back":"front",Digit3:event.shiftKey?"left":"right"}[event.code];
+  if (event.key==="Escape") {event.preventDefault();set3d(false);}
+  else if (event.key.toLowerCase()==="f" || event.key==="Home") {event.preventDefault();view3d.view("top",bounds);}
+  else if (event.code==="Digit5" || event.key.toLowerCase()==="o") {event.preventDefault();view3d.orthographic=!view3d.orthographic;}
+  else if (named) {event.preventDefault();view3d.view(named,bounds);}
+});

@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5 and part of U6 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5, R2–R4 and parts of U6 and R1 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -166,10 +166,10 @@ copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 
 | Step | Work | Done when |
 |---|---|---|
-| R1 | Move CopperReview's renderers into a CopperScript web package beside `copper-web`, with their tests. CopperReview consumes the package at its pinned CopperScript version. | CopperReview draws the same images from the package |
-| R2 | Editor scene adapter and a body endpoint: the server returns generated bodies and cached STEP or VRML models for the session's footprints. | Bodies for the demo board and CopperAssetTracker load in the editor |
-| R3 | Realistic look as a view mode in the editor (mask, silkscreen, pads), on the live session. Editing works in it. | Screenshots checked against CopperReview for the same board |
-| R4 | 3D as an inspect-only view in the editor, with CopperReview's view keys. | Same camera and bodies as CopperReview for an exported board |
+| R1 | Move CopperReview's renderers into a CopperScript web package beside `copper-web`, with their tests. CopperReview consumes the package at its pinned CopperScript version. | CopperReview draws the same images from the package | Half done 2026-12-01: the four renderer modules are in `crates/copper-editor/assets/render/`, copied unchanged from CopperReview `8d8c5bc`. CopperReview still has its own copies; switching its build to take them from its pinned CopperScript needs this branch merged first |
+| R2 | Editor scene adapter and a body endpoint: the server returns generated bodies and cached STEP or VRML models for the session's footprints. | Bodies for the demo board and CopperAssetTracker load in the editor | Done 2026-12-01: `renderScene` in `editor.js` converts the editor scene in the page, and `GET /api/bodies` returns the generated body of each placed footprint. Vendor STEP or VRML models are not served |
+| R3 | Realistic look as a view mode in the editor (mask, silkscreen, pads), on the live session. Editing works in it. | Screenshots checked against CopperReview for the same board | Done 2026-12-01 (Realistic, **V**). Looked at on CopperAssetTracker; not compared pixel for pixel with CopperReview |
+| R4 | 3D as an inspect-only view in the editor, with CopperReview's view keys. | Same camera and bodies as CopperReview for an exported board | Done 2026-12-01 (3D, **3**), with CopperReview's camera and view keys but without its axis indicator |
 | R5 | Fix the shared limits once: the real outline with cutouts and holes, the stackup's board thickness, back-side parts and rotated or offset models checked against KiCad. | Compared with `kicad-cli pcb render` on two boards |
 | R6 | Enclosure inspection in 3D: height limits and tool-access regions from source drawn as volumes, with the parts that break them marked. | The deferred item in the mechanical editor guide is closed |
 

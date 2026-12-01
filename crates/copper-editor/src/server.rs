@@ -49,7 +49,12 @@ pub fn token_urlsafe(count: usize) -> String {
 }
 
 /// The bundled browser client (`assets/`).
-const ASSETS: [(&str, &[u8], &str); 4] = [
+const ASSETS: [(&str, &[u8], &str); 8] = [
+    // The board renderers shared with CopperReview (see assets/render/README.md).
+    ("/render/board-look.js", include_bytes!("../assets/render/board-look.js"), "text/javascript; charset=utf-8"),
+    ("/render/silk-text.js", include_bytes!("../assets/render/silk-text.js"), "text/javascript; charset=utf-8"),
+    ("/render/view3d.js", include_bytes!("../assets/render/view3d.js"), "text/javascript; charset=utf-8"),
+    ("/render/model3d.js", include_bytes!("../assets/render/model3d.js"), "text/javascript; charset=utf-8"),
     ("/", include_bytes!("../assets/index.html"), "text/html; charset=utf-8"),
     ("/editor.js", include_bytes!("../assets/editor.js"), "text/javascript; charset=utf-8"),
     ("/editor.css", include_bytes!("../assets/editor.css"), "text/css; charset=utf-8"),
@@ -306,6 +311,10 @@ fn handle(server: &Shared, mut stream: TcpStream, port: u16, token: &str) {
                     Error::Stale(message) => Error::Value(message),
                     other => other,
                 }))
+            }
+            None if path == "/api/bodies" => {
+                let session = session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                outcome_of(session.bodies())
             }
             None => match ASSETS.iter().find(|(name, _, _)| *name == path) {
                 Some((_, bytes, mime)) => Outcome::Respond(200, bytes.to_vec(), mime),

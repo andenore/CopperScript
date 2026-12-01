@@ -154,6 +154,16 @@ svg {
   flex:1;
   min-height:0;
   touch-action:none}
+#stage {flex:1;min-height:0;display:flex;position:relative;--board-bg:#111a22}
+#look {position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#view3d {position:absolute;inset:0;width:100%;height:100%;touch-action:none;outline:none}
+#board.realistic .pad,#board.realistic .drill,#board.realistic .body,#board.realistic .outline,
+#board.realistic .artwork,#board.realistic .ref {opacity:0}
+#board.realistic .net-highlight {opacity:.85}
+#board.realistic .component.selected .body,#board.realistic .component.pose-invalid .body {opacity:.55}
+#board.realistic .courtyard {opacity:.35}
+#board.realistic .component.selected .courtyard,#board.realistic .component.locked .courtyard {opacity:1}
+button[aria-pressed="true"] {background:#2f5d50;border-color:#5fb39a}
 
 footer {
   flex-shrink:0;

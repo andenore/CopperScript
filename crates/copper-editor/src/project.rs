@@ -131,6 +131,16 @@ impl Session {
             Session::Definition(session) => session.operation(request),
         }
     }
+
+    /// The generated 3D body of each footprint on the board, for the 3D view.
+    pub fn bodies(&self) -> Result<copper_json::Object> {
+        match self {
+            Session::Board(session) => Ok(session.bodies()),
+            Session::Definition(_) => {
+                Ok([("bodies".to_owned(), copper_json::Value::Object(Default::default()))].into_iter().collect())
+            }
+        }
+    }
 }
 
 /// `document_session`: the editor session of a document read from disk.
