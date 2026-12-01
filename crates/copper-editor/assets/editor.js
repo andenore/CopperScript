@@ -1499,14 +1499,54 @@ async function draw3d(keepCamera=true) {
     if (!view3d) throw new Error("this browser has no WebGL");
     const camera=keepCamera && view3d.loaded ? {...view3d.camera} : null;
     const soup=lib.model.buildSoup(drawn,bodies,drawn.thickness_mm,{textRects:lib.text.textRects});
+    const limits=addEnclosure(soup,scene(),drawn.thickness_mm);
     view3d.setSoup(soup,drawn.board.bounds_mm);view3d.loaded=true;
     if (camera) view3d.camera=camera;
     const {drawn:shown,missing}=soup.summary;
-    status(`3D: ${shown} generated bod${shown===1?"y":"ies"}${missing ? `, ${missing} part${missing===1?"":"s"} without one` : ""}. Bodies are approximate. Drag orbits, Shift-drag pans, wheel zooms; Escape or the 3D button returns to editing.`);
+    status(`3D: ${shown} generated bod${shown===1?"y":"ies"}${missing ? `, ${missing} part${missing===1?"":"s"} without one` : ""}. Bodies are approximate.` +
+      (limits.envelopes || limits.access ? ` ${limits.envelopes} height limit${limits.envelopes===1?"":"s"} (amber) and ${limits.access} tool-access region${limits.access===1?"":"s"} (blue) shown` +
+        (limits.breaking.length ? `; in red: ${limits.breaking.join(", ")}.` : "; no part breaks one.") : "") +
+      " Drag orbits, Shift-drag pans, wheel zooms; Escape or the 3D button returns to editing.",limits.breaking.length>0);
   } catch (error) {
     $("view3d").hidden=true;$("view3d-toggle").setAttribute("aria-pressed","false");$("board").style.visibility="";
     status(`3D view failed: ${error.message}`,true);drawLook();
   }
+}
+// Enclosure height limits and tool-access regions as frames in the 3D view: a ring at
+// the limit height with posts down to the board, and the parts that break one in red.
+function addEnclosure(soup,s,thickness) {
+  const positions=[], normals=[], colors=[];
+  const triangle=(a,b,c,color)=>{
+    const u=[b[0]-a[0],b[1]-a[1],b[2]-a[2]], v=[c[0]-a[0],c[1]-a[1],c[2]-a[2]];
+    let n=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+    const length=Math.hypot(...n);if(!length)return;n=n.map(x=>x/length);
+    for (const p of [a,b,c]) {positions.push(...p);normals.push(...n);colors.push(...color);}
+  };
+  const quad=(a,b,c,d,color)=>{triangle(a,b,c,color);triangle(a,c,d,color);};
+  // World frame of the renderers: x right, y up the page (board y negated), z out of the top side.
+  const frame=(vertices,side,height,color)=>{
+    const back=side==="back", level=z=>back ? -thickness-z : z, points=vertices.map(toMm).map(([x,y])=>[x,-y]), bar=.18;
+    points.forEach((p,index)=>{
+      const q=points[(index+1)%points.length], length=Math.hypot(q[0]-p[0],q[1]-p[1]);if(!length)return;
+      const n=[-(q[1]-p[1])/length*bar,(q[0]-p[0])/length*bar], top=level(height);
+      // The ring at the limit, a matching line on the board, and a post at each corner.
+      for (const z of [top,level(.08)]) quad([p[0]+n[0],p[1]+n[1],z],[q[0]+n[0],q[1]+n[1],z],[q[0]-n[0],q[1]-n[1],z],[p[0]-n[0],p[1]-n[1],z],color);
+      quad([p[0]-bar,p[1],level(0)],[p[0]+bar,p[1],level(0)],[p[0]+bar,p[1],top],[p[0]-bar,p[1],top],color);
+      quad([p[0],p[1]-bar,level(0)],[p[0],p[1]+bar,level(0)],[p[0],p[1]+bar,top],[p[0],p[1]-bar,top],color);
+    });
+  };
+  const envelopes=s.assembly_envelopes||[], access=s.assembly_access||[];
+  for (const envelope of envelopes) if (envelope.vertices?.length>2) frame(envelope.vertices,envelope.side,envelope.maximum_height_nm/1e6,[.96,.66,.18]);
+  // A tool needs room above the part; the frame stands 5 mm tall to show that it is a volume.
+  for (const region of access) if (region.vertices?.length>2) frame(region.vertices,region.side,5,[.36,.62,.96]);
+  // The session already decided which parts break a limit; mark what it named.
+  const breaking=[...new Set((s.placement_validation?.issues||[]).filter(issue=>/violates enclosure|assembly-access/.test(issue.message)).flatMap(issue=>issue.references||[]))].sort();
+  for (const range of soup.ranges) if (breaking.includes(range.reference)) for (let i=range.start;i<range.start+range.count;i++) soup.colors.set([.86,.2,.2],i*3);
+  if (positions.length) {
+    const join=(a,b)=>{const out=new Float32Array(a.length+b.length);out.set(a);out.set(b,a.length);return out;};
+    soup.positions=join(soup.positions,positions);soup.normals=join(soup.normals,normals);soup.colors=join(soup.colors,colors);
+  }
+  return {envelopes:envelopes.length,access:access.length,breaking};
 }
 function set3d(on) {
   $("view3d").hidden=!on;$("view3d-toggle").setAttribute("aria-pressed",String(on));

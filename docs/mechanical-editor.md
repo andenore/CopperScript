@@ -459,7 +459,8 @@ or copper credit. The view toggle and side filter affect display only. Guide
 geometry cannot be dragged; project-owned declaration transforms can be reviewed
 like other source edits. Imported owners stay read-only. Changed asset bytes stale
 the guide and block edits until reload, with no silent checksum update. Native
-manufacturing excludes guides entirely. 3D enclosure inspection is deferred.
+manufacturing excludes guides entirely. Enclosure limits and tool-access
+regions can be inspected in the 3D view; DXF guides are 2D only.
 
 
 ## Selecting and arranging several parts
@@ -521,6 +522,13 @@ follows the layout when it changes. The bodies are the approximate ones the
 KiCad export writes for every footprint (`/api/bodies`), not vendor STEP
 models, and the board is drawn as its bounding rectangle at the stackup
 thickness.
+
+The 3D view also shows the enclosure intent from source: each `enclosure`
+height limit as an amber frame at its height over its outline, on its side of
+the board, and each `assembly_access` region as a blue frame 5 mm tall. A part
+the session reports as breaking a limit or a region is drawn red and named in
+the status line. The generated body keeps its own height; a `component_height`
+changes the check, not the drawing.
 
 Both views are drawn by the renderers CopperReview uses
 (`crates/copper-editor/assets/render/`), from the editor's own scene.
