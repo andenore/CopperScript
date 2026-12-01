@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, U1–U3 and U5 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5 and part of U6 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -78,7 +78,7 @@ incremental ratsnest against a full one.
 | P2b | Incremental legality (wasm plan P2b): a move re-checks only pairs that involve moved parts. | Same reasons as today after every operation; under 16 ms per move on CopperProbe |
 | S1 | Scene deltas. Operations return the changed components, airwires and validation instead of the whole scene (418–609 KB on the consumer boards), and the page updates those nodes instead of rebuilding the SVG. | Byte-identical full scene after applying deltas, checked in tests; scene bytes per move recorded |
 | S2 | Source saves without a full rebuild where the edit cannot change anything but one pose: a direct lock save takes about as long as a source review does today (about 2 s on `full_vertical`). Reuse the compiled design and footprints; recompile only the edited declaration's effect. | A lock save under 300 ms on `full_vertical`, with the same validation results |
-| S3 | Live drag feedback (wasm plan W6): legality reasons and exact airwires for the moved parts on each frame. Needs P2b. | Per-frame check under 16 ms on CopperProbe |
+| S3 | Live drag feedback (wasm plan W6): legality reasons and exact airwires for the moved parts on each frame. Needs P2b. | Per-frame check under 16 ms on CopperProbe Implemented 2026-12-01 without P2b: a read-only `probe` checks only the moved unit against the others (hard rules), one request at a time; the part is marked and its conflicts named. Exact airwires still update on release |
 
 P0 timings on CopperAssetTracker (83 parts, `--locked --offline`, release
 build, one Windows machine, warm disk, 2026-12-01):
@@ -158,7 +158,7 @@ copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 | U1 | Marquee selection; align and distribute for the selection. Implemented 2026-12-01: a left drag on empty board selects the parts inside, and four arrange actions move the selection in one `move_many` preview. Arranging works on part origins, not body edges |
 | U2 | Net highlighting from a pad or the net list. Implemented 2026-12-01 (double-click a pad, or View → Highlight net) |
 | U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging. Implemented 2026-12-01; the readout gives landing position, movement and airwire length, not distances to rule partners |
-| U4 | Touch and pinch gestures |
+| U4 | Touch and pinch gestures. Implemented 2026-12-01: one finger drags or pans, two fingers pinch and pan. Tried with synthetic pointer events only, not on a touch screen |
 | U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server. Implemented 2026-12-01 as `copper place BOARD --operations FILE [--write] [--json]` |
 | U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them. Partly done 2026-12-01: `copper place --json` reports each problem as such a record with a frame, and a layout summary. Not done: `copper issues` and `copper view` do not read a placement report yet |
 

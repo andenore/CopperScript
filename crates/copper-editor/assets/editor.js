@@ -664,7 +664,7 @@ async function pollJob() {
   } catch(error) {status(error.message,true);}
 }
 function startDrag(event,component,g) {
-  if (event.button!==0 || busy || drag || pan) return;
+  if (event.button!==0 || busy || drag || pan || touches.size>1) return;
   if (accepted?.source_stale) {reloadChangedSource();return;}
   if (accepted?.source_review) {status("Save or discard the reviewed source change before moving components.",true);return;}
   if ($("measure").checked || $("draw-vertices").checked || $("physical-pick-point").checked) return;
@@ -696,13 +696,43 @@ function startDrag(event,component,g) {
     if (!unit) {status(`${lockedMember.reference} is locked and cannot be moved with this selection.`,true);render();return;}
     relock=anchor;
   }
+  probeNote="";
   drag={component,g,start,last:start,pointerId:event.pointerId,members,relock}; g.classList.add("dragging"); $("board").setPointerCapture(event.pointerId);
 }
 $("board").addEventListener("contextmenu",event=>event.preventDefault());
+// Touch: one finger drags a part or pans the board; two fingers pinch to zoom and pan.
+const touches=new Map();
+let pinch=null;
+const touchSpan=()=>{const [a,b]=[...touches.values()];return {distance:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),clientX:(a.clientX+b.clientX)/2,clientY:(a.clientY+b.clientY)/2};};
+$("board").addEventListener("pointerdown",event=>{
+  if (event.pointerType!=="touch") return;
+  touches.set(event.pointerId,{clientX:event.clientX,clientY:event.clientY});
+  if (touches.size!==2) return;
+  // The second finger turns whatever the first one started into a pinch.
+  cancelGesture();
+  pinch=touchSpan();
+},true);
+$("board").addEventListener("pointermove",event=>{
+  if (!touches.has(event.pointerId)) return;
+  touches.set(event.pointerId,{clientX:event.clientX,clientY:event.clientY});
+  if (!pinch || touches.size!==2 || !viewbox) return;
+  const now=touchSpan(), before=svgPoint(pinch);
+  if (now.distance>0 && pinch.distance>0) zoom(pinch.distance/now.distance,before);
+  // Keep the board point under the fingers' midpoint as it moves.
+  const after=svgPoint(now), held=svgPoint(pinch);
+  viewbox=[viewbox[0]+held[0]-after[0],viewbox[1]+held[1]-after[1],viewbox[2],viewbox[3]];
+  $("board").setAttribute("viewBox",viewbox.join(" "));
+  pinch=now;
+},true);
+for (const type of ["pointerup","pointercancel"]) $("board").addEventListener(type,event=>{
+  if (!touches.delete(event.pointerId)) return;
+  if (touches.size<2) pinch=null;
+},true);
 // Marquee: a left drag that starts on empty board selects the parts inside it.
 let marquee=null;
 $("board").addEventListener("pointerdown",event=>{
   if (event.button!==0 || !viewbox || busy || drag || pan || marquee || event.target.closest?.(".component")) return;
+  if (event.pointerType==="touch") return; // A finger on empty board pans.
   if ($("measure").checked || $("draw-vertices").checked || $("physical-pick-point").checked) return;
   if (scene()?.document_kind && scene().document_kind!=="board") return;
   const start=svgPoint(event), box=node("rect",{class:"marquee",x:start[0],y:start[1],width:0,height:0});
@@ -727,7 +757,9 @@ function endMarquee(apply) {
   if (dragged) status(next.length ? `${next.length} part${next.length===1?"":"s"} selected.` : "No parts inside the selection box.");
 }
 $("board").addEventListener("pointerdown",event=>{
-  if (event.button!==2 || !viewbox || drag || pan) return;
+  const fingerOnBoard=event.pointerType==="touch" && touches.size===1 && !event.target.closest?.(".component") &&
+    !$("measure").checked && !$("draw-vertices").checked && !$("physical-pick-point").checked;
+  if ((event.button!==2 && !fingerOnBoard) || !viewbox || drag || pan) return;
   event.preventDefault();
   const inverse=$("board").getScreenCTM().inverse();
   const start=new DOMPoint(event.clientX,event.clientY).matrixTransform(inverse);
@@ -750,6 +782,7 @@ $("board").addEventListener("pointermove",event=>{
   if (!drag) return; drag.last=svgPoint(event);
   const dx=drag.last[0]-drag.start[0],dy=drag.last[1]-drag.start[1];
   dragReadout(dx,dy);
+  dragProbe();
   for (const g of $("board").querySelectorAll(".component")) if (drag.members.has(g.dataset.reference)) g.setAttribute("transform",`translate(${dx} ${dy})`);
   // Live airwire geometry during drag; exact island/MST recomputation is server-side on release.
   const wires=$("board").querySelectorAll(".airwire"),s=scene();
@@ -797,7 +830,33 @@ function dragReadout(dx,dy) {
   }
   const signed=value=>(value>=0?"+":"−")+Math.abs(value).toFixed(3).replace(/\.?0+$/,"");
   status(`${c.reference}${drag.members.size>1 ? ` and ${drag.members.size-1} more` : ""}: X ${+x.toFixed(6)} Y ${+y.toFixed(6)} mm (${signed(sx)}, ${signed(sy)})` +
-    (count ? `; ${count} airwire${count===1?"":"s"}, ${length.toFixed(2)} mm` : ""));
+    (count ? `; ${count} airwire${count===1?"":"s"}, ${length.toFixed(2)} mm` : "") + probeNote,!!probeNote);
+}
+// Live drag feedback: ask the session whether the part may stand where it would
+// land, at most one request at a time, and mark it while it may not.
+let probing=false, probeNote="";
+async function dragProbe() {
+  const d=drag;
+  if (!d || probing || d.members.size!==expandedSelectionOf(d.component).size || !scene()?.capabilities.pose_preview) return;
+  const snap=Number($("snap").value), c=d.component;
+  if (!Number.isFinite(snap) || snap<=0) return;
+  const x_nm=Math.round(Math.round((mm(c.position[0])+d.last[0]-d.start[0])/snap)*snap*1e6);
+  const y_nm=Math.round(Math.round((mm(c.position[1])+d.last[1]-d.start[1])/snap)*snap*1e6);
+  const key=`${x_nm},${y_nm}`;
+  if (d.probed===key) return;
+  d.probed=key;probing=true;
+  try {
+    const verdict=await api("/api/operation",{action:"probe",revision:(preview||accepted).revision,reference:c.reference,x_nm,y_nm,rotation:String(c.rotation),side:c.side});
+    if (drag!==d) return;
+    d.g.classList.toggle("pose-invalid",!verdict.hard_legal);
+    probeNote=verdict.hard_legal ? "" : verdict.allowed_here ? ` — conflicts with ${verdict.conflicts.join(", ")}` : " — not allowed here (board edge, hole, keepout or region)";
+    dragReadout(d.last[0]-d.start[0],d.last[1]-d.start[1]);
+  } catch (_) { /* The release reports any failure. */ }
+  finally {probing=false;if (drag===d && d.probed!==undefined) dragProbe();}
+}
+// The parts that move with one part: itself, or its rigid unit.
+function expandedSelectionOf(component) {
+  return new Set(scene().components.filter(c=>c.reference===component.reference || (component.macro && c.macro===component.macro)).map(c=>c.reference));
 }
 function endPan() {
   const id=pan?.pointerId;pan=null;$("board").classList.remove("panning");

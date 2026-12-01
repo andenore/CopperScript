@@ -283,3 +283,34 @@ fn feature_edits_and_reviews_follow_the_draft_rule() {
     operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo on a draft layout");
     assert_eq!(std::fs::read_to_string(&source).unwrap(), locked);
 }
+
+#[test]
+fn probe_reports_a_pose_without_changing_the_session() {
+    let source = project("probe");
+    let mut session = open(&source);
+    place(&mut session, "R1", 10, 10);
+    place(&mut session, "R2", 20, 10);
+    let before = session.scene().unwrap()["revision"].clone();
+    let probe = |session: &mut Session, x_mm: i64| {
+        let request = format!(
+            r#"{{"action":"probe","revision":REVISION,"reference":"R1","x_nm":{},"y_nm":10000000,"rotation":"0","side":"front"}}"#,
+            x_mm * 1_000_000
+        );
+        operate(session, &request).expect("a verdict")
+    };
+    let free = probe(&mut session, 12);
+    assert_eq!(free["hard_legal"], Value::from(true));
+    let onto = probe(&mut session, 20);
+    assert_eq!(onto["hard_legal"], Value::from(false));
+    assert_eq!(onto["allowed_here"], Value::from(true));
+    assert_eq!(onto["conflicts"], Value::Array(vec![Value::from("R2")]));
+    let outside = probe(&mut session, 500);
+    assert_eq!(outside["allowed_here"], Value::from(false));
+    let scene = session.scene().unwrap();
+    assert_eq!(scene["revision"], before, "a probe is not an edit");
+    assert_eq!(scene["pending_preview"], Value::Null);
+    assert_eq!(
+        component(&scene, "R1").get("position"),
+        Some(&Value::Array(vec![Value::from(10_000_000i64), Value::from(10_000_000i64)]))
+    );
+}

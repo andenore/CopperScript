@@ -590,9 +590,10 @@ fn int_value(value: i128, name: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-const FIELDS: [(&str, &[&str]); 24] = [
+const FIELDS: [(&str, &[&str]); 25] = [
     ("auto_place", &[]),
     ("move", &["reference", "x_nm", "y_nm", "rotation", "side"]),
+    ("probe", &["reference", "x_nm", "y_nm", "rotation", "side"]),
     ("move_group", &["references", "dx_nm", "dy_nm"]),
     ("move_many", &["moves"]),
     ("lock", &["reference", "locked"]),
@@ -749,6 +750,13 @@ impl EditorSession {
             }
             return self.accepted();
         }
+        if action == "probe" {
+            // Read-only: the session, its revision and its previews stay as they are.
+            if exact_int(revision) != Some(&num_bigint::BigInt::from(self.revision)) {
+                return Err(Error::Stale("session changed; reload the scene".to_owned()));
+            }
+            return self.probe(request);
+        }
         if action == "reload_source" {
             if exact_int(revision) != Some(&num_bigint::BigInt::from(self.revision)) {
                 return Err(Error::Stale("session changed; reload the current scene".to_owned()));
@@ -857,16 +865,67 @@ impl EditorSession {
         }
     }
 
+    /// Whether one part may stand at a pose, and what it would conflict
+    /// with, without changing the session: the check a drag runs while the
+    /// pointer moves. The verdict is the hard rules' for the moved unit; the
+    /// commit on release stays the authority.
+    fn probe(&self, request: &Object) -> Result<Object> {
+        let base = self.base();
+        let poses = copper_pcb::keepouts::placement_map(&base.board);
+        let (reference, proposed) = Self::proposed_pose(request, &poses)?;
+        let moved = move_placement_unit(&base.board, &poses, &reference, proposed)?;
+        let unit: Vec<&String> = moved.keys().filter(|key| moved.get(*key) != poses.get(*key)).collect();
+        let policy = copper_drc::legality::Policy {
+            fixed_references: self.state.locks.iter().cloned().collect(),
+            ..copper_drc::legality::Policy::default()
+        };
+        let checker = copper_drc::legality::Checker::new(&base.board, policy);
+        let keepouts = copper_pcb::keepouts::resolved_cluster_keepouts(&base.board, &moved);
+        let nothing: IndexMap<String, copper_pcb::board::Placement> = IndexMap::new();
+        let mut allowed_here = true;
+        let mut conflicts: BTreeSet<&str> = BTreeSet::new();
+        for member in &unit {
+            let candidate = &moved[*member];
+            if !checker.legal(candidate, &nothing, Some(&keepouts))? {
+                allowed_here = false;
+                continue;
+            }
+            for (other, pose) in moved.iter().filter(|(other, _)| !unit.contains(other)) {
+                let single: IndexMap<String, copper_pcb::board::Placement> =
+                    [(other.clone(), pose.clone())].into_iter().collect();
+                if !checker.legal(candidate, &single, Some(&keepouts))? {
+                    conflicts.insert(other.as_str());
+                }
+            }
+        }
+        Ok(response(vec![
+            ("hard_legal", Value::from(allowed_here && conflicts.is_empty())),
+            ("allowed_here", Value::from(allowed_here)),
+            ("conflicts", Value::Array(conflicts.into_iter().map(Value::from).collect())),
+        ]))
+    }
+
     fn move_one(&mut self, request: &Object) -> Result<Object> {
         let base = self.base();
         let poses = copper_pcb::keepouts::placement_map(&base.board);
+        let (reference, proposed) = Self::proposed_pose(request, &poses)?;
+        if self.state.locks.contains(&reference) {
+            return editor("unlock the temporary pose before moving it");
+        }
+        let moved = move_placement_unit(&base.board, &poses, &reference, proposed)?;
+        self.check_pose_ownership(&poses, &moved)?;
+        self.manual_preview(&moved)
+    }
+
+    /// The part and the pose a `move` or `probe` request asks for.
+    fn proposed_pose(
+        request: &Object,
+        poses: &IndexMap<String, copper_pcb::board::Placement>,
+    ) -> Result<(String, copper_pcb::board::Placement)> {
         let reference = match &request["reference"] {
             Value::Str(reference) if poses.contains_key(reference) => reference.clone(),
             _ => return editor("unknown component reference"),
         };
-        if self.state.locks.contains(&reference) {
-            return editor("unlock the temporary pose before moving it");
-        }
         let text = py_str(&request["rotation"]);
         let rotation = match Decimal::parse(&text) {
             Ok(rotation) => Some(rotation),
@@ -890,9 +949,7 @@ impl EditorSession {
         proposed.position = Point::new(x, y);
         proposed.rotation_degrees = copper_pcb::decimal_rem(&rotation, 360).map_err(|e| Error::Value(e.to_string()))?;
         proposed.side = side;
-        let moved = move_placement_unit(&base.board, &poses, &reference, proposed)?;
-        self.check_pose_ownership(&poses, &moved)?;
-        self.manual_preview(&moved)
+        Ok((reference, proposed))
     }
 
     /// Several parts to positions of their own in one preview (align,

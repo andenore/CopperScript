@@ -517,7 +517,14 @@ is a button that selects the parts it names and frames them.
 
 While dragging, the status line shows where the part will land on the snap
 grid, how far it has moved, and the number and total length of its airwires at
-that position.
+that position. The session is asked whether the part may stand there (`probe`,
+which changes nothing): while it may not, the part is drawn as invalid and the
+status line names the parts it would conflict with, or says the position is
+not allowed. The check covers the hard rules for the moved part or rigid unit;
+the release is still what decides.
+
+On a touch screen one finger drags a part or, on empty board, pans; two
+fingers pinch to zoom and pan together. Selection boxes need a mouse.
 
 ## Inspection and temporary moves
 
