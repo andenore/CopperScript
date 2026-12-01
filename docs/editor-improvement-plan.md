@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0, S2 and U1–U3 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, U1–U3 and U5 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -159,7 +159,7 @@ copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 | U2 | Net highlighting from a pad or the net list. Implemented 2026-12-01 (double-click a pad, or View → Highlight net) |
 | U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging. Implemented 2026-12-01; the readout gives landing position, movement and airwire length, not distances to rule partners |
 | U4 | Touch and pinch gestures |
-| U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server |
+| U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server. Implemented 2026-12-01 as `copper place BOARD --operations FILE [--write] [--json]` |
 | U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them |
 
 ### Realistic look and 3D

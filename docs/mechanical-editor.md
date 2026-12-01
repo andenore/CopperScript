@@ -476,6 +476,30 @@ between the outermost two). Each is one move (`move_many`) and one undo step,
 checked like a drag. A locked or attached part, or a member of a rigid unit,
 in the selection stops the arrangement and is named.
 
+## Without a browser: `copper place`
+
+`copper place BOARD.copper --operations FILE.json` runs the same session
+operations from a file, for scripts and agents. The file is a JSON array of
+operations without their `revision`:
+
+```json
+[
+  {"action": "move", "reference": "R1", "x_nm": 10000000, "y_nm": 10000000, "rotation": "0", "side": "front"},
+  {"action": "move_many", "moves": [{"reference": "R2", "x_nm": 20000000, "y_nm": 10000000}]},
+  {"action": "save_placement", "references": []}
+]
+```
+
+A move that passes the hard rules is applied; one that does not is refused
+with its reasons, the run continues, and the exit status is 1. A source edit
+(`save_lock`, `save_placement`, a feature edit) is validated and its diff
+printed; `--write` saves it, and without `--write` the source is left
+unchanged and later operations do not see it. The run ends with the layout's
+legality, its placement problems and its unmet relative rules. `--json` prints
+the same as a `copperscript.place/v1` document. Build options (`--locked`,
+`--offline`, `--fab-profile`, `--layers`, `--footprint-root`,
+`--allow-proxy-footprints`) are those of `edit-mechanical`.
+
 ## Nets, problems and drag readout
 
 Double-click a pad, or choose **Highlight net** in the View tab, to highlight

@@ -38,6 +38,7 @@ mod lsp;
 mod models;
 mod option_parser;
 mod panelize;
+mod place;
 mod plan_layout;
 mod plot;
 mod power_check;

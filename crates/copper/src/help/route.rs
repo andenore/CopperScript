@@ -573,6 +573,38 @@ pub const COMMANDS: &[Command] = &[
         actions: &[],
     },
     Command {
+        name: "place",
+        group: Group::Layout,
+        summary: "run physical-editor operations from a file and report legality and the source diff",
+        options: &[
+            Opt {
+                flag: "--operations OPERATIONS",
+                help: "JSON array of editor operations (move, move_many, save_lock, save_placement, ...) without                        their revision (required)",
+            },
+            Opt {
+                flag: "--write",
+                help: "save source edits; without it they are validated and their diff is reported, and the                        source is unchanged",
+            },
+            Opt { flag: "--json", help: "print a copperscript.place/v1 document" },
+            Opt { flag: "--locked", help: "require copper.lock to match every package byte" },
+            Opt { flag: "--offline", help: "reject remote package cache misses" },
+            Opt {
+                flag: "--footprint-root FOOTPRINT_ROOT",
+                help: "extra footprint root for the physical build; may repeat",
+            },
+            Opt {
+                flag: "--layers {2,4,6}",
+                help: "copper-layer count; default derives from source requirements; must match a declared stackup",
+            },
+            Opt {
+                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
+                help: "fabrication-rule profile of the physical build (default: fab_profile of the board's build                        block, else generic)",
+            },
+            Opt { flag: "--allow-proxy-footprints", help: "explicit inspection-only proxy geometry" },
+        ],
+        actions: &[],
+    },
+    Command {
         name: "synthesize-antenna",
         group: Group::Layout,
         summary: "tune a constraint antenna in a full-wave (FDTD) model of the board",

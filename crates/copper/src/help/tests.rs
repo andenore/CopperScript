@@ -35,6 +35,7 @@ fn source(name: &str) -> &'static str {
         "lsp" => include_str!("../lsp.rs"),
         "models" => include_str!("../models.rs"),
         "panelize" => include_str!("../panelize.rs"),
+        "place" => include_str!("../place.rs"),
         "plan-layout" => include_str!("../plan_layout.rs"),
         "plot" => include_str!("../plot.rs"),
         "power-check" => include_str!("../power_check.rs"),

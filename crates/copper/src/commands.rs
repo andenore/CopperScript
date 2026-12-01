@@ -5,8 +5,8 @@ use std::io::Write;
 use crate::{
     agent_guide, assembly, audit_footprints, benchmark_routing, check, check_footprint, compare_cam, compile,
     compile_macro, completions, coupling, drc, edit_mechanical, editor_overlay, emi_check, explain, export_kicad,
-    export_kicad_pcb, export_manufacturing, fill, help, init, issues, library, lock, lsp, models, plan_layout, plot,
-    power_check, query, render, replay_critical, replay_unified, route_board, route_global, si_check, sim, state,
+    export_kicad_pcb, export_manufacturing, fill, help, init, issues, library, lock, lsp, models, place, plan_layout,
+    plot, power_check, query, render, replay_critical, replay_unified, route_board, route_global, si_check, sim, state,
     summarize, synthesize_antenna, view,
 };
 
@@ -39,6 +39,7 @@ pub const COMMANDS: &[&str] = &[
     "edit-mechanical",
     "edit",
     "editor-overlay",
+    "place",
     "synthesize-antenna",
     "si-check",
     "emi-check",
@@ -147,6 +148,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         "replay-unified" => replay_unified::run(rest, out, err),
         "editor-overlay" => editor_overlay::run(rest, out, err),
         "edit-mechanical" | "edit" => edit_mechanical::run(rest, out, err),
+        "place" => place::run(rest, out, err),
         _ => {
             let _ = writeln!(err, "{USAGE}\ncopper: error: invalid command '{command}'");
             match suggestion(command) {
