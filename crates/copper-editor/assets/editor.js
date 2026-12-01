@@ -1443,7 +1443,7 @@ function renderScene(s) {
     return {reference:c.reference,side:c.side,position_mm:toMm(c.position),rotation_deg:Number(c.rotation)||0,pads,graphics,
       body_input:{pads:[],name:c.footprint,side:c.side}};
   });
-  return {board:{bounds_mm:s.bounds.map(v=>v/1e6)},thickness_mm:(s.stackup_thickness_nm||1600000)/1e6,drawings,texts,components,zones:[],tracks:[],vias:[]};
+  return {board:{bounds_mm:s.bounds.map(v=>v/1e6),outline_loops:renderLib?.look.outlineLoops(drawings)||undefined},thickness_mm:(s.stackup_thickness_nm||1600000)/1e6,drawings,texts,components,zones:[],tracks:[],vias:[]};
 }
 // The realistic look is a canvas under the SVG, redrawn for every scene and view change.
 function drawLook() {

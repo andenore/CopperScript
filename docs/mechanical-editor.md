@@ -520,8 +520,8 @@ left), **5** switches between perspective and orthographic, and Escape
 returns. The view is for inspection; editing stays in 2D, and the 3D view
 follows the layout when it changes. The bodies are the approximate ones the
 KiCad export writes for every footprint (`/api/bodies`), not vendor STEP
-models, and the board is drawn as its bounding rectangle at the stackup
-thickness.
+models. The board is drawn with its outline, cutouts, holes and slots at the
+stackup thickness.
 
 The 3D view also shows the enclosure intent from source: each `enclosure`
 height limit as an amber frame at its height over its outline, on its side of

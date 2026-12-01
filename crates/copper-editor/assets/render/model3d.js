@@ -208,6 +208,65 @@ function boardFeatures(scene,thickness,triangle,textRects) {
   return fills;
 }
 
+/** Triangles of the area between closed loops, counted even-odd: board outlines with their cutouts and holes.
+    Loops are [[x,y],...] with or without a repeated closing point. Returns {triangles:[[a,b,c],...],loops} with the
+    loops as used (outlines counterclockwise, holes clockwise), or null when a loop cannot be triangulated. */
+export function triangulateLoops(loops) {
+  const area=l=>{let a=0;for(let i=0;i<l.length;i++){const p=l[i],q=l[(i+1)%l.length];a+=p[0]*q[1]-q[0]*p[1];}return a/2;};
+  const inside=(p,l)=>{let c=false;for(let i=0,j=l.length-1;i<l.length;j=i++){const a=l[i],b=l[j];
+    if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])c=!c;}return c;};
+  const clean=loops.map(l=>{const pts=l.map(p=>[p[0],p[1]]);
+    if(pts.length>1&&Math.hypot(pts[0][0]-pts.at(-1)[0],pts[0][1]-pts.at(-1)[1])<1e-9)pts.pop();
+    return pts.filter((p,i)=>{const q=pts[(i+1)%pts.length];return Math.hypot(p[0]-q[0],p[1]-q[1])>1e-9;});}).filter(l=>l.length>=3&&Math.abs(area(l))>1e-9);
+  if(!clean.length)return null;
+  const depth=clean.map((l,i)=>clean.filter((o,j)=>j!==i&&inside(l[0],o)).length);
+  const cross=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);
+  // Proper crossing of segments ab and cd; touching at an end does not count.
+  const crosses=(a,b,c,d)=>{const d1=cross(c,d,a),d2=cross(c,d,b),d3=cross(a,b,c),d4=cross(a,b,d);return d1*d2<-1e-12&&d3*d4<-1e-12;};
+  const triangles=[],used=[];
+  for(let i=0;i<clean.length;i++){
+    if(depth[i]%2)continue;
+    let outer=area(clean[i])>0?clean[i]:[...clean[i]].reverse();
+    const holes=clean.filter((l,j)=>depth[j]===depth[i]+1&&inside(l[0],clean[i])).map(l=>area(l)<0?l:[...l].reverse());
+    used.push(outer,...holes);
+    // Join each hole to the outline by a two-way bridge, rightmost hole first.
+    const rightmost=l=>l.reduce((best,p,k)=>p[0]>l[best][0]?k:best,0);
+    holes.sort((a,b)=>b[rightmost(b)][0]-a[rightmost(a)][0]);
+    for(const hole of holes){
+      const m=rightmost(hole),M=hole[m];let best=-1,bestDistance=Infinity;
+      const others=[outer,...holes.filter(h=>h!==hole)];
+      for(let k=0;k<outer.length;k++){
+        const P=outer[k],distance=Math.hypot(P[0]-M[0],P[1]-M[1]);
+        if(distance>=bestDistance)continue;
+        if(others.some(l=>l.some((a,e)=>crosses(M,P,a,l[(e+1)%l.length])))||hole.some((a,e)=>crosses(M,P,a,hole[(e+1)%hole.length])))continue;
+        best=k;bestDistance=distance;
+      }
+      if(best<0)return null;
+      outer=[...outer.slice(0,best+1),...hole.slice(m),...hole.slice(0,m+1),...outer.slice(best)];
+    }
+    // Ear clipping. Bridges repeat vertices, so a point equal to a corner of the ear does not block it.
+    const index=outer.map((_,k)=>k),same=(a,b)=>Math.abs(a[0]-b[0])<1e-9&&Math.abs(a[1]-b[1])<1e-9;
+    let guard=outer.length*outer.length+8;
+    while(index.length>3&&guard-->0){
+      let clipped=false;
+      for(let k=0;k<index.length;k++){
+        const a=outer[index[(k+index.length-1)%index.length]],b=outer[index[k]],c=outer[index[(k+1)%index.length]];
+        if(cross(a,b,c)<=1e-12)continue;
+        if(index.some(v=>{const p=outer[v];if(same(p,a)||same(p,b)||same(p,c))return false;
+          return cross(a,b,p)>=-1e-12&&cross(b,c,p)>=-1e-12&&cross(c,a,p)>=-1e-12;}))continue;
+        triangles.push([a,b,c]);index.splice(k,1);clipped=true;break;
+      }
+      if(!clipped){
+        // Only slivers are left (collinear points): drop one and go on.
+        const flat=index.findIndex((v,k)=>Math.abs(cross(outer[index[(k+index.length-1)%index.length]],outer[v],outer[index[(k+1)%index.length]]))<=1e-12);
+        if(flat<0)return null;index.splice(flat,1);
+      }
+    }
+    if(index.length===3&&Math.abs(cross(outer[index[0]],outer[index[1]],outer[index[2]]))>1e-12)triangles.push(index.map(v=>outer[v]));
+  }
+  return triangles.length?{triangles,loops:used}:null;
+}
+
 /** One flat-shaded triangle soup for the whole board: board slab, its outer copper and silkscreen, and every placed body. */
 export function buildSoup(scene, bodies, thickness=DEFAULT_THICKNESS_MM, {textRects}={}) {
   const positions=[],normals=[],colors=[],ranges=[];
@@ -218,11 +277,14 @@ export function buildSoup(scene, bodies, thickness=DEFAULT_THICKNESS_MM, {textRe
     for(const p of [a,b,c]){positions.push(...p);normals.push(...n);colors.push(...color);}
   };
   const [x0,y0,x1,y1]=scene.board.bounds_mm,[X0,X1,Y0,Y1]=[x0,x1,-y1,-y0];
-  const slab=[[X0,Y0],[X1,Y0],[X1,Y1],[X0,Y1]],green=[.1,.32,.22];
+  const green=[.1,.32,.22],edge=[.07,.22,.15];
   const quad=(a,b,c,d,color)=>{triangle(a,b,c,color);triangle(a,c,d,color);};
-  const top=slab.map(p=>[...p,0]),bottom=slab.map(p=>[...p,-thickness]);
-  quad(top[0],top[1],top[2],top[3],green);quad(bottom[3],bottom[2],bottom[1],bottom[0],green);
-  for(let i=0;i<4;i++){const j=(i+1)%4;quad(bottom[i],bottom[j],top[j],top[i],[.07,.22,.15]);}
+  // The board's own outline, cutouts and holes (`board.outline_loops`, board millimetres, y down) when the
+  // scene gives them and they triangulate; otherwise the bounding rectangle.
+  const shaped=Array.isArray(scene.board.outline_loops)?triangulateLoops(scene.board.outline_loops.map(loop=>loop.map(([x,y])=>[x,-y]))):null;
+  const region=shaped||{triangles:[[[X0,Y0],[X1,Y0],[X1,Y1]],[[X0,Y0],[X1,Y1],[X0,Y1]]],loops:[[[X0,Y0],[X1,Y0],[X1,Y1],[X0,Y1]]]};
+  for(const [a,b,c] of region.triangles){triangle([...a,0],[...b,0],[...c,0],green);triangle([...c,-thickness],[...b,-thickness],[...a,-thickness],green);}
+  for(const loop of region.loops)for(let i=0;i<loop.length;i++){const p=loop[i],q=loop[(i+1)%loop.length];quad([...p,-thickness],[...q,-thickness],[...q,0],[...p,0],edge);}
   const fills=boardFeatures(scene,thickness,triangle,textRects);
   let drawn=0,approximate=0;
   for(const component of scene.components){

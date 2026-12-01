@@ -4,8 +4,12 @@
 (board and body triangles, VRML reading) and `silk-text.js` (silkscreen text)
 draw a board scene in millimetres with y down and KiCad layer names.
 
-They were written for CopperReview and are copied here unchanged from
-`copper_review/web/` at CopperReview commit `8d8c5bc` (2026-11-22). The
+They were written for CopperReview and are copied here from
+`copper_review/web/` at CopperReview commit `8d8c5bc` (2026-11-22). One change
+has been made since: `model3d.js` gained `triangulateLoops`, and `buildSoup`
+draws the board from `scene.board.outline_loops` (outline, cutouts and holes)
+when a scene gives them, instead of the bounding rectangle
+(`tests/render-outline.mjs`). The
 physical editor serves them as they are and gives them its own scene through
 `renderScene` in `editor.js`.
 
