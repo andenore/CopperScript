@@ -1,0 +1,117 @@
+# Physical editor: improvement plan
+
+Status: started 2026-12-01. E1 implemented on branch `editor-direct-save`;
+the other steps are not started.
+
+This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
+contract is in [mechanical editor](mechanical-editor.md); the browser-hosted
+build is planned in [Editor WebAssembly plan](editor-wasm-plan.md), and its
+steps are referenced here by their names there (P1, P2b, W1–W7).
+
+## Goals
+
+1. Fewer clicks. A change that is valid is saved; the editor asks only when
+   something is wrong.
+2. Fast enough that a drag feels direct: open in seconds, a move under 16 ms.
+3. The selection and inspection tools a layout editor is expected to have.
+4. A realistic board look and a 3D view, drawn by the same code as CopperReview.
+
+## Decisions
+
+- **A lock is a source edit.** Locking a part writes its position, rotation and
+  side into the `.copper` file at once. There is no separate review step and no
+  session-only lock while the source is writable. Parts that are moved but not
+  locked stay session seeds, so the placer may still move them.
+- **Validation replaces approval.** Every direct save runs the same checks a
+  reviewed save runs (electrical identity, ERC, rebuild, placement legality,
+  copper and drill findings, input and reference digests). A failing check
+  writes nothing and names the reason.
+- **Undo replaces confirmation.** Ctrl+Z reverts the last source write. The
+  source diff stays available on request.
+- **Reviewed saves stay** as an option for whole-layout saves and for feature
+  edits, until E2 and E3 make them direct too.
+- **Speed work comes before WebAssembly.** WebAssembly is 1.1–1.2 times slower
+  than native on compute. It is worth doing for hosting and a VS Code webview,
+  not for speed, and it needs P1 and P2b first.
+- **No native rendering.** The measured cost is session compute and rebuilding
+  the whole scene, not drawing. If drawing becomes the limit, move the board
+  view to canvas or WebGL in the same page.
+- **One renderer for the realistic look and 3D.** CopperReview already has both
+  (`board-look.js`, `view3d.js`, `model3d.js`, `silk-text.js`, about 750 lines
+  without dependencies), and it gets component bodies from CopperScript
+  (`generate_body`). The renderer moves into CopperScript as a shared web
+  package; CopperReview and the editor both use it.
+- **CopperReview stays read-only.** It reviews a finished export. The editor
+  works on the live, unrouted session and writes source. They share drawing
+  code, not roles.
+
+## Steps
+
+One branch or PR per step. Every step keeps `cargo test --workspace --release`
+passing.
+
+### Fewer clicks
+
+| Step | Work | Done when |
+|---|---|---|
+| E1 | `save_lock`: lock, unlock or re-pose one part and save it in one request. **L** saves position, rotation and side locks; **U** removes them; dragging, rotating, flipping or nudging a locked part saves the new pose. Ctrl+Z and Ctrl+Shift+Z fall through to source undo and redo when the session history is empty. A pose finer than 0.0001 mm (an auto-placed seed) is rounded to the micrometre when saved. A lone constraint is removed with its line. | `crates/copper-editor/tests/save_lock.rs` covers save, re-pose, refusal on an overlapping pose with the file unchanged, unlock and source undo/redo; the browser flow was tried by hand on a three-part board. Implemented 2026-12-01. Not yet: locked parts inside a multi-selection, and members of a locked rigid unit, still cannot be dragged |
+| E2 | Save moved parts only. **Save** (and Ctrl+S) writes locks for the parts moved or selected in this session instead of every part, in one step. "Lock whole layout" keeps today's behaviour behind the review. | A save after moving two parts changes two constraints; the source reproduces the layout for those parts |
+| E3 | Direct save for mechanical and physical features (holes, keepouts, outline, artwork): valid means saved, invalid means shown. Staging several edits stays for edits that are only valid together. | Feature edits need one action; the review panel opens only on request or on a conflict |
+| E4 | Setting "Review source changes before saving" (off by default) that restores the two-step flow for every source edit. | Both flows covered by tests |
+
+### Speed
+
+| Step | Work | Done when |
+|---|---|---|
+| P1 | Verify package files one by one against `copper.lock` as they are read (wasm plan P1). Opening CopperAssetTracker takes 6.7 s warm and took 91 s cold because all of `kicad-footprints` is hashed on each compile. | Same compile results and errors; open time recorded before and after |
+| P2b | Incremental legality (wasm plan P2b): a move re-checks only pairs that involve moved parts. | Same reasons as today after every operation; under 16 ms per move on CopperProbe |
+| S1 | Scene deltas. Operations return the changed components, airwires and validation instead of the whole scene (418–609 KB on the consumer boards), and the page updates those nodes instead of rebuilding the SVG. | Byte-identical full scene after applying deltas, checked in tests; scene bytes per move recorded |
+| S2 | Source saves without a full rebuild where the edit cannot change anything but one pose: a direct lock save takes about as long as a source review does today (about 2 s on `full_vertical`). Reuse the compiled design and footprints; recompile only the edited declaration's effect. | A lock save under 300 ms on `full_vertical`, with the same validation results |
+| S3 | Live drag feedback (wasm plan W6): legality reasons and exact airwires for the moved parts on each frame. Needs P2b. | Per-frame check under 16 ms on CopperProbe |
+
+### Usage
+
+| Step | Work |
+|---|---|
+| U1 | Marquee selection; align and distribute for the selection |
+| U2 | Net highlighting from a pad or the net list |
+| U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging |
+| U4 | Touch and pinch gestures |
+| U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server |
+| U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them |
+
+### Realistic look and 3D
+
+| Step | Work | Done when |
+|---|---|---|
+| R1 | Move CopperReview's renderers into a CopperScript web package beside `copper-web`, with their tests. CopperReview consumes the package at its pinned CopperScript version. | CopperReview draws the same images from the package |
+| R2 | Editor scene adapter and a body endpoint: the server returns generated bodies and cached STEP or VRML models for the session's footprints. | Bodies for the demo board and CopperAssetTracker load in the editor |
+| R3 | Realistic look as a view mode in the editor (mask, silkscreen, pads), on the live session. Editing works in it. | Screenshots checked against CopperReview for the same board |
+| R4 | 3D as an inspect-only view in the editor, with CopperReview's view keys. | Same camera and bodies as CopperReview for an exported board |
+| R5 | Fix the shared limits once: the real outline with cutouts and holes, the stackup's board thickness, back-side parts and rotated or offset models checked against KiCad. | Compared with `kicad-cli pcb render` on two boards |
+| R6 | Enclosure inspection in 3D: height limits and tool-access regions from source drawn as volumes, with the parts that break them marked. | The deferred item in the mechanical editor guide is closed |
+
+### WebAssembly
+
+W1–W7 of the [WebAssembly plan](editor-wasm-plan.md), after P1 and P2b. The
+direct-save rule carries over: on Chromium a valid lock writes the opened file;
+other browsers keep download.
+
+## Order
+
+1. E1, then E2 (fewer clicks, small).
+2. P1 and P2b (they also unblock WebAssembly and live feedback).
+3. S1, S2, S3.
+4. U1–U3.
+5. R1–R4, then R5 and R6.
+6. E3, E4, U4–U6 as they come up.
+7. W1–W7.
+
+## Open questions
+
+- R1 has not been sized against the renderers' assumptions about CopperReview's
+  scene shape; the adapter in R2 is the unknown part.
+- S2 needs a rule for which edits may skip the rebuild. Start with fixed
+  placements of parts that no relative constraint, attachment or macro names.
+- Whether **Save** in E2 should also lock parts moved by auto-placement, or
+  only parts moved by hand.

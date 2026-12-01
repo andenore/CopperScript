@@ -370,7 +370,7 @@ function updateControls() {
   const frozenPreview=!!preview && !editingPreview;
   const blocked = busy || !s || !!accepted?.source_stale || sourceReview;
   $("board-name").textContent=s?.board || "Loading board…";
-  $("notice").textContent=accepted ? "Review and save source changes. Use Review placement to save the current layout as explicit source locks." : "Loading source workspace…";
+  $("notice").textContent=accepted ? "Lock a part (L) to save its pose to the source at once; unlocked parts stay free. Other source edits are reviewed and saved." : "Loading source workspace…";
   $("open-board").hidden=!vscodeHost;
   $("open-board").disabled=busy || !!preview || sourceReview;
   $("source-state").textContent=accepted?.source_stale ? "Source changed" : sourceReview ? "Review pending" :
@@ -396,7 +396,7 @@ function updateControls() {
   $("save-help").textContent=accepted?.source_stale ? "Source changed externally. Reload source before reviewing changes." :
     sourceReview ? (accepted.source_review.summary || "Changes are reviewed but unsaved. Inspect the diff, then save or discard.") :
     placementUnsaved ? preview && !preview.placement_hard_legal ? "Fix the invalid placement before saving. The draft remains editable." :
-    "Placement is unsaved. Review placement creates explicit position, rotation and side locks; inspect the diff, then Save." :
+    "Some parts are moved but not locked. Lock a part (L) to save just that part, or Review placement to lock the whole layout." :
     accepted?.source_writable ? "Edit a feature in Properties or on the canvas, then review and save. Stage related changes to validate them together." :
     "This scene is read-only; open a .copper source board to save changes.";
   $("discard-source").disabled=busy || !sourceReview || !!accepted?.source_stale;
@@ -421,7 +421,10 @@ function updateControls() {
   }
   $("remove-feature").disabled=!$("feature").value;
   $("remove-feature").title=$("feature").value ? "Review removal of the selected board-owned feature." : "Select an existing feature to remove it.";
-  $("undo").disabled = blocked || !accepted?.can_undo; $("redo").disabled = blocked || !accepted?.can_redo;
+  $("undo").disabled = blocked || !(accepted?.can_undo || accepted?.can_source_undo);
+  $("redo").disabled = blocked || !(accepted?.can_redo || accepted?.can_source_redo);
+  $("undo").title=accepted?.can_undo || !accepted?.can_source_undo ? "Undo the last placement change" : "Undo the last source save";
+  $("redo").title=accepted?.can_redo || !accepted?.can_source_redo ? "Redo the placement change" : "Redo the source save";
   $("pending").hidden = !preview;
   $("pending").classList.toggle("invalid",!!preview && !preview.placement_hard_legal);
   $("preview-message").textContent=preview && !preview.placement_hard_legal ? "Invalid temporary pose — drag, rotate or edit coordinates to fix it, or discard." :
@@ -431,23 +434,30 @@ function updateControls() {
   $("pose-validation").hidden=!poseIssues.length;
   $("pose-validation-title").textContent=preview ? "Invalid temporary pose" : "Placement problems in the current layout";
   $("pose-validation-reasons").textContent=poseIssues.map(issue=>issue.message).join("\n");
+  const direct=directMode(), relockable=direct && !preview && ownLocks(component).length>0;
   $("move").disabled = !s?.capabilities.pose_preview || !component || blocked || frozenPreview || selectionCount>1 || component.session_locked ||
-    (component.source_position_locked && component.source_rotation_locked && component.source_side_locked);
-  $("lock").disabled = !s?.capabilities.session_locks || !component || blocked || !!preview;
+    (!relockable && component.source_position_locked && component.source_rotation_locked && component.source_side_locked);
+  $("move").textContent=relockable ? "Save pose" : "Preview pose";
+  $("lock").disabled = !component || blocked || !!preview || (direct ? !!lockTarget(component)?.lock_owner : !s?.capabilities.session_locks);
   $("physical-review-staged").disabled=blocked || !physicalStaged.length;
   $("physical-clear-staged").disabled=busy;
   for(const id of ["rotate-left","rotate-right"])$(id).disabled=!s?.capabilities.pose_preview || !component || blocked || frozenPreview ||
-    !!component.session_locked || !!component.source_rotation_locked || component.allowed_orientations.length<2;
+    !!component.session_locked || (!!component.source_rotation_locked && !(relockable && ownLocks(component).includes("rotation"))) || component.allowed_orientations.length<2;
   if (component) {
     if(component.source_attachment && !sourceReview && !preview && !busy && !accepted?.source_stale) $("notice").textContent=`Pose owned by attachment ${component.source_attachment}; edit the attachment or its datum in Mechanical features.`;
     else if(component.lock_owner && !sourceReview && !preview && !busy && !accepted?.source_stale) $("notice").textContent=`${component.reference} moves with macro anchor ${component.lock_owner}, whose saved source lock fixes it; edit ${component.lock_owner}'s lock to move it.`;
-    $("x").disabled=$("y").disabled=blocked || frozenPreview || !!component.source_position_locked && !$("edit-locks").checked;
-    $("rotation").disabled=blocked || frozenPreview || !!component.source_rotation_locked && !$("edit-locks").checked;
-    $("pose-side").disabled=blocked || frozenPreview || !!component.source_side_locked && !$("edit-locks").checked;
+    const own=relockable ? ownLocks(component) : [];
+    $("x").disabled=$("y").disabled=blocked || frozenPreview || !!component.source_position_locked && !$("edit-locks").checked && !own.includes("position");
+    $("rotation").disabled=blocked || frozenPreview || !!component.source_rotation_locked && !$("edit-locks").checked && !own.includes("rotation");
+    $("pose-side").disabled=blocked || frozenPreview || !!component.source_side_locked && !$("edit-locks").checked && !own.includes("side");
     $("x").value = mm(component.position[0]); $("y").value = mm(component.position[1]);
     $("rotation").value = component.rotation; $("pose-side").value = component.side;
-    $("lock").textContent = component.session_locked ? "Unlock for this session" : "Lock for this session";
-    $("temporary-lock-state").textContent=component.session_locked ? "Temporarily locked. This lock will not survive reopening." : "Temporary pose is unlocked.";
+    const target=lockTarget(component), saved=ownLocks(target);
+    $("lock").textContent = direct ? (saved.length ? "Unlock (remove from source)" : "Lock (save to source)") : component.session_locked ? "Unlock for this session" : "Lock for this session";
+    $("temporary-lock-state").textContent=!direct ? (component.session_locked ? "Temporarily locked. This lock will not survive reopening." : "Temporary pose is unlocked.") :
+      target?.lock_owner ? `Moves with ${target.lock_owner}.` :
+      saved.length ? `Locked in the source (${saved.join(", ")})${target!==component ? " through anchor "+target.reference : ""}. Move it and the new pose is saved.` :
+      "Not locked: the pose is a draft the placer may change. Lock saves it to the source.";
     const sourceLocks=["position","rotation","side"].filter(d=>component["source_"+d+"_locked"]);
     $("source-lock-state").textContent=sourceLocks.length ? (sourceReview ? "Proposed source locks: " : "Source locks: ")+sourceLocks.join(", ")+"." :
       sourceReview ? "Proposed source pose has no locks." : "No saved source locks.";
@@ -484,6 +494,30 @@ function populate() {
   const layer=$("copper-layer"),previous=layer.value;layer.replaceChildren(new Option("All copper layers",""));
   for (const name of accepted.routed_overlay?.native.layers||[]) layer.add(new Option(name,name));layer.value=previous;
 }
+// Direct source locks: with a writable board source, a lock that validates is saved
+// at once (save_lock) and Ctrl+Z takes it back; there is no review step.
+function directMode() {const s=scene();return !!accepted?.source_writable && (!s?.document_kind || s.document_kind==="board");}
+function ownLocks(c) {return !c || c.lock_owner ? [] : ["position","rotation","side"].filter(d=>c["source_"+d+"_locked"]);}
+// Rigid members lock through their anchor.
+function lockTarget(c) {return c?.macro_anchor && c.macro_anchor!==c.reference ? scene().components.find(a=>a.reference===c.macro_anchor) : c;}
+// Auto-placed seeds such as 28.333333 mm are saved to the micrometre; grid values are kept exactly.
+function tidyNm(v) {return Math.abs(v)%100===0 ? v : Math.round(v/1000)*1000;}
+function saveLock(c,locks,pose={}) {
+  return operation("save_lock",{reference:c.reference,x_nm:tidyNm(pose.x_nm??c.position[0]),y_nm:tidyNm(pose.y_nm??c.position[1]),
+    rotation:Number(pose.rotation??c.rotation),side:pose.side??c.side,locks});
+}
+function toggleLock(c,lock) {
+  if (!directMode()) {if (c.session_locked!==lock) operation("lock",{reference:c.reference,locked:lock},true);return;}
+  const target=lockTarget(c);
+  if (!target) return;
+  if (target.lock_owner || (!lock && !ownLocks(target).length) || (lock && ownLocks(target).length===3)) return;
+  saveLock(target,lock ? ["position","rotation","side"] : []);
+}
+function undoRedo(redo) {
+  if (!accepted) return;
+  if (redo) operation(accepted.can_redo || !accepted.can_source_redo ? "redo" : "redo_source");
+  else operation(accepted.can_undo || !accepted.can_source_undo ? "undo" : "undo_source");
+}
 async function operation(action, fields={}, applyImmediately=false) {
   if (busy || !accepted) return; busy=true; updateControls(); status(`${action}: working…`);
   try {
@@ -507,6 +541,8 @@ async function operation(action, fields={}, applyImmediately=false) {
         status("Preview discarded." +(accepted.outputs_stale ? " Earlier applied changes still leave route, fill and manufacturing outputs stale." : ""));
       } else
       status(accepted.source_review ? "Source preview — inspect the exact diff, then Save or Discard." :
+        action==="save_lock" ? `${fields.reference}: ${fields.locks.length ? "pose saved to the source as a lock" : "source lock removed"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
+        action==="undo_source" || action==="redo_source" ? `Source save ${action==="undo_source" ? "undone" : "redone"}; the file is updated. Rebuild routing, fills and manufacturing outputs.` :
         action==="save_source" ? "Source saved. " +(accepted.placement_unsaved ? "Placement remains unsaved; use Review placement to save it. " : "") +"Rebuild routing, fills and manufacturing outputs." :
         accepted.outputs_stale ? "Source/session updated. Route, fill and manufacturing outputs are stale; rebuild them." : "Temporary session updated. Source remains unchanged.");}
   } catch (error) {
@@ -514,7 +550,7 @@ async function operation(action, fields={}, applyImmediately=false) {
     // Recover the authoritative revision after conflicts and rejected poses.
     // Otherwise every subsequent edit can fail until the page is reloaded.
     try {acceptScene(await api("/api/scene"));populate();} catch (_) { /* Keep the original failure visible. */ }
-    status(`${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
+    status(`${action==="save_lock" ? "Not saved; the source is unchanged. " : ""}${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
   }
   finally {busy=false;render();}
   // A rejected edit may be the first sign of an external save; never retry a failed reload.
@@ -575,9 +611,18 @@ function startDrag(event,component,g) {
   $("board").focus({preventScroll:true});
   const start=svgPoint(event);
   const members=expandedSelection();
-  const lockedMember=scene().components.find(c=>members.has(c.reference) && (c.session_locked || c.source_position_locked));
-  if (lockedMember) {status(`${lockedMember.reference} is locked and cannot be moved with this selection.`,true);render();return;}
-  drag={component,g,start,last:start,pointerId:event.pointerId,members}; g.classList.add("dragging"); $("board").setPointerCapture(event.pointerId);
+  const moving=scene().components.filter(c=>members.has(c.reference));
+  const lockedMember=moving.find(c=>c.session_locked || c.source_position_locked);
+  let relock=null;
+  if (lockedMember) {
+    // One source-locked part (or rigid unit) may be dragged: its new pose is saved on release.
+    const anchor=lockTarget(component);
+    const unit=anchor && directMode() && !preview && ownLocks(anchor).includes("position") && !moving.some(c=>c.session_locked) &&
+      moving.every(c=>c.reference===anchor.reference || c.macro_anchor===anchor.reference);
+    if (!unit) {status(`${lockedMember.reference} is locked and cannot be moved with this selection.`,true);render();return;}
+    relock=anchor;
+  }
+  drag={component,g,start,last:start,pointerId:event.pointerId,members,relock}; g.classList.add("dragging"); $("board").setPointerCapture(event.pointerId);
 }
 $("board").addEventListener("contextmenu",event=>event.preventDefault());
 $("board").addEventListener("pointerdown",event=>{
@@ -624,6 +669,7 @@ $("board").addEventListener("pointerup",event=>{
     if(f)operation("review_feature",{category:"macro",kind:"member",name:f.name,parameters:{...f.parameters,at:`(${mm(Math.round(x*1e6))} mm, ${mm(Math.round(y*1e6))} mm)`}});
     return;
   }
+  if (d.relock) {saveLock(d.relock,ownLocks(d.relock),{x_nm:d.relock.position[0]+dx_nm,y_nm:d.relock.position[1]+dy_nm});return;}
   if (d.members.size>1) operation("move_group",{references:[...d.members],dx_nm,dy_nm},!$("preview-drags").checked);
   else operation("move",{reference:d.component.reference,x_nm:Math.round(x*1e6),y_nm:Math.round(y*1e6),rotation:d.component.rotation,side:d.component.side},!$("preview-drags").checked);
 });
@@ -642,20 +688,32 @@ for (const id of ["side","net","airwires","selected-only","zone-nets","power-fil
   render();
   for(const [id,value] of draft)$(id).value=value;
 });
-for (const [id,action] of [["apply","apply"],["discard","discard"],["undo","undo"],["redo","redo"]]) $(id).onclick=()=>operation(action);
+for (const [id,action] of [["apply","apply"],["discard","discard"]]) $(id).onclick=()=>operation(action);
+$("undo").onclick=()=>undoRedo(false); $("redo").onclick=()=>undoRedo(true);
 $("auto").onclick=()=>operation("start_auto_place");
 $("cancel-auto").onclick=()=>operation("cancel_auto_place");
-$("lock").onclick=()=>operation("lock",{reference:selected,locked:!scene().components.find(c=>c.reference===selected).session_locked});
-$("move").onclick=()=>operation("move",{reference:selected,x_nm:Math.round(Number($("x").value)*1e6),y_nm:Math.round(Number($("y").value)*1e6),rotation:$("rotation").value,side:$("pose-side").value});
+$("lock").onclick=()=>{
+  const c=scene().components.find(c=>c.reference===selected);
+  toggleLock(c,directMode() ? !ownLocks(lockTarget(c)).length : !c.session_locked);
+};
+$("move").onclick=()=>{
+  const c=scene().components.find(c=>c.reference===selected);
+  const pose={x_nm:Math.round(Number($("x").value)*1e6),y_nm:Math.round(Number($("y").value)*1e6),rotation:$("rotation").value,side:$("pose-side").value};
+  if (directMode() && !preview && ownLocks(c).length) saveLock(c,ownLocks(c),pose);
+  else operation("move",{reference:selected,...pose});
+};
 function rotateSelected(direction) {
   const c=scene()?.components.find(c=>c.reference===selected);
   if(!c || busy || accepted?.source_review || accepted?.source_stale || drag ||
-      (preview && !preview.preview_editable) || c.session_locked || c.source_rotation_locked ||
-      !scene().capabilities.pose_preview)return;
+      (preview && !preview.preview_editable) || c.session_locked || !scene().capabilities.pose_preview)return;
+  const relock=c.source_rotation_locked;
+  if(relock && !(directMode() && !preview && ownLocks(c).includes("rotation")))return;
   const angles=[...new Set(c.allowed_orientations.map(Number))].sort((a,b)=>a-b);
   const current=((Number(c.rotation)%360)+360)%360;
   const next=direction<0 ? [...angles].reverse().find(a=>a<current) ?? angles.at(-1) : angles.find(a=>a>current) ?? angles[0];
-  if(next!==undefined)operation("move",{reference:selected,x_nm:c.position[0],y_nm:c.position[1],rotation:next,side:c.side},!$("preview-drags").checked);
+  if(next===undefined)return;
+  if(relock)saveLock(c,ownLocks(c),{rotation:next});
+  else operation("move",{reference:selected,x_nm:c.position[0],y_nm:c.position[1],rotation:next,side:c.side},!$("preview-drags").checked);
 }
 $("rotate-left").onclick=()=>rotateSelected(-1);
 $("rotate-right").onclick=()=>rotateSelected(1);
@@ -843,11 +901,11 @@ $("board").addEventListener("keydown",event=>{
   if (event.key==="Escape") {cancelGesture();measurePoints=[];vertexPoints=[];if(!busy && preview?.preview_editable)operation("discard");else render();return;}
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="z") {
     event.preventDefault();
-    operation(event.shiftKey ? "redo" : "undo");
+    undoRedo(event.shiftKey);
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="y") {
-    event.preventDefault();operation("redo");return;
+    event.preventDefault();undoRedo(true);return;
   }
   if(event.key==="+" || event.key==="="){event.preventDefault();zoom(.8);return;}
   if(event.key==="-"){event.preventDefault();zoom(1.25);return;}
@@ -857,15 +915,19 @@ $("board").addEventListener("keydown",event=>{
   if((event.key.toLowerCase()==="l" || event.key.toLowerCase()==="u") && c && !busy && !preview && !accepted?.source_review) {
     const lock=event.key.toLowerCase()==="l" && !event.shiftKey;
     const unlock=event.key.toLowerCase()==="u" || (event.key.toLowerCase()==="l" && event.shiftKey);
-    if((lock && c.session_locked) || (unlock && !c.session_locked)) return;
-    event.preventDefault();operation("lock",{reference:selected,locked:lock},true);
+    if(!lock && !unlock) return;
+    event.preventDefault();toggleLock(c,lock);
     return;
   }
-  if(event.key.toLowerCase()==="r" && c && !busy && (!preview || preview.preview_editable) && !accepted?.source_review && !c.session_locked && !c.source_rotation_locked) {
+  if(event.key.toLowerCase()==="r" && c && !busy && (!preview || preview.preview_editable) && !accepted?.source_review && !c.session_locked) {
     event.preventDefault();rotateSelected(event.shiftKey?-1:1);
     return;
   }
-  if(event.key.toLowerCase()==="s" && c && !busy && (!preview || preview.preview_editable) && !accepted?.source_review && !c.session_locked && !c.source_side_locked) {
+  if(event.key.toLowerCase()==="s" && c && !busy && (!preview || preview.preview_editable) && !accepted?.source_review && !c.session_locked) {
+    if(c.source_side_locked) {
+      if(directMode() && !preview && ownLocks(c).includes("side")) {event.preventDefault();saveLock(c,ownLocks(c),{side:c.side==="front"?"back":"front"});}
+      return;
+    }
     event.preventDefault();operation("move",{reference:selected,x_nm:c.position[0],y_nm:c.position[1],rotation:c.rotation,side:c.side==="front"?"back":"front"},true);
     return;
   }
@@ -877,7 +939,11 @@ $("board").addEventListener("keydown",event=>{
     operation("move_group",{references:[...group],dx_nm:delta[0]*step,dy_nm:delta[1]*step},true);
     return;
   }
-  if (!c || c.session_locked || c.source_position_locked) return;
+  if (!c || c.session_locked) return;
+  if (c.source_position_locked) {
+    if (directMode() && !preview && ownLocks(c).includes("position")) saveLock(c,ownLocks(c),{x_nm:c.position[0]+delta[0]*step,y_nm:c.position[1]+delta[1]*step});
+    return;
+  }
   operation("move",{reference:selected,x_nm:c.position[0]+delta[0]*step,y_nm:c.position[1]+delta[1]*step,rotation:c.rotation,side:c.side},true);
 });
 // All physical source forms use the same reviewed transaction controls.

@@ -266,6 +266,31 @@ pub fn erase_tokens(tokens: &[Token], span: SourceSpan) -> Vec<TextEdit> {
         .collect()
 }
 
+/// Erase a declaration. One that has its lines to itself, without comments,
+/// goes with its lines, so a removal leaves no whitespace-only line behind.
+pub fn erase_declaration(snapshot: &SourceSnapshot, tokens: &[Token], span: SourceSpan) -> Vec<TextEdit> {
+    let erased = erase_tokens(tokens, span);
+    let mut inside = String::new();
+    let mut cursor = span.start;
+    for edit in &erased {
+        inside.push_str(snapshot.slice(cursor.min(edit.span.start), edit.span.start));
+        cursor = cursor.max(edit.span.end);
+    }
+    inside.push_str(snapshot.slice(cursor.min(span.end), span.end));
+    let line_start = snapshot.line_start(span.start);
+    let rest = snapshot.slice(span.end, snapshot.len());
+    let (tail, line_end) = match rest.find('\n') {
+        Some(index) => (&rest[..index], span.end + rest[..index].chars().count() + 1),
+        None => (rest, snapshot.len()),
+    };
+    let alone =
+        inside.trim().is_empty() && tail.trim().is_empty() && snapshot.slice(line_start, span.start).trim().is_empty();
+    if alone && cursor <= span.end {
+        return vec![TextEdit::new(SourceSpan { start: line_start, end: line_end }, "")];
+    }
+    erased
+}
+
 /// Check that applying `patch` leaves a parseable source.
 pub fn checked(snapshot: &SourceSnapshot, patch: SourcePatch) -> Result<SourcePatch> {
     let applied = SourceSnapshot::new(patch.apply(snapshot)?, &snapshot.filename)?;
@@ -400,8 +425,8 @@ pub fn fixed_placement_patch(
     if let Some(constraint) = matching.first() {
         let spans = declaration_spans(&tokens, constraint.location.offset, true);
         if constraint.parameters.keys().all(|k| clear.contains(&k.as_str())) && values.is_empty() {
-            let patch = SourcePatch { revision: snapshot.revision(), edits: erase_tokens(&tokens, spans.declaration) };
-            return checked(snapshot, patch);
+            let edits = erase_declaration(snapshot, &tokens, spans.declaration);
+            return checked(snapshot, SourcePatch { revision: snapshot.revision(), edits });
         }
         for (name, assignment) in &spans.assignments {
             if clear.contains(&name.as_str()) {

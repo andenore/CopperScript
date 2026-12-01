@@ -245,6 +245,32 @@ verification reads current relevant file bytes; it skips ignored Git/cache trees
 without changing the inventory or lock checksum. Unnumbered NPTH pads remain
 non-electrical and render their round or slotted drills normally.
 
+## Direct source locks
+
+With a writable board source, locking a part is a source edit. **L** (or **Lock
+(save to source)**) writes the selected part's position, rotation and side into
+its board-owned `fixed_placement` constraint in one request (`save_lock`);
+**U** or **Shift+L** removes the constraint. Dragging, rotating, flipping,
+nudging or typing a pose for a part that is already locked saves the new pose
+the same way. No review step is shown.
+
+The save runs every check a reviewed save runs: electrical identity, ERC, a
+rebuild, placement legality, copper and drill findings, and the input and
+reference digests. If one fails, nothing is written, the part returns to its
+saved pose and the status line gives the reason. Ownership conflicts (imported
+module, profile, attachment, shared constraint) are reported the same way. A
+rigid unit locks through its anchor; a member cannot be locked on its own.
+
+Parts that are moved but not locked stay session seeds. **Undo** and
+**Ctrl/Cmd+Z** undo placement changes first and then the last source save;
+redo works the same way. A pose with more than four decimals of a millimetre
+(an auto-placed seed such as `28.333333mm`) is rounded to the micrometre when
+it is locked; values on a grid are written exactly.
+
+Read-only scenes keep the session-only lock. **Review placement to save…**
+still locks the whole layout through a reviewed diff, and feature edits are
+still reviewed; see the [improvement plan](editor-improvement-plan.md).
+
 ## Reviewed persistent editing
 
 The local editor now supports reviewed source saves. Select a component, enable
@@ -457,8 +483,8 @@ fallback. Courtyards remain the placement authority.
 
 | Shortcut | Action |
 | --- | --- |
-| `L` | Lock the selected temporary pose |
-| `Shift+L` or `U` | Unlock the selected temporary pose |
+| `L` | Lock the selected part and save its pose to the source (session-only lock in a read-only scene) |
+| `Shift+L` or `U` | Unlock the selected part and remove its source lock |
 | `R` / `Shift+R` | Rotate to the next / previous allowed orientation |
 | `S` | Toggle front/back when the side is not constrained |
 | `Ctrl/Cmd+Z` | Undo |

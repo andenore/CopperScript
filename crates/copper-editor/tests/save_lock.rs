@@ -1,0 +1,120 @@
+//! `save_lock`: a lock that validates is written to the source in one request.
+
+use std::path::{Path, PathBuf};
+
+use copper_editor::project::{BuildSettings, Session, document_session};
+use copper_json::{Object, Value};
+
+const BOARD: &str = "board B {\n    use library \"tiny\";\n    component R1: RESISTOR { footprint = \"0402\"; }\n    \
+     component R2: RESISTOR { footprint = \"0402\"; }\n    net N { R1.1; R2.1; }\n    \
+     mechanical {\n        outline rectangle { width = 40mm; height = 30mm; }\n    }\n}\n";
+
+/// A board of built-in parts in a module of its own, so nothing is fetched.
+fn project(name: &str) -> PathBuf {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("a scratch directory");
+    std::fs::write(directory.join("copper.mod"), "module example.com/save-lock\n").unwrap();
+    std::fs::write(directory.join("board.copper"), BOARD).unwrap();
+    directory.join("board.copper")
+}
+
+fn open(source: &Path) -> Session {
+    let settings = BuildSettings { allow_proxy: true, fab_profile: "generic".to_owned(), ..BuildSettings::default() };
+    document_session(source, &settings, None, None).expect("the board opens")
+}
+
+/// One operation at the session's current revision.
+fn operate(session: &mut Session, json: &str) -> copper_editor::Result<Object> {
+    let revision = match &session.scene().expect("a scene")["revision"] {
+        Value::Int(n) => n.to_string(),
+        other => panic!("revision {other:?}"),
+    };
+    let Ok(Value::Object(request)) = copper_json::parse(&json.replace("REVISION", &revision)) else {
+        panic!("request {json}")
+    };
+    session.operation(&request)
+}
+
+fn place(session: &mut Session, reference: &str, x_mm: i64, y_mm: i64) {
+    let request = format!(
+        r#"{{"action":"move","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{},"rotation":"0","side":"front"}}"#,
+        x_mm * 1_000_000,
+        y_mm * 1_000_000
+    );
+    operate(session, &request).expect("a preview");
+    operate(session, r#"{"action":"apply","revision":REVISION}"#).expect("the pose applies");
+}
+
+fn save_lock(session: &mut Session, x_mm: i64, locks: &str) -> copper_editor::Result<Object> {
+    let request = format!(
+        r#"{{"action":"save_lock","revision":REVISION,"reference":"R1","x_nm":{},"y_nm":10000000,"rotation":0,"side":"front","locks":{locks}}}"#,
+        x_mm * 1_000_000
+    );
+    operate(session, &request)
+}
+
+fn component<'a>(scene: &'a Object, reference: &str) -> &'a Value {
+    scene["components"]
+        .as_array()
+        .expect("components")
+        .iter()
+        .find(|c| c.get("reference").and_then(Value::as_str) == Some(reference))
+        .expect("the component")
+}
+
+const ALL: &str = r#"["position","rotation","side"]"#;
+
+#[test]
+fn a_valid_lock_is_saved_at_once_and_an_invalid_one_writes_nothing() {
+    let source = project("save-lock");
+    let mut session = open(&source);
+    place(&mut session, "R1", 10, 10);
+    place(&mut session, "R2", 20, 10);
+
+    // Lock: one request writes the constraint; nothing is left to review.
+    let result = save_lock(&mut session, 10, ALL).expect("a legal lock saves");
+    let locked = std::fs::read_to_string(&source).unwrap();
+    assert!(
+        locked.contains("constraint fixed_placement(R1) { x = 10mm; y = 10mm; rotation = 0; side = front; }"),
+        "{locked}"
+    );
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    assert_eq!(scene["source_review"], Value::Null);
+    assert_eq!(scene["can_source_undo"], Value::from(true));
+    assert_eq!(component(scene, "R1").get("source_position_locked"), Some(&Value::from(true)));
+    // R2 was moved but not locked: it keeps its pose and stays unsaved.
+    assert_eq!(component(scene, "R2").get("source_position_locked"), Some(&Value::from(false)));
+    assert_eq!(
+        component(scene, "R2").get("position"),
+        Some(&Value::Array(vec![Value::from(20_000_000i64), Value::from(10_000_000i64)]))
+    );
+    assert_eq!(scene["placement_unsaved"], Value::from(true));
+    assert!(!locked.contains("fixed_placement(R2)"));
+
+    // A pose on top of R2 is refused and the file keeps its bytes.
+    let refused = save_lock(&mut session, 20, ALL);
+    assert!(refused.is_err(), "an overlapping pose must not save");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), locked);
+
+    // Moving the locked part saves its new pose.
+    save_lock(&mut session, 12, ALL).expect("a legal move of a locked part saves");
+    let moved = std::fs::read_to_string(&source).unwrap();
+    assert!(moved.contains("fixed_placement(R1) { x = 12mm; y = 10mm;"), "{moved}");
+
+    // Unlock removes the constraint; the part stays where it was.
+    let result = save_lock(&mut session, 12, "[]").expect("unlocking saves");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    assert_eq!(component(scene, "R1").get("source_position_locked"), Some(&Value::from(false)));
+    assert_eq!(
+        component(scene, "R1").get("position"),
+        Some(&Value::Array(vec![Value::from(12_000_000i64), Value::from(10_000_000i64)]))
+    );
+
+    // Source undo takes the unlock back, redo applies it again.
+    operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), moved);
+    operate(&mut session, r#"{"action":"redo_source","revision":REVISION}"#).expect("redo");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
+}

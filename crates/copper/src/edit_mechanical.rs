@@ -188,10 +188,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     match outcome {
         Ok(()) => match (server, &scene_output) {
             (Some(server), _) => {
-                let _ = text::print(out, &format!("Physical editor (reviewed source editing): {}", server.url()));
+                let _ = text::print(out, &format!("Physical editor (source editing): {}", server.url()));
                 let _ = text::print(
                     out,
-                    "Placement previews are temporary; source changes require explicit review/save. Ctrl+C stops the local service.",
+                    "Locking a part saves its pose to the source; other source changes are reviewed before saving. Ctrl+C stops the local service.",
                 );
                 let _ = out.flush();
                 if !parsed.flag("--no-browser") {

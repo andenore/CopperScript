@@ -27,6 +27,7 @@ The installed CLI guide is the common workflow bootstrap across repositories.
 | Measure coupling between nets (crosstalk, antenna to trace, desense) | `copper coupling`; [accuracy, limits and status](coupling-query-plan.md) |
 | Synthesize a trace antenna in a reserved region | [Trace antenna synthesis](language-reference.md#trace-antenna-synthesis); design and solver tiers: [research note](pcb-antenna-synthesis-research.md) |
 | Edit mechanics or floorplan | [Mechanical editor](mechanical-editor.md) |
+| Plan editor usability, speed, direct saves or the realistic and 3D views | [Editor improvement plan](editor-improvement-plan.md) |
 | Run the physical editor in the browser (WebAssembly) | [Editor WebAssembly plan](editor-wasm-plan.md) |
 | Author mechanical geometry or profiles | [Mechanical language](mechanical-language.md), [profiles](mechanical-profiles.md) |
 | Plan or implement integrated circuit simulation (`copper sim`, benches, models) | [Integrated simulation plan](integrated-simulation-plan.md); first consumer: [impedance analyzer spec](../examples/simulation/impedance_analyzer/SPEC.md) |

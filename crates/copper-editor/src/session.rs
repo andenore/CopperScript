@@ -345,7 +345,7 @@ impl EditorSession {
             scene.insert(
                 "notice".to_owned(),
                 Value::from(
-                    "Source edits require diff review and explicit Save. Placement changes remain temporary unless locked into source. No manufacturing signoff.",
+                    "Locking a part saves its pose to the source at once. Other source edits require diff review and explicit Save. Unlocked placement stays temporary. No manufacturing signoff.",
                 ),
             );
             let document = copper_lang::parse(&snapshot.text, &filename)?;
@@ -506,7 +506,7 @@ fn int_value(value: i128, name: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-const FIELDS: [(&str, &[&str]); 21] = [
+const FIELDS: [(&str, &[&str]); 22] = [
     ("auto_place", &[]),
     ("move", &["reference", "x_nm", "y_nm", "rotation", "side"]),
     ("move_group", &["references", "dx_nm", "dy_nm"]),
@@ -516,6 +516,7 @@ const FIELDS: [(&str, &[&str]); 21] = [
     ("undo", &[]),
     ("redo", &[]),
     ("prepare_lock", &["reference", "x_nm", "y_nm", "rotation", "side", "locks"]),
+    ("save_lock", &["reference", "x_nm", "y_nm", "rotation", "side", "locks"]),
     ("prepare_placement", &[]),
     ("prepare_mechanical", &["kind", "name", "shape", "parameters", "remove"]),
     ("prepare_mechanical_batch", &["features"]),
@@ -530,9 +531,10 @@ const FIELDS: [(&str, &[&str]); 21] = [
     ("cancel_auto_place", &[]),
 ];
 
-const SOURCE_ACTIONS: [&str; 10] = [
+const SOURCE_ACTIONS: [&str; 11] = [
     "prepare_placement",
     "prepare_lock",
+    "save_lock",
     "prepare_mechanical",
     "prepare_mechanical_batch",
     "review_feature",
@@ -982,6 +984,12 @@ impl EditorSession {
                 let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
                 self.source_pending = Some(review);
             }
+            // A lock that validates is saved at once; undo_source takes it back.
+            "save_lock" => {
+                let raw = self.prepare_lock(&snapshot, request)?;
+                let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
+                return self.save_review(review);
+            }
             "prepare_mechanical" | "prepare_mechanical_batch" => {
                 let raw = self.prepare_mechanical(&snapshot, action, request)?;
                 let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
@@ -996,14 +1004,7 @@ impl EditorSession {
                 if validated != *review.board {
                     return editor("physical inputs changed since review; discard and prepare the edit again");
                 }
-                workspace.save(&review)?;
-                self.source_undo.push((review.before.raw.clone(), self.state.clone(), review.scope.clone()));
-                if self.source_undo.len() > 64 {
-                    self.source_undo.remove(0);
-                }
-                self.source_redo.clear();
-                self.saved(review.after.raw.clone(), &review.board)?;
-                return self.accepted();
+                return self.save_review(review);
             }
             "discard_source" => self.source_pending = None,
             _ => {
@@ -1036,7 +1037,19 @@ impl EditorSession {
         Ok(response(entries))
     }
 
-    /// The candidate bytes of `prepare_lock`.
+    /// Write a validated review to the source and continue the session from it.
+    fn save_review(&mut self, review: ReviewedSource) -> Result<Object> {
+        self.workspace()?.save(&review)?;
+        self.source_undo.push((review.before.raw.clone(), self.state.clone(), review.scope.clone()));
+        if self.source_undo.len() > 64 {
+            self.source_undo.remove(0);
+        }
+        self.source_redo.clear();
+        self.saved(review.after.raw.clone(), &review.board)?;
+        self.accepted()
+    }
+
+    /// The candidate bytes of `prepare_lock` and `save_lock`.
     fn prepare_lock(&self, snapshot: &SourceSnapshot, request: &Object) -> Result<Vec<u8>> {
         let board = &self.state.board;
         let references: BTreeSet<String> = board.placements.iter().map(|p| p.reference.clone()).collect();
@@ -1046,6 +1059,16 @@ impl EditorSession {
             Value::Object(_) => return editor("unhashable type: 'dict'"),
             _ => return editor("unknown component reference"),
         };
+        if let Some(cluster) = board
+            .rigid_clusters
+            .iter()
+            .find(|c| c.anchor_reference != reference && c.members.iter().any(|m| m.reference == reference))
+        {
+            return editor(format!(
+                "{reference} moves with rigid unit {}; lock its anchor {} instead",
+                cluster.name, cluster.anchor_reference
+            ));
+        }
         let owners = metadata_object(board, "mechanical_attachment_owners")?;
         if let Some(owner) = owners.get(&reference).filter(|owner| truthy(owner)) {
             return editor(format!(

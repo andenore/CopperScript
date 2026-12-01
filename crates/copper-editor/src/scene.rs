@@ -620,6 +620,7 @@ pub fn board_scene(
             ),
             ("allowed_orientations", Value::Array(angles.iter().map(|a| Value::from(a.to_sci_string())).collect())),
             ("macro", cluster.map_or(Value::Null, |c| Value::from(c.name.as_str()))),
+            ("macro_anchor", cluster.map_or(Value::Null, |c| Value::from(c.anchor_reference.as_str()))),
         ]));
     }
     let vertices = &board.outline.vertices;
