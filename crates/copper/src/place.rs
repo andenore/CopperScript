@@ -44,6 +44,118 @@ fn messages(scene: &Object, section: &str, list: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// A stable code for a placement problem, from its message.
+fn problem_code(message: &str) -> &'static str {
+    if message.contains("maximum distance") || message.contains("alignment") {
+        "PLACEMENT-RELATIVE"
+    } else if message.contains("clearance conflict") || message.contains("violates courtyard") {
+        "PLACEMENT-CLEARANCE"
+    } else if message.contains("board material") || message.contains("intersects hole") {
+        "PLACEMENT-BOARD"
+    } else if message.contains("region/keepout") {
+        "PLACEMENT-KEEPOUT"
+    } else {
+        "PLACEMENT"
+    }
+}
+
+/// The scene's placement problems as records shaped like those of
+/// `copper issues` (`id`, `stage`, `code`, `title`, `count`, `objects`,
+/// `window_mm`), so a viewer can list and frame them the same way.
+fn issue_records(scene: &Object) -> Vec<Value> {
+    let courtyards: Vec<(&str, &[Value])> = scene
+        .get("components")
+        .and_then(Value::as_array)
+        .map(|components| {
+            components
+                .iter()
+                .filter_map(|c| Some((c.get("reference")?.as_str()?, c.get("courtyard")?.as_array()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let millimetres = |value: &Value| match value {
+        Value::Int(n) => i64::try_from(n).ok().map(|nm| nm as f64 / 1e6),
+        _ => None,
+    };
+    let mut records: Vec<Value> = Vec::new();
+    for (section, list) in [("placement_validation", "issues"), ("placement_constraints", "violations")] {
+        let Some(items) = scene.get(section).and_then(|s| s.get(list)).and_then(Value::as_array) else { continue };
+        for item in items {
+            let Some(message) = item.get("message").and_then(Value::as_str) else { continue };
+            if records.iter().any(|known| known.get("title").and_then(Value::as_str) == Some(message)) {
+                continue;
+            }
+            let references: Vec<&str> = item
+                .get("references")
+                .and_then(Value::as_array)
+                .map(|references| references.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let points: Vec<(f64, f64)> = courtyards
+                .iter()
+                .filter(|(reference, _)| references.contains(reference))
+                .flat_map(|(_, courtyard)| courtyard.iter())
+                .filter_map(|point| {
+                    let point = point.as_array()?;
+                    Some((millimetres(point.first()?)?, millimetres(point.get(1)?)?))
+                })
+                .collect();
+            // The parts' frame in mm with a 1.5 mm margin, at least 4 mm a side,
+            // as `copper issues` frames its markers.
+            let window = if points.is_empty() {
+                Value::Null
+            } else {
+                let span = |values: Vec<f64>| {
+                    let (low, high) = values.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+                    let (mut low, mut high) = (low - 1.5, high + 1.5);
+                    if high - low < 4.0 {
+                        let centre = (low + high) / 2.0;
+                        (low, high) = (centre - 2.0, centre + 2.0);
+                    }
+                    ((low * 1000.0).round() / 1000.0, (high * 1000.0).round() / 1000.0)
+                };
+                let (x0, x1) = span(points.iter().map(|p| p.0).collect());
+                let (y0, y1) = span(points.iter().map(|p| p.1).collect());
+                Value::Array([x0, y0, x1, y1].into_iter().map(Value::Float).collect())
+            };
+            records.push(object(vec![
+                ("id", Value::from(format!("P{}", records.len() + 1))),
+                ("stage", Value::from("placement")),
+                ("code", Value::from(problem_code(message))),
+                ("title", Value::from(message)),
+                ("count", Value::from(1i64)),
+                ("nets", Value::Array(Vec::new())),
+                ("layers", Value::Array(Vec::new())),
+                ("objects", Value::Array(references.iter().map(|r| Value::from(*r)).collect())),
+                ("window_mm", window),
+                ("markers", Value::from(references.len() as i64)),
+            ]));
+        }
+    }
+    records
+}
+
+/// Counts that describe the layout without its geometry.
+fn summary(scene: &Object) -> Value {
+    let components = scene.get("components").and_then(Value::as_array).unwrap_or_default();
+    let locked = components.iter().filter(|c| c.get("source_position_locked") == Some(&Value::from(true))).count();
+    let airwires = scene.get("ratsnest").and_then(Value::as_array).unwrap_or_default();
+    let unrouted_mm: f64 = airwires
+        .iter()
+        .filter_map(|edge| match edge.get("distance_squared_nm") {
+            Some(Value::Int(n)) => n.to_string().parse::<f64>().ok(),
+            Some(Value::Str(text)) => text.parse::<f64>().ok(),
+            _ => None,
+        })
+        .map(|squared| squared.sqrt() / 1e6)
+        .sum();
+    object(vec![
+        ("components", Value::from(components.len() as i64)),
+        ("source_locked", Value::from(locked as i64)),
+        ("airwires", Value::from(airwires.len() as i64)),
+        ("unrouted_mm", Value::Float((unrouted_mm * 1000.0).round() / 1000.0)),
+    ])
+}
+
 /// One operation at the session's current revision.
 fn operate(session: &mut Session, mut request: Object, at: &mut Value) -> copper_editor::Result<Object> {
     request.insert("revision".to_owned(), at.clone());
@@ -227,8 +339,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             ("placement_legal", scene.get("placement_legal").cloned().unwrap_or(Value::Null)),
             ("placement_hard_legal", scene.get("placement_hard_legal").cloned().unwrap_or(Value::Null)),
             ("placement_unsaved", scene.get("placement_unsaved").cloned().unwrap_or(Value::Null)),
+            ("summary", summary(&scene)),
             ("problems", Value::Array(problems)),
             ("constraint_violations", Value::Array(violations)),
+            ("issues", Value::Array(issue_records(&scene))),
         ]);
         let _ = text::print(out, &Dumps::new().indent(2).dumps(&report));
     } else {

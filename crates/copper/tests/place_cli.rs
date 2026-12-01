@@ -60,6 +60,10 @@ fn write_saves_the_moved_parts_and_json_reports_them() {
     let operations = report.get("operations").and_then(|v| v.as_array()).expect("operations");
     assert_eq!(operations.len(), 3);
     assert_eq!(operations[2].get("status").and_then(|v| v.as_str()), Some("saved"));
+    let summary = report.get("summary").expect("a summary");
+    assert_eq!(summary.get("components"), Some(&copper_json::Value::from(2i64)));
+    assert_eq!(summary.get("source_locked"), Some(&copper_json::Value::from(2i64)));
+    assert_eq!(report.get("issues").and_then(|v| v.as_array()).map(<[_]>::len), Some(0));
     let source = std::fs::read_to_string(directory.join("board.copper")).unwrap();
     assert!(source.contains("fixed_placement(R1) { x = 10mm;") && source.contains("fixed_placement(R2) { x = 20mm;"));
 }
@@ -77,4 +81,30 @@ fn an_illegal_move_is_refused_with_its_reason_and_exit_one() {
     assert!(out.contains("move R2: refused: "), "{out}");
     assert!(out.contains("R1"), "{out}");
     assert_eq!(std::fs::read_to_string(directory.join("board.copper")).unwrap(), BOARD);
+}
+
+#[test]
+fn problems_are_reported_as_issue_records_with_a_frame() {
+    let operations = r#"[
+  {"action":"move","reference":"R2","x_nm":30000000,"y_nm":20000000,"rotation":"0","side":"front"},
+  {"action":"move","reference":"R1","x_nm":10000000,"y_nm":10000000,"rotation":"0","side":"front"}
+]"#;
+    let directory = project("place-issues", operations);
+    let board =
+        BOARD.replace("    mechanical {", "    constraint max_distance(R1, R2) { distance = 2mm; }\n    mechanical {");
+    std::fs::write(directory.join("board.copper"), &board).unwrap();
+    let (code, out) = place(&directory, &["--json"]);
+    assert_eq!(code, 0, "{out}");
+    let report = copper_json::parse(&out).expect("a JSON report");
+    let issues = report.get("issues").and_then(|v| v.as_array()).expect("issues");
+    assert_eq!(issues.len(), 1, "{out}");
+    assert_eq!(issues[0].get("stage").and_then(|v| v.as_str()), Some("placement"));
+    assert_eq!(issues[0].get("code").and_then(|v| v.as_str()), Some("PLACEMENT-RELATIVE"));
+    assert_eq!(issues[0].get("objects").and_then(|v| v.as_array()).map(<[_]>::len), Some(2));
+    let window = issues[0].get("window_mm").and_then(|v| v.as_array()).expect("a frame");
+    let number = |index: usize| match &window[index] {
+        copper_json::Value::Float(f) => *f,
+        other => panic!("{other:?}"),
+    };
+    assert!(number(0) < 10.0 && number(2) > 30.0 && number(1) < 10.0 && number(3) > 20.0, "{out}");
 }

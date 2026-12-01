@@ -160,7 +160,7 @@ copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 | U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging. Implemented 2026-12-01; the readout gives landing position, movement and airwire length, not distances to rule partners |
 | U4 | Touch and pinch gestures |
 | U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server. Implemented 2026-12-01 as `copper place BOARD --operations FILE [--write] [--json]` |
-| U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them |
+| U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them. Partly done 2026-12-01: `copper place --json` reports each problem as such a record with a frame, and a layout summary. Not done: `copper issues` and `copper view` do not read a placement report yet |
 
 ### Realistic look and 3D
 

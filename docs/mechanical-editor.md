@@ -496,7 +496,11 @@ with its reasons, the run continues, and the exit status is 1. A source edit
 printed; `--write` saves it, and without `--write` the source is left
 unchanged and later operations do not see it. The run ends with the layout's
 legality, its placement problems and its unmet relative rules. `--json` prints
-the same as a `copperscript.place/v1` document. Build options (`--locked`,
+the same as a `copperscript.place/v1` document, which also carries a
+`summary` (part, locked-part and airwire counts and the unrouted length) and
+`issues`: each placement problem as a record with the fields `copper issues`
+uses (`id`, `stage` = `placement`, `code`, `title`, `objects`, `window_mm`),
+so a viewer can list and frame it. Build options (`--locked`,
 `--offline`, `--fab-profile`, `--layers`, `--footprint-root`,
 `--allow-proxy-footprints`) are those of `edit-mechanical`.
 
