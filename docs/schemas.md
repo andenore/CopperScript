@@ -73,6 +73,7 @@ older versions, as `copperscript-assembly-lock` does.
 | `copperscript.query/v1` | `copper-lang` | `copper-lang/src/query.rs` |
 | `copperscript.review-analysis/v1` | `copper-web` | `copper-web/src/lib.rs` |
 | `copperscript.routing-playground/v1` | `copper-web-route` | `copper-web-route/src/lib.rs` |
+| `copperscript.place/v1` | `copper` | `copper/src/place.rs` |
 | `copperscript.run-issues/v1` | `copper-report` | `copper-report/src/issues.rs` |
 | `copperscript.state/v1` | `copper-state` | `copper-state/src/lib.rs` |
 
