@@ -380,9 +380,85 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// A file's size and modification time in nanoseconds since the epoch.
+type FileStat = (u64, u128);
+
+/// The hashes of files already read, by path. A file is hashed again only when
+/// its size or modification time differs, so an inventory that is taken many
+/// times in one run (once per imported package, and again by every recompile
+/// in the editor) reads each file once.
+static FILE_HASHES: std::sync::Mutex<Option<std::collections::BTreeMap<PathBuf, (FileStat, String)>>> =
+    std::sync::Mutex::new(None);
+
+/// A file modified this recently is hashed every time: a later write in the
+/// same timestamp tick would otherwise go unnoticed.
+const RECENT_NANOSECONDS: u128 = 2_000_000_000;
+
+/// `COPPER_INVENTORY_CACHE`: `off` hashes every file on every inventory;
+/// `stored` also keeps the hashes of fetched modules between runs. By default
+/// hashes are kept for the run only, so each run reads every file once.
+fn inventory_cache_mode() -> (bool, bool) {
+    let mode = std::env::var("COPPER_INVENTORY_CACHE").unwrap_or_default();
+    (mode != "off", mode == "stored")
+}
+
+fn file_stat(metadata: &std::fs::Metadata) -> Option<FileStat> {
+    let modified = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((metadata.len(), modified.as_nanos()))
+}
+
+fn settled(stat: FileStat) -> bool {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    stat.1 + RECENT_NANOSECONDS < now
+}
+
+/// The hash file of a fetched module (`.copper-cache/pkg/<id>.hashes`): the
+/// stats and hashes of its files from an earlier run, kept only in `stored`
+/// mode. Only modules in the package cache have one; workspace and replacement
+/// directories do not.
+fn stored_hashes_path(root: &Path) -> Option<PathBuf> {
+    let parent = root.parent()?;
+    let in_cache = parent.file_name().is_some_and(|name| name == "pkg")
+        && parent.parent().and_then(Path::file_name).is_some_and(|name| name == ".copper-cache");
+    let name = root.file_name()?.to_string_lossy();
+    in_cache.then(|| parent.join(format!("{name}.hashes")))
+}
+
+fn read_stored_hashes(path: &Path) -> std::collections::BTreeMap<String, (FileStat, String)> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Default::default() };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(4, '\t');
+            let size = fields.next()?.parse().ok()?;
+            let modified = fields.next()?.parse().ok()?;
+            let sha256 = fields.next()?.to_owned();
+            Some((fields.next()?.to_owned(), ((size, modified), sha256)))
+        })
+        .collect()
+}
+
+fn write_stored_hashes(path: &Path, files: &[(String, FileStat, String)]) {
+    let text: String = files
+        .iter()
+        .map(|(relative, stat, sha256)| format!("{}\t{}\t{sha256}\t{relative}\n", stat.0, stat.1))
+        .collect();
+    let temporary = path.with_extension(format!("hashes.{}.tmp", std::process::id()));
+    if std::fs::write(&temporary, text).is_ok() && std::fs::rename(&temporary, path).is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+}
+
 /// `_module_inventory`: every locked file under `root`, sorted by path.
+///
+/// A file whose size and modification time match an earlier read in this run
+/// keeps that read's hash (see [`FILE_HASHES`] and [`inventory_cache_mode`]).
 pub fn module_inventory(root: &Path) -> std::result::Result<Vec<LockedFile>, String> {
-    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    let (caching, stored) = inventory_cache_mode();
+    inventory_with(root, caching, stored)
+}
+
+fn inventory_with(root: &Path, caching: bool, stored: bool) -> std::result::Result<Vec<LockedFile>, String> {
+    let mut candidates: Vec<(String, PathBuf, Option<FileStat>)> = Vec::new();
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((directory, prefix)) = pending.pop() {
         let entries = std::fs::read_dir(&directory)
@@ -407,19 +483,50 @@ pub fn module_inventory(root: &Path) -> std::result::Result<Vec<LockedFile>, Str
                     || name.to_lowercase().ends_with(".copper")
                     || LOCKED_SUFFIXES.contains(&paths::extension(&name).to_lowercase().as_str()))
             {
-                candidates.push((relative, entry.path()));
+                let stat = entry.metadata().ok().as_ref().and_then(file_stat);
+                candidates.push((relative, entry.path(), stat));
             }
         }
     }
     candidates.sort();
-    candidates
-        .into_iter()
-        .map(|(relative, path)| {
-            let data = std::fs::read(&path)
-                .map_err(|failure| paths::python_os_error(&failure, Some(&paths::display(&path))))?;
-            Ok(LockedFile { path: relative, size: data.len() as u64, sha256: hex(&Sha256::digest(&data)) })
-        })
-        .collect()
+    let stored_path = stored_hashes_path(root).filter(|_| caching && stored);
+    let mut known = FILE_HASHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let known = known.get_or_insert_with(Default::default);
+    // An earlier run's hashes are read once, when none of this module's files is known yet.
+    let stored = match &stored_path {
+        Some(path) if candidates.first().is_some_and(|(_, first, _)| !known.contains_key(first)) => {
+            read_stored_hashes(path)
+        }
+        _ => Default::default(),
+    };
+    let mut hashed = 0;
+    let mut settled_files: Vec<(String, FileStat, String)> = Vec::new();
+    let mut files = Vec::with_capacity(candidates.len());
+    for (relative, path, stat) in candidates {
+        let trusted = stat.filter(|stat| caching && settled(*stat));
+        let cached = trusted.and_then(|stat| {
+            let earlier = known.get(&path).or_else(|| stored.get(&relative))?;
+            (earlier.0 == stat).then(|| earlier.1.clone())
+        });
+        let (size, sha256) = match (cached, trusted) {
+            (Some(sha256), Some(stat)) => (stat.0, sha256),
+            _ => {
+                let data = std::fs::read(&path)
+                    .map_err(|failure| paths::python_os_error(&failure, Some(&paths::display(&path))))?;
+                hashed += 1;
+                (data.len() as u64, hex(&Sha256::digest(&data)))
+            }
+        };
+        if let Some(stat) = trusted.filter(|stat| stat.0 == size) {
+            known.insert(path, (stat, sha256.clone()));
+            settled_files.push((relative.clone(), stat, sha256.clone()));
+        }
+        files.push(LockedFile { path: relative, size, sha256 });
+    }
+    if let Some(path) = stored_path.filter(|path| hashed > 0 || !path.is_file()) {
+        write_stored_hashes(&path, &settled_files);
+    }
+    Ok(files)
 }
 
 /// `_inventory_checksum`.
@@ -1322,6 +1429,67 @@ mod tests {
             "footprint-library X https://github.com/a/b"
         );
         assert_eq!(strip_comment("x\t#y"), "x");
+    }
+
+    fn set_modified(path: &Path, seconds_ago: u64) {
+        let time = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds_ago);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(time).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("copper-inventory-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        directory
+    }
+
+    #[test]
+    fn inventory_rehashes_a_file_whose_size_or_time_changed() {
+        let root = scratch("stat");
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.copper");
+        std::fs::write(&file, "board A {}\n").unwrap();
+        set_modified(&file, 100);
+        let first = inventory_with(&root, true, false).unwrap();
+        assert_eq!(inventory_with(&root, true, false).unwrap(), first);
+        // Same size, another time: read again.
+        std::fs::write(&file, "board B {}\n").unwrap();
+        set_modified(&file, 50);
+        let second = inventory_with(&root, true, false).unwrap();
+        assert_ne!(second[0].sha256, first[0].sha256);
+        assert_eq!(second[0].sha256, hex(&Sha256::digest(b"board B {}\n")));
+        // A file written just now is always read, whatever its stat says.
+        std::fs::write(&file, "board C {}\n").unwrap();
+        assert_eq!(inventory_with(&root, true, false).unwrap()[0].sha256, hex(&Sha256::digest(b"board C {}\n")));
+        std::fs::write(&file, "board D {}\n").unwrap();
+        assert_eq!(inventory_with(&root, true, false).unwrap()[0].sha256, hex(&Sha256::digest(b"board D {}\n")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_fetched_module_keeps_its_hashes_between_runs() {
+        let cache = scratch("stored").join(".copper-cache").join("pkg");
+        let root = cache.join("abc");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for (name, text) in [("copper.mod", "module example.com/m\n"), ("sub/part.copper", "x\n")] {
+            std::fs::write(root.join(name), text).unwrap();
+            set_modified(&root.join(name), 100);
+        }
+        // Hashes are kept for the run only unless stored mode is on.
+        let first = inventory_with(&root, true, false).unwrap();
+        assert!(!cache.join("abc.hashes").exists());
+        assert_eq!(inventory_with(&root, true, true).unwrap(), first);
+        let stored = read_stored_hashes(&cache.join("abc.hashes"));
+        assert_eq!(stored.len(), 2);
+        assert_eq!(stored["sub/part.copper"].1, first[1].sha256);
+        // A workspace directory writes no hash file.
+        assert_eq!(stored_hashes_path(&scratch("plain")), None);
+        // A changed file is hashed again and the stored hashes follow.
+        std::fs::write(root.join("sub/part.copper"), "yy\n").unwrap();
+        set_modified(&root.join("sub/part.copper"), 60);
+        let second = inventory_with(&root, true, true).unwrap();
+        assert_eq!(second[1].sha256, hex(&Sha256::digest(b"yy\n")));
+        assert_eq!(read_stored_hashes(&cache.join("abc.hashes"))["sub/part.copper"].1, second[1].sha256);
+        let _ = std::fs::remove_dir_all(cache.parent().unwrap().parent().unwrap());
     }
 
     #[test]

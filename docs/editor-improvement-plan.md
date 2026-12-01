@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1 and E2 implemented on branch
+Status: started 2026-12-01. E1, E2 and P0 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -63,11 +63,26 @@ passing.
 
 | Step | Work | Done when |
 |---|---|---|
+| P0 | Hash each package file once per run. Measured on CopperAssetTracker: `copper check` took its CopperLib inventory 24 times, and an editor open took the `kicad-footprints` inventory (12,011 files) 5 times at 1.35 s each; every source save in the editor repeated them. `module_inventory` now keeps a file's hash for the run while its size and modification time are unchanged. | Implemented 2026-12-01. Same scene bytes and lock results; timings in the table below |
 | P1 | Verify package files one by one against `copper.lock` as they are read (wasm plan P1). Opening CopperAssetTracker takes 6.7 s warm and took 91 s cold because all of `kicad-footprints` is hashed on each compile. | Same compile results and errors; open time recorded before and after |
 | P2b | Incremental legality (wasm plan P2b): a move re-checks only pairs that involve moved parts. | Same reasons as today after every operation; under 16 ms per move on CopperProbe |
 | S1 | Scene deltas. Operations return the changed components, airwires and validation instead of the whole scene (418–609 KB on the consumer boards), and the page updates those nodes instead of rebuilding the SVG. | Byte-identical full scene after applying deltas, checked in tests; scene bytes per move recorded |
 | S2 | Source saves without a full rebuild where the edit cannot change anything but one pose: a direct lock save takes about as long as a source review does today (about 2 s on `full_vertical`). Reuse the compiled design and footprints; recompile only the edited declaration's effect. | A lock save under 300 ms on `full_vertical`, with the same validation results |
 | S3 | Live drag feedback (wasm plan W6): legality reasons and exact airwires for the moved parts on each frame. Needs P2b. | Per-frame check under 16 ms on CopperProbe |
+
+P0 timings on CopperAssetTracker (83 parts, `--locked --offline`, release
+build, one Windows machine, warm disk, 2026-12-01):
+
+| Command | Before | Default (per-run hashes) | `COPPER_INVENTORY_CACHE=stored` |
+|---|---|---|---|
+| `copper check board.copper` | 2.6 s | 0.7 s | not measured |
+| `copper edit-mechanical --scene-output` (open and first scene) | 10.8 s | 3.2–4.1 s | 2.1–3.1 s |
+
+The scene is byte-identical before and after. The first open after the disk
+cache is evicted still reads all 121 MB (78 s measured once); P1 or the stored
+mode removes that. Stored mode is off by default because it lets a digest from
+an earlier run stand in for current bytes; see
+[footprint dependencies](footprint-dependencies.md).
 
 ### Usage
 
