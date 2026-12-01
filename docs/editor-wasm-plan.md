@@ -2,7 +2,9 @@
 
 Status: proposed (2026-11-02). W0 spike done: go, with two prerequisites
 (per-file package verification, incremental legality). P2a (exact legality
-speedup) done; nothing else implemented.
+speedup) done. P1 done for native locked runs on 2026-12-01 (see the
+[editor improvement plan](editor-improvement-plan.md)); nothing else
+implemented.
 This plan changes where the editor's session runs; the editing contract in
 [mechanical editor](mechanical-editor.md) stays as it is.
 

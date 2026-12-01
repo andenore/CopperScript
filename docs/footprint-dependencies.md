@@ -110,15 +110,31 @@ resolution downloads a complete module; subsequent builds reuse it.
 
 Inventory verification prunes ignored Git/cache directories and uses bounded
 parallel reads for large libraries (four readers, at most 128 queued files).
-Every run of `copper` reads and hashes each relevant file at least once;
-canonical ordering, lock checksums and selected-asset checks remain unchanged.
-A module is inventoried many times in one run (once per imported package, and
+What is hashed depends on the mode:
+
+- **Without `--locked`**, and always in `copper lock`, a resolution inventories
+  the whole module: every relevant file is read and hashed, and the result is
+  compared with or written to `copper.lock`.
+- **With `--locked`**, a module fetched into `.copper-cache/pkg` is checked
+  where it is read. The locked files directly in each imported package
+  directory must be exactly the lock's files there (none changed, added or
+  missing), and every footprint, model, macro or template asset is hashed
+  against its lock entry when it is resolved. Files the design does not read
+  are not hashed, so a board that uses 30 footprints of a 12,000-footprint
+  library reads 30 files. A mismatch falls back to the whole inventory and
+  reports the usual lock error. Local `replace` directories are always
+  inventoried whole. `copper lock BOARD.copper --locked` verifies every locked
+  file of every module.
+
+Canonical ordering, lock checksums and selected-asset checks remain unchanged.
+A module can be inventoried many times in one run (once per imported package, and
 again by each recompile in the editor); within the run a file whose size and
 modification time have not changed keeps the hash of its first read, and a file
 modified in the last two seconds is always read again. No digest from an
 earlier run substitutes for current dependency bytes.
 
-`COPPER_INVENTORY_CACHE=off` hashes every file on every inventory.
+`COPPER_INVENTORY_CACHE=off` hashes every file on every inventory and makes
+`--locked` inventory whole modules again.
 `COPPER_INVENTORY_CACHE=stored` is an opt-in trade of that guarantee for
 speed: the sizes, modification times and hashes of fetched modules are kept in
 `.copper-cache/pkg/<id>.hashes`, and a later run trusts them for files whose
@@ -127,7 +143,7 @@ would then go unnoticed, so do not use it for release builds.
 
 | Flag | Behavior |
 | --- | --- |
-| `--locked` | Require the declared dependency revision and complete file inventory to match `copper.lock`. Never rewrite the lock. Downloads remain allowed to refill missing cache entries. |
+| `--locked` | Require the declared dependency revision and every file the design reads to match `copper.lock` (see above; `copper lock --locked` checks the complete inventory). Never rewrite the lock. Downloads remain allowed to refill missing cache entries. |
 | `--offline` | Prevent remote fetching. Required modules must already be cached (including a remote replacement's source revision) or supplied through a local replacement. An unlocked offline operation may still create/update a lock. |
 
 A lockfile alone does not contain the geometry. Prepare the cache before using

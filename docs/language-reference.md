@@ -279,7 +279,8 @@ bytes are identical. `copper lock board.copper`
 writes the canonical `copper.lock` inventory. The lock contains a module digest
 and an individual SHA-256 and size for each consumable `.copper`, `.kicad_mod`,
 3D-model, JSON, and CSV asset. Local replacements are locked exactly like
-downloaded modules. Use `--locked` to reject missing or changed content and
+downloaded modules. Use `--locked` to reject missing or changed content in what
+the design reads ([what is hashed](footprint-dependencies.md)) and
 `--offline` to reject remote cache misses. Remote resolution supports
 tagged or commit-pinned GitHub and GitLab repositories and caches them in `.copper-cache`; package code is
 never executed.

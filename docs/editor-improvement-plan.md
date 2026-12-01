@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1, E2 and P0 implemented on branch
+Status: started 2026-12-01. E1, E2, P0 and P1 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -64,7 +64,7 @@ passing.
 | Step | Work | Done when |
 |---|---|---|
 | P0 | Hash each package file once per run. Measured on CopperAssetTracker: `copper check` took its CopperLib inventory 24 times, and an editor open took the `kicad-footprints` inventory (12,011 files) 5 times at 1.35 s each; every source save in the editor repeated them. `module_inventory` now keeps a file's hash for the run while its size and modification time are unchanged. | Implemented 2026-12-01. Same scene bytes and lock results; timings in the table below |
-| P1 | Verify package files one by one against `copper.lock` as they are read (wasm plan P1). Opening CopperAssetTracker takes 6.7 s warm and took 91 s cold because all of `kicad-footprints` is hashed on each compile. | Same compile results and errors; open time recorded before and after |
+| P1 | Verify package files against `copper.lock` where they are read (wasm plan P1). Under `--locked`, a fetched module is no longer inventoried whole: the locked files directly in each imported package directory must be exactly the lock's, and each asset is hashed when resolved. `copper lock` and unlocked runs still inventory whole modules; so do local `replace` directories. | Implemented 2026-12-01 for native reads. Unit tests cover a changed, added and removed file in a read directory, a changed asset, and an unread file that differs. Not done: the `Files` reader the browser build needs (W1) |
 | P2b | Incremental legality (wasm plan P2b): a move re-checks only pairs that involve moved parts. | Same reasons as today after every operation; under 16 ms per move on CopperProbe |
 | S1 | Scene deltas. Operations return the changed components, airwires and validation instead of the whole scene (418–609 KB on the consumer boards), and the page updates those nodes instead of rebuilding the SVG. | Byte-identical full scene after applying deltas, checked in tests; scene bytes per move recorded |
 | S2 | Source saves without a full rebuild where the edit cannot change anything but one pose: a direct lock save takes about as long as a source review does today (about 2 s on `full_vertical`). Reuse the compiled design and footprints; recompile only the edited declaration's effect. | A lock save under 300 ms on `full_vertical`, with the same validation results |
@@ -73,16 +73,17 @@ passing.
 P0 timings on CopperAssetTracker (83 parts, `--locked --offline`, release
 build, one Windows machine, warm disk, 2026-12-01):
 
-| Command | Before | Default (per-run hashes) | `COPPER_INVENTORY_CACHE=stored` |
+| Command | Before | P0 (per-run hashes) | P0 + P1 |
 |---|---|---|---|
-| `copper check board.copper` | 2.6 s | 0.7 s | not measured |
-| `copper edit-mechanical --scene-output` (open and first scene) | 10.8 s | 3.2–4.1 s | 2.1–3.1 s |
+| `copper check board.copper` | 2.6 s | 0.7 s | 0.16 s |
+| `copper edit-mechanical --scene-output` (open and first scene) | 10.8 s | 3.2–4.1 s | 0.6 s |
+| The same, first run after a rebuild of `copper` (disk cache largely evicted) | 79 s | 78 s | 1.2 s |
 
-The scene is byte-identical before and after. The first open after the disk
-cache is evicted still reads all 121 MB (78 s measured once); P1 or the stored
-mode removes that. Stored mode is off by default because it lets a digest from
-an earlier run stand in for current bytes; see
-[footprint dependencies](footprint-dependencies.md).
+The scene is byte-identical in every column. With P0 alone and
+`COPPER_INVENTORY_CACHE=stored` the open took 2.1–3.1 s; that mode stays off by
+default because it lets a digest from an earlier run stand in for current
+bytes, and P1 made it unnecessary for locked runs. See
+[footprint dependencies](footprint-dependencies.md) for what each mode hashes.
 
 ### Usage
 

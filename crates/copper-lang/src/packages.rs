@@ -448,6 +448,59 @@ fn write_stored_hashes(path: &Path, files: &[(String, FileStat, String)]) {
     }
 }
 
+/// Set by `copper lock`: every resolution inventories its whole module, as an
+/// unlocked one does, so `copper lock --locked` verifies every locked file.
+static WHOLE_MODULES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make every later resolution in this process inventory whole modules.
+pub fn verify_whole_modules() {
+    WHOLE_MODULES.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the lock covers a file of this name.
+fn is_locked_name(name: &str) -> bool {
+    name == "copper.mod"
+        // A file named `.copper` has no extension, but `package_sources`
+        // compiles it.
+        || name.to_lowercase().ends_with(".copper")
+        || LOCKED_SUFFIXES.contains(&paths::extension(name).to_lowercase().as_str())
+}
+
+/// Whether the locked files directly in `directory` (not below it) are exactly
+/// the ones `entry` lists there, byte for byte. This is what a locked
+/// resolution checks before a package directory of a fetched module is
+/// compiled; assets are checked one by one as they are resolved.
+fn directory_matches_lock(root: &Path, directory: &Path, entry: &LockedModule) -> bool {
+    let Ok(relative) = directory.strip_prefix(root) else { return false };
+    let relative = paths::as_posix(relative);
+    let prefix = if relative.is_empty() { String::new() } else { format!("{relative}/") };
+    let expected: Vec<&LockedFile> = entry
+        .files
+        .iter()
+        .filter(|file| file.path.strip_prefix(prefix.as_str()).is_some_and(|name| !name.contains('/')))
+        .collect();
+    let Ok(entries) = std::fs::read_dir(directory) else { return false };
+    let mut candidates: Vec<(String, PathBuf, Option<FileStat>)> = Vec::new();
+    for item in entries {
+        let Ok(item) = item else { return false };
+        let name = item.file_name().to_string_lossy().into_owned();
+        if IGNORED_PARTS.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(kind) = item.file_type() else { return false };
+        if kind.is_symlink() {
+            return false;
+        }
+        if kind.is_file() && is_locked_name(&name) {
+            let stat = item.metadata().ok().as_ref().and_then(file_stat);
+            candidates.push((format!("{prefix}{name}"), item.path(), stat));
+        }
+    }
+    candidates.sort();
+    let (caching, _) = inventory_cache_mode();
+    hash_files(None, candidates, caching).is_ok_and(|files| files.iter().eq(expected.iter().copied()))
+}
+
 /// `_module_inventory`: every locked file under `root`, sorted by path.
 ///
 /// A file whose size and modification time match an earlier read in this run
@@ -476,20 +529,23 @@ fn inventory_with(root: &Path, caching: bool, stored: bool) -> std::result::Resu
             }
             if kind.is_dir() {
                 pending.push((entry.path(), format!("{relative}/")));
-            } else if kind.is_file()
-                && (name == "copper.mod"
-                    // A file named `.copper` has no extension, but
-                    // `package_sources` compiles it.
-                    || name.to_lowercase().ends_with(".copper")
-                    || LOCKED_SUFFIXES.contains(&paths::extension(&name).to_lowercase().as_str()))
-            {
+            } else if kind.is_file() && is_locked_name(&name) {
                 let stat = entry.metadata().ok().as_ref().and_then(file_stat);
                 candidates.push((relative, entry.path(), stat));
             }
         }
     }
     candidates.sort();
-    let stored_path = stored_hashes_path(root).filter(|_| caching && stored);
+    hash_files(stored_hashes_path(root).filter(|_| caching && stored), candidates, caching)
+}
+
+/// The size and hash of each candidate, in order, reusing earlier reads (see
+/// [`FILE_HASHES`]). `stored_path` is the module's hash file in stored mode.
+fn hash_files(
+    stored_path: Option<PathBuf>,
+    candidates: Vec<(String, PathBuf, Option<FileStat>)>,
+    caching: bool,
+) -> std::result::Result<Vec<LockedFile>, String> {
     let mut known = FILE_HASHES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let known = known.get_or_insert_with(Default::default);
     // An earlier run's hashes are read once, when none of this module's files is known yet.
@@ -743,6 +799,9 @@ pub struct PackageResolver {
     lock_entries: LockEntries,
     /// Module roots resolved so far -> (module path, version, checksum).
     source_roots: IndexMap<PathBuf, (String, String, String)>,
+    /// Fetched module roots resolved from their lock entry, without a full
+    /// inventory (locked resolution only).
+    lock_checked_roots: std::collections::BTreeSet<PathBuf>,
     pub source_directory: PathBuf,
     /// Reads package sources instead of the filesystem (the language server).
     pub source_reader: Option<SourceReader>,
@@ -765,6 +824,7 @@ impl PackageResolver {
             lock_path,
             lock_entries,
             source_roots: IndexMap::new(),
+            lock_checked_roots: Default::default(),
             source_directory: paths::resolve(&root),
             manifest,
             source_reader: None,
@@ -791,6 +851,7 @@ impl PackageResolver {
             lock_path: root.join("copper.lock"),
             lock_entries,
             source_roots: IndexMap::new(),
+            lock_checked_roots: Default::default(),
             source_directory,
             manifest,
             source_reader: Some(Arc::new(move |path| reader.read(path))),
@@ -1208,6 +1269,35 @@ impl PackageResolver {
                 location,
             ));
         }
+        let source = match (&replacement, &remote) {
+            (Some(replacement), _) => format!("replace:{replacement}"),
+            (None, Some((source, revision))) => format!("replace:git:https://{source}.git@{revision}"),
+            (None, None) => format!("git:https://{module_path}.git"),
+        };
+        // A locked resolution of a fetched module checks what it reads against
+        // `copper.lock` instead of hashing the whole module: this package
+        // directory's files here, each asset when it is resolved. Anything
+        // that does not match takes the full inventory below, which reports it.
+        let lock_checked = self.locked
+            && self.snapshot.is_none()
+            && replacement.is_none()
+            && inventory_cache_mode().0
+            && !WHOLE_MODULES.load(std::sync::atomic::Ordering::Relaxed)
+            && self.lock_entries.get(&key).is_some_and(|entry| {
+                entry.source == source && directory_matches_lock(&module_root, &package_dir, entry)
+            });
+        if lock_checked {
+            let checksum = self.lock_entries[&key].checksum.clone();
+            self.source_roots.insert(module_root.clone(), (module_path.clone(), version.clone(), checksum.clone()));
+            self.lock_checked_roots.insert(module_root);
+            return Ok(ResolvedPackage {
+                import_path: import_path.to_owned(),
+                module_path,
+                version,
+                directory: package_dir,
+                checksum,
+            });
+        }
         let files = self
             .snapshot
             .as_ref()
@@ -1216,11 +1306,6 @@ impl PackageResolver {
                 error("PKG012", format!("cannot inventory {module_path}@{version}: {message}"), location)
             })?;
         let checksum = inventory_checksum(&files);
-        let source = match (&replacement, &remote) {
-            (Some(replacement), _) => format!("replace:{replacement}"),
-            (None, Some((source, revision))) => format!("replace:git:https://{source}.git@{revision}"),
-            (None, None) => format!("git:https://{module_path}.git"),
-        };
         self.verify_or_record_lock(
             LockedModule {
                 module_path: module_path.clone(),
@@ -1266,7 +1351,12 @@ impl PackageResolver {
         }
         let (module, version, root_checksum) =
             external.clone().unwrap_or((self.manifest.path.clone(), "workspace".to_owned(), checksum.clone()));
-        if external.is_some() {
+        let lock_checked = self.lock_checked_roots.contains(&root)
+            && self
+                .lock_entries
+                .get(&(module.clone(), version.clone()))
+                .is_some_and(|entry| directory_matches_lock(&root, &directory, entry));
+        if external.is_some() && !lock_checked {
             let current = self
                 .snapshot
                 .as_ref()
@@ -1490,6 +1580,86 @@ mod tests {
         assert_eq!(second[1].sha256, hex(&Sha256::digest(b"yy\n")));
         assert_eq!(read_stored_hashes(&cache.join("abc.hashes"))["sub/part.copper"].1, second[1].sha256);
         let _ = std::fs::remove_dir_all(cache.parent().unwrap().parent().unwrap());
+    }
+
+    #[test]
+    fn a_directory_is_checked_against_its_lock_entries_only() {
+        let root = scratch("directory");
+        std::fs::create_dir_all(root.join("parts/deep")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        for (name, text) in [("parts/a.copper", "a"), ("parts/deep/b.copper", "b"), ("other/c.copper", "c")] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let files = inventory_with(&root, false, false).unwrap();
+        let entry = LockedModule {
+            module_path: "example.com/m".to_owned(),
+            version: "v1".to_owned(),
+            source: "git:https://example.com/m.git".to_owned(),
+            checksum: inventory_checksum(&files),
+            files,
+        };
+        assert!(directory_matches_lock(&root, &root.join("parts"), &entry));
+        assert!(directory_matches_lock(&root, &root, &entry));
+        // A change elsewhere in the module is not this directory's concern.
+        std::fs::write(root.join("other/c.copper"), "changed").unwrap();
+        std::fs::write(root.join("parts/deep/b.copper"), "changed").unwrap();
+        assert!(directory_matches_lock(&root, &root.join("parts"), &entry));
+        assert!(!directory_matches_lock(&root, &root.join("other"), &entry));
+        // A changed, an added and a removed file in the directory each fail.
+        std::fs::write(root.join("parts/a.copper"), "A").unwrap();
+        assert!(!directory_matches_lock(&root, &root.join("parts"), &entry));
+        std::fs::write(root.join("parts/a.copper"), "a").unwrap();
+        assert!(directory_matches_lock(&root, &root.join("parts"), &entry));
+        std::fs::write(root.join("parts/extra.copper"), "x").unwrap();
+        assert!(!directory_matches_lock(&root, &root.join("parts"), &entry));
+        std::fs::remove_file(root.join("parts/extra.copper")).unwrap();
+        std::fs::remove_file(root.join("parts/a.copper")).unwrap();
+        assert!(!directory_matches_lock(&root, &root.join("parts"), &entry));
+        // Files the lock does not cover are ignored.
+        std::fs::write(root.join("parts/a.copper"), "a").unwrap();
+        std::fs::write(root.join("parts/notes.txt"), "n").unwrap();
+        assert!(directory_matches_lock(&root, &root.join("parts"), &entry));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_locked_resolution_checks_what_it_reads() {
+        let project = scratch("locked");
+        let module = "github.com/example/lib";
+        let key = &hex(&Sha256::digest(format!("{module}@v1").as_bytes()))[..20];
+        let root = project.join(".copper-cache").join("pkg").join(key);
+        std::fs::create_dir_all(root.join("parts")).unwrap();
+        std::fs::create_dir_all(root.join("unused")).unwrap();
+        std::fs::write(root.join("parts/a.copper"), "part A {}\n").unwrap();
+        std::fs::write(root.join("parts/a.kicad_mod"), "(footprint A)\n").unwrap();
+        std::fs::write(root.join("unused/b.copper"), "part B {}\n").unwrap();
+        std::fs::write(project.join("copper.mod"), format!("module example.com/board\n\nrequire {module} v1\n"))
+            .unwrap();
+        let board = project.join("board.copper");
+        std::fs::write(&board, "board B {}\n").unwrap();
+        let at = location(&paths::display(&board), 1);
+        let package = format!("{module}/parts");
+        let asset = format!("{module}/parts/a.kicad_mod");
+        // An unlocked resolution inventories the module and writes the lock.
+        let written = PackageResolver::for_source(&board, false, true).unwrap().resolve(&package, &at).unwrap();
+        let locked = || PackageResolver::for_source(&board, true, true).unwrap();
+        let resolved = locked().resolve(&package, &at).unwrap();
+        assert_eq!(resolved, written);
+        // A file the board does not read may differ: it is not hashed.
+        std::fs::write(root.join("unused/b.copper"), "part Changed {}\n").unwrap();
+        assert_eq!(locked().resolve(&package, &at).unwrap(), written);
+        assert_eq!(locked().resolve_asset(&asset, &at).unwrap().checksum, written.checksum);
+        // The package it does read is refused, with the lock mismatch of a full inventory.
+        assert_eq!(locked().resolve(&format!("{module}/unused"), &at).unwrap_err().code, "PKG008");
+        // So is a changed asset, and a changed or added source in the package directory.
+        std::fs::write(root.join("parts/a.kicad_mod"), "(footprint Other)\n").unwrap();
+        assert_eq!(locked().resolve_asset(&asset, &at).unwrap_err().code, "PKG008");
+        std::fs::write(root.join("parts/a.kicad_mod"), "(footprint A)\n").unwrap();
+        std::fs::write(root.join("unused/b.copper"), "part B {}\n").unwrap();
+        assert_eq!(locked().resolve(&package, &at).unwrap(), written);
+        std::fs::write(root.join("parts/extra.copper"), "part X {}\n").unwrap();
+        assert_eq!(locked().resolve(&package, &at).unwrap_err().code, "PKG008");
+        let _ = std::fs::remove_dir_all(&project);
     }
 
     #[test]

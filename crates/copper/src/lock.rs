@@ -33,6 +33,8 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         return 2;
     };
     let (locked, offline) = (parsed.flag("--locked"), parsed.flag("--offline"));
+    // `lock` writes or verifies the complete inventory, also with --locked.
+    copper_lang::packages::verify_whole_modules();
     let design = match load_design(Path::new(board), locked, offline) {
         Ok(design) => design,
         Err(LoadError::Compile(failure)) if failure.code == NOT_IMPLEMENTED => {
