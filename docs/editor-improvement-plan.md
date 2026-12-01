@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1, E2, P0, P1, S0 and U1 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0 and U1–U3 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -56,8 +56,8 @@ passing.
 |---|---|---|
 | E1 | `save_lock`: lock, unlock or re-pose one part and save it in one request. **L** saves position, rotation and side locks; **U** removes them; dragging, rotating, flipping or nudging a locked part saves the new pose. Ctrl+Z and Ctrl+Shift+Z fall through to source undo and redo when the session history is empty. A pose finer than 0.0001 mm (an auto-placed seed) is rounded to the micrometre when saved. A lone constraint is removed with its line. | `crates/copper-editor/tests/save_lock.rs` covers save, re-pose, refusal on an overlapping pose with the file unchanged, unlock and source undo/redo; the browser flow was tried by hand on a three-part board. Implemented 2026-12-01. Not yet: locked parts inside a multi-selection, and members of a locked rigid unit, still cannot be dragged |
 | E2 | Save moved parts only. **Save** (and Ctrl+S) writes locks for the parts moved or selected in this session instead of every part, in one step. "Lock whole layout" keeps today's behaviour behind the review. | `save_placement` with no names saves the moved parts, with names those parts; tests cover both, the nothing-moved refusal and that unmoved parts get no constraint. The whole-layout review moved to **More**. Implemented 2026-12-01 |
-| E3 | Direct save for mechanical and physical features (holes, keepouts, outline, artwork): valid means saved, invalid means shown. Staging several edits stays for edits that are only valid together. | Feature edits need one action; the review panel opens only on request or on a conflict |
-| E4 | Setting "Review source changes before saving" (off by default) that restores the two-step flow for every source edit. | Both flows covered by tests |
+| E3 | Direct save for mechanical and physical features (holes, keepouts, outline, artwork): valid means saved, invalid means shown. Staging several edits stays for edits that are only valid together. | Feature edits need one action; the review panel opens only on request or on a conflict | Implemented 2026-12-01: the page saves a validated feature review in the same step, and every source edit uses the draft rule |
+| E4 | Setting "Review source changes before saving" (off by default) that restores the two-step flow for every source edit. | Both flows covered by tests | Implemented 2026-12-01 as More → Review source changes before saving; `save_lock` and `save_placement` take `review: true` |
 
 E1 and E2 follow-up (2026-12-01): a direct save no longer needs the whole
 layout to be legal. On CopperAssetTracker the layout opens with 21 overlaps and
@@ -129,8 +129,8 @@ cost for a placed board, in the server and in the page.
 | Step | Work |
 |---|---|
 | U1 | Marquee selection; align and distribute for the selection. Implemented 2026-12-01: a left drag on empty board selects the parts inside, and four arrange actions move the selection in one `move_many` preview. Arranging works on part origins, not body edges |
-| U2 | Net highlighting from a pad or the net list |
-| U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging |
+| U2 | Net highlighting from a pad or the net list. Implemented 2026-12-01 (double-click a pad, or View → Highlight net) |
+| U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging. Implemented 2026-12-01; the readout gives landing position, movement and airwire length, not distances to rule partners |
 | U4 | Touch and pinch gestures |
 | U5 | `copper place BOARD.copper --json`: apply move, lock and save operations from a file and print the source diff, legality and constraint results without a server |
 | U6 | Placement conflicts as `copper issues`-style records, so `copper view` and CopperReview can frame them |

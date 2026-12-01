@@ -236,3 +236,50 @@ fn move_many_previews_each_part_at_its_own_position() {
     assert!(operate(&mut session, twice).is_err());
     assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
 }
+
+#[test]
+fn feature_edits_and_reviews_follow_the_draft_rule() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("save-feature");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("copper.mod"), "module example.com/save-feature\n").unwrap();
+    let source = directory.join("board.copper");
+    let text = BOARD.replace(
+        "    net N { R1.1; R2.1; }\n",
+        "    component R3: RESISTOR { footprint = \"0402\"; }\n    net N { R1.1; R2.1; R3.1; }\n    \
+         constraint max_distance(R2, R3) { distance = 1mm; }\n",
+    );
+    std::fs::write(&source, &text).unwrap();
+    let mut session = open(&source);
+    place(&mut session, "R1", 5, 5);
+    place(&mut session, "R2", 10, 10);
+    place(&mut session, "R3", 30, 20);
+
+    // With `review`, a lock is shown as a diff and saved by a second request.
+    let request = format!(
+        r#"{{"action":"save_lock","revision":REVISION,"reference":"R1","x_nm":5000000,"y_nm":5000000,"rotation":0,"side":"front","locks":{ALL},"review":true}}"#
+    );
+    let result = operate(&mut session, &request).expect("a review");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), text, "a review writes nothing");
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    let id = scene["source_review"].get("id").and_then(Value::as_str).expect("a pending review").to_owned();
+    assert!(scene["source_review"].get("diff").and_then(Value::as_str).unwrap().contains("fixed_placement(R1)"));
+    // The layout still has the unmet rule between two drafts; the save goes through.
+    operate(&mut session, &format!(r#"{{"action":"save_source","revision":REVISION,"review_id":"{id}"}}"#))
+        .expect("the reviewed lock saves on a draft layout");
+    let locked = std::fs::read_to_string(&source).unwrap();
+    assert!(locked.contains("fixed_placement(R1)"), "{locked}");
+
+    // A feature edit is reviewed and saved the same way.
+    let hole = r#"{"action":"prepare_mechanical","revision":REVISION,"kind":"hole","name":"H1","shape":"","parameters":{"position":"(35mm,25mm)","diameter":"2.2mm"},"remove":false}"#;
+    let result = operate(&mut session, hole).expect("a feature review on a draft layout");
+    let Value::Object(scene) = &result["scene"] else { panic!("a scene") };
+    let id = scene["source_review"].get("id").and_then(Value::as_str).expect("a pending review").to_owned();
+    operate(&mut session, &format!(r#"{{"action":"save_source","revision":REVISION,"review_id":"{id}"}}"#))
+        .expect("the feature saves");
+    assert!(std::fs::read_to_string(&source).unwrap().contains("hole H1"));
+
+    // Source undo works on a draft layout too.
+    operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo on a draft layout");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), locked);
+}

@@ -279,6 +279,16 @@ footer {
 
 .dragging {
   opacity:.65}
+.net-dim .pad:not(.net-highlight) {opacity:.28}
+.net-dim .airwire:not(.net-highlight) {opacity:.12}
+.pad.net-highlight {fill:#fff3a8;stroke:#ffffff;stroke-width:.09}
+.airwire.net-highlight {stroke:#ffffff;stroke-width:.16;opacity:1}
+.problems {margin:.25rem 0;border:1px solid #6b3a44;border-radius:6px;padding:.25rem .5rem;background:#2a1b20}
+.problems summary {cursor:pointer;color:#ffb3bf}
+.problems ul {list-style:none;margin:.35rem 0 0;padding:0;max-height:9rem;overflow:auto}
+.problems li button {display:block;width:100%;text-align:left;background:none;border:0;border-radius:4px;color:inherit;padding:.2rem .3rem;font:inherit;cursor:pointer}
+.problems li button:hover,.problems li button:focus-visible {background:#44262e}
+.menu-option {display:flex;align-items:center;gap:.4rem;padding:.3rem .5rem;font-size:.9em}
 .marquee {fill:#ffd17d22;stroke:#ffd17d;stroke-width:.12;stroke-dasharray:.4 .25;pointer-events:none}
 .arrange-actions {display:flex;flex-wrap:wrap;gap:.35rem}
 

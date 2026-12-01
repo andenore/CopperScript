@@ -283,9 +283,18 @@ with the same checks. Parts that were not moved get no constraint, so the
 placer may still move them. **L** on a multi-selection locks the selection the
 same way. Parts moved by an applied auto-placement count as moved.
 
+Feature edits (holes, keepouts, outline, artwork, saved source locks) are
+saved the same way: the button says **Save …**, the server validates the edit
+and writes it in the same step, and an invalid edit writes nothing. Staging
+several edits still validates them together.
+
+**More → Review source changes before saving** restores the two-step flow for
+every source edit: locks, Save and feature edits then show their diff and wait
+for **Save reviewed changes**. The choice is remembered in the browser.
+
 Read-only scenes keep the session-only lock. **More → Lock whole layout
-(review)…** still locks every part through a reviewed diff, and feature edits
-are still reviewed; see the [improvement plan](editor-improvement-plan.md).
+(review)…** always locks every part through a reviewed diff; see the
+[improvement plan](editor-improvement-plan.md).
 
 ## Reviewed persistent editing
 
@@ -466,6 +475,21 @@ the X or the Y of the part selected last) and, with three or more,
 between the outermost two). Each is one move (`move_many`) and one undo step,
 checked like a drag. A locked or attached part, or a member of a rigid unit,
 in the selection stops the arrangement and is named.
+
+## Nets, problems and drag readout
+
+Double-click a pad, or choose **Highlight net** in the View tab, to highlight
+a net: its pads and airwires are drawn bright and the rest dimmed, and the
+status line gives its pad, part and airwire counts and the unrouted length.
+Escape or a second double-click clears it.
+
+While the layout has placement problems, a **placement problems** list sits
+above the board for the accepted layout or the preview on screen. Each entry
+is a button that selects the parts it names and frames them.
+
+While dragging, the status line shows where the part will land on the snap
+grid, how far it has moved, and the number and total length of its airwires at
+that position.
 
 ## Inspection and temporary moves
 

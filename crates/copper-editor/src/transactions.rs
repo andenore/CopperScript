@@ -170,6 +170,8 @@ pub struct ReviewedSource {
     pub diff: String,
     pub scope: Option<Vec<Scope>>,
     pub summary: String,
+    /// Validated by the draft rule of [`Workspace::validate_against`].
+    pub draft: bool,
 }
 
 impl ReviewedSource {
@@ -294,6 +296,7 @@ impl Workspace {
             diff,
             scope,
             summary: String::new(),
+            draft,
         })
     }
 

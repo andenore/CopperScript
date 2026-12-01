@@ -10,6 +10,7 @@
 <button id="save-source" class="primary" disabled>Save reviewed changes</button>
 <details id="file-menu" class="toolbar-menu"><summary>More</summary><div class="menu-content">
 <button id="reload">Refresh view</button><button id="reload-source" disabled>Reload source…</button>
+<label class="menu-option" title="Show the source diff and ask before every save, instead of saving valid changes at once"><input id="review-saves" type="checkbox"> Review source changes before saving</label>
 <button id="review-placement" disabled>Lock whole layout (review)…</button>
 <button id="undo-source" disabled>Undo source change</button><button id="redo-source" disabled>Redo source change</button>
 </div></details></nav></header>
@@ -90,6 +91,7 @@
 <p>Artwork is read-only. Text uses a preview font; native KiCad text remains authoritative.</p>
 <label><input id="airwires" type="checkbox" checked> Show ratsnest</label><label><input id="selected-only" type="checkbox"> Selected component nets only</label>
 <label>Net <select id="net"><option value="">All nets</option></select></label>
+<label>Highlight net <select id="highlight-net"><option value="">None</option></select></label>
 <details id="ratsnest-options"><summary>Ratsnest options</summary><label><input id="zone-nets" type="checkbox"> Include zone nets (e.g. GND)</label>
 <label>Power nets <select id="power-filter"><option value="all">Signals and supplies</option><option value="signal">Signals only</option><option value="power">Supplies only</option></select></label>
 <label><input id="net-labels" type="checkbox"> Net labels and lengths</label><label><input id="net-costs" type="checkbox"> Remaining net costs</label><output id="net-cost-summary" hidden></output></details>
@@ -98,7 +100,7 @@
 <label>Layer <select id="copper-layer"><option value="">All copper layers</option></select></label>
 <label><input id="routed-tracks" type="checkbox" checked> Tracks / vias</label><label><input id="filled-zones" type="checkbox" checked> Native filled copper</label>
 <label><input id="native-opens" type="checkbox" checked> Remaining connections</label></fieldset>
-<details><summary>Keyboard and mouse shortcuts</summary><p id="board-help">Scroll to zoom; right-drag to pan. Click a footprint to select it; Shift-click toggles a group; drag on empty board to select the parts inside (Shift adds). Focus the board: arrows move by one snap (Shift: ten); R / Shift+R rotates; L locks the part and saves it to the source, Shift+L or U unlocks; S flips sides; Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Y) undo/redo temporary placement; +/− zoom; F/Home fits. Escape cancels a gesture. Tab/Enter selects a footprint. Hover a pad to see its name. Source history is separate.</p></details>
+<details><summary>Keyboard and mouse shortcuts</summary><p id="board-help">Scroll to zoom; right-drag to pan. Click a footprint to select it; Shift-click toggles a group; drag on empty board to select the parts inside (Shift adds). Double-click a pad to highlight its net; Escape clears it. Focus the board: arrows move by one snap (Shift: ten); R / Shift+R rotates; L locks the part and saves it to the source, Shift+L or U unlocks; S flips sides; Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Y) undo/redo temporary placement; +/− zoom; F/Home fits. Escape cancels a gesture. Tab/Enter selects a footprint. Hover a pad to see its name. Source history is separate.</p></details>
 <details><summary>Build and manufacturing scope</summary><p>Source edits rebuild unrouted physical intent. Routing, copper fills and manufacturing outputs become stale; rebuild before ordering. Ratsnest is a guide, not routing.</p></details>
 <details id="placement-constraint-warnings" hidden><summary>Placement constraint warnings</summary><pre id="constraint-warnings"></pre></details>
 <details><summary>Footprint / source warnings</summary><pre id="warnings"></pre></details></section></aside>
@@ -107,6 +109,7 @@
 <button id="auto" disabled>Auto-place</button><button id="cancel-auto" disabled hidden>Cancel placement</button>
 <div class="history-actions"><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button></div>
 <div class="zoom-actions"><button id="fit">Fit board</button><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-out" aria-label="Zoom out">−</button></div></nav>
+<details id="problems" class="problems" hidden><summary id="problems-summary">Problems</summary><ul id="problems-list"></ul></details>
 <div id="pending" class="preview-bar" role="status" hidden><span id="preview-message">Temporary preview — apply or discard.</span><button id="apply" class="primary" disabled>Apply preview</button><button id="discard" disabled>Discard preview</button></div>
 <p id="job-status" role="status" hidden></p><details id="job-profile" hidden><summary>Placement performance</summary><pre id="profile-text"></pre></details>
 <svg id="board" tabindex="0" role="group" aria-label="Mechanical board and placement editor" aria-describedby="board-help"></svg></section></main>

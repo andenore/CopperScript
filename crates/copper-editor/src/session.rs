@@ -728,7 +728,12 @@ impl EditorSession {
         };
         let mut required: Vec<&str> = vec!["action", "revision"];
         required.extend(fields.iter());
-        let optional: &[&str] = if action == "review_feature" { &["targets", "remove"] } else { &[] };
+        let optional: &[&str] = match action {
+            "review_feature" => &["targets", "remove"],
+            // `review: true` shows the diff for a separate save instead of saving at once.
+            "save_lock" | "save_placement" => &["review"],
+            _ => &[],
+        };
         if !required.iter().all(|k| request.contains_key(*k))
             || request.keys().any(|k| !required.contains(&k.as_str()) && !optional.contains(&k.as_str()))
         {
@@ -1085,18 +1090,24 @@ impl EditorSession {
         }
         let snapshot = SourceSnapshot::new(self.read_source()?, &copper_lang::paths::display(&self.source))?;
         let seeds = self.state.board.clone();
+        let reviewing = matches!(request.get("review"), Some(Value::Bool(true)));
         match action {
             "prepare_placement" => self.review_placement(&snapshot)?,
             // Locks for the moved (or the named) parts only, saved at once.
             "save_placement" => {
-                let (review, saved) = self.placement_locks(&snapshot, &request["references"])?;
-                let mut result = self.save_review(review)?;
-                result.insert("placement_saved".to_owned(), strings(&saved));
-                return Ok(result);
+                let (mut review, saved) = self.placement_locks(&snapshot, &request["references"])?;
+                if reviewing {
+                    review.summary = format!("Lock {} in the source.", saved.join(", "));
+                    self.source_pending = Some(review);
+                } else {
+                    let mut result = self.save_review(review)?;
+                    result.insert("placement_saved".to_owned(), strings(&saved));
+                    return Ok(result);
+                }
             }
             "review_features" => {
                 let (raw, scope) = crate::features::feature_batch(&snapshot, &request["features"])?;
-                self.source_pending = Some(workspace.review(&snapshot, raw, &seeds, scope)?);
+                self.source_pending = Some(workspace.review_against(&snapshot, raw, &seeds, scope, true)?);
             }
             "review_feature" => {
                 let fields: Object = request
@@ -1106,22 +1117,27 @@ impl EditorSession {
                     .collect();
                 let (patch, scope) = crate::features::feature_patch(&snapshot, &fields)?;
                 let raw = patch.apply(&snapshot)?;
-                self.source_pending = Some(workspace.review(&snapshot, raw, &seeds, scope.map(|s| vec![s]))?);
+                self.source_pending =
+                    Some(workspace.review_against(&snapshot, raw, &seeds, scope.map(|s| vec![s]), true)?);
             }
             "prepare_lock" => {
                 let raw = self.prepare_lock(&snapshot, request)?;
-                let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
+                let review = self.workspace()?.review_against(&snapshot, raw, &seeds, None, true)?;
                 self.source_pending = Some(review);
             }
             // A lock that validates is saved at once; undo_source takes it back.
             "save_lock" => {
                 let raw = self.prepare_lock(&snapshot, request)?;
                 let review = self.workspace()?.review_against(&snapshot, raw, &seeds, None, true)?;
-                return self.save_review(review);
+                if reviewing {
+                    self.source_pending = Some(review);
+                } else {
+                    return self.save_review(review);
+                }
             }
             "prepare_mechanical" | "prepare_mechanical_batch" => {
                 let raw = self.prepare_mechanical(&snapshot, action, request)?;
-                let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
+                let review = self.workspace()?.review_against(&snapshot, raw, &seeds, None, true)?;
                 self.source_pending = Some(review);
             }
             "save_source" => {
@@ -1129,7 +1145,12 @@ impl EditorSession {
                     Some(review) if request["review_id"].as_str() == Some(review.id().as_str()) => review.clone(),
                     _ => return Err(Error::Stale("review changed; inspect the current source diff".to_owned())),
                 };
-                let (_, validated) = workspace.validate(&review.after.raw, &review.board, review.scope.as_deref())?;
+                let (_, validated) = workspace.validate_against(
+                    &review.after.raw,
+                    &review.board,
+                    review.scope.as_deref(),
+                    review.draft,
+                )?;
                 if validated != *review.board {
                     return editor("physical inputs changed since review; discard and prepare the edit again");
                 }
@@ -1142,7 +1163,7 @@ impl EditorSession {
                 let Some((raw, state, scope)) = take.last().cloned() else {
                     return editor("no source history available");
                 };
-                let review = workspace.review(&snapshot, raw.clone(), &state.board, scope.clone())?;
+                let review = workspace.review_against(&snapshot, raw.clone(), &state.board, scope.clone(), true)?;
                 workspace.save(&review)?;
                 let entry = (snapshot.raw.clone(), self.state.clone(), scope);
                 if undo {

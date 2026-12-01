@@ -173,6 +173,42 @@ function padLabelLayout(pad,label) {
   }
   return attrs;
 }
+// Net highlighting: double-click a pad or pick a net in the View tab.
+let highlightNet="";
+function setHighlightNet(net) {
+  highlightNet=net||"";$("highlight-net").value=highlightNet;render();
+  if (!highlightNet) return;
+  const s=scene(),pads=s.components.flatMap(c=>c.pads.filter(p=>p.net===highlightNet).map(()=>c.reference));
+  const wires=s.ratsnest.filter(e=>e.net===highlightNet);
+  const left=wires.reduce((sum,e)=>sum+Math.sqrt(Number(e.distance_squared_nm))/1e6,0);
+  status(`${highlightNet}: ${pads.length} pad${pads.length===1?"":"s"} on ${new Set(pads).size} part${new Set(pads).size===1?"":"s"}; ` +
+    (wires.length ? `${wires.length} airwire${wires.length===1?"":"s"}, ${left.toFixed(2)} mm unrouted.` : "no airwires.") + " Escape clears the highlight.");
+}
+// The problems of the layout on screen, each a button that selects and frames its parts.
+function zoomToReferences(references) {
+  const points=scene().components.filter(c=>references.includes(c.reference)).flatMap(c=>c.courtyard);
+  if (!points.length) return;
+  const xs=points.map(p=>mm(p[0])),ys=points.map(p=>mm(p[1])),margin=4;
+  const x0=Math.min(...xs)-margin,y0=Math.min(...ys)-margin;
+  viewbox=[x0,y0,Math.max(...xs)+margin-x0,Math.max(...ys)+margin-y0];
+  $("board").setAttribute("viewBox",viewbox.join(" "));
+}
+function renderProblems(s) {
+  const known=new Set(s.components.map(c=>c.reference));
+  const problems=[...(s.placement_validation?.issues||[]).map(issue=>({message:issue.message,references:issue.references||[]})),
+    ...(s.placement_constraints?.violations||[]).map(v=>({message:v.message,references:v.references||[]}))];
+  const unique=problems.filter((p,index)=>problems.findIndex(q=>q.message===p.message)===index);
+  $("problems").hidden=!unique.length;
+  $("problems-summary").textContent=`${unique.length} placement problem${unique.length===1?"":"s"} ${preview ? "in this preview" : "in the layout"}`;
+  $("problems-list").replaceChildren(...unique.map(problem=>{
+    const item=document.createElement("li"),button=document.createElement("button");
+    const references=problem.references.filter(r=>known.has(r));
+    button.type="button";button.textContent=problem.message;button.disabled=!references.length;
+    button.title=references.length ? `Select and frame ${references.join(", ")}` : "";
+    button.onclick=()=>{selectReferences(references,references[0]);$("reference").value=selected;syncLockChecks();zoomToReferences(references);render();};
+    item.append(button);return item;
+  }));
+}
 function resetFit() {
   if (!scene()) return;
   const b = scene().bounds.map(mm), margin = 4;
@@ -251,6 +287,9 @@ function render() {
   const visible = new Set(s.components.filter(c => $("side").value === "both" || c.side === $("side").value).map(c => c.reference));
   const relevant = new Set(s.components.filter(component=>selectedSet.has(component.reference))
     .flatMap(component=>component.pads.map(pad=>pad.net).filter(Boolean)));
+  if (highlightNet && !s.nets.includes(highlightNet)) highlightNet="";
+  liveSvg.classList.toggle("net-dim",!!highlightNet);
+  renderProblems(s);
   const netVisible = net => (!$("net").value || net === $("net").value) &&
     (!$("selected-only").checked || relevant.has(net)) &&
     ($("power-filter").value==="all" || (s.power_nets||[]).includes(net) === ($("power-filter").value==="power"));
@@ -294,7 +333,7 @@ function render() {
     if (!$("zone-nets").checked && s.zone_nets.includes(edge.net)) continue;
     if ($("selected-only").checked && !relevant.has(edge.net)) continue;
     if ((edge.from.reference && !visible.has(edge.from.reference)) || (edge.to.reference && !visible.has(edge.to.reference))) continue;
-    const n = node("line",{x1:mm(edge.from.position[0]),y1:mm(edge.from.position[1]),x2:mm(edge.to.position[0]),y2:mm(edge.to.position[1]),class:"airwire","data-edge":edgeIndex});
+    const n = node("line",{x1:mm(edge.from.position[0]),y1:mm(edge.from.position[1]),x2:mm(edge.to.position[0]),y2:mm(edge.to.position[1]),class:edge.net===highlightNet?"airwire net-highlight":"airwire","data-edge":edgeIndex});
     n.append(node("title",{},edge.net)); svg.append(n);
     if ($("net-labels").checked) svg.append(node("text",{x:mm(edge.from.position[0]+edge.to.position[0])/2,y:mm(edge.from.position[1]+edge.to.position[1])/2,class:"net-label"},`${edge.net} ${(Math.sqrt(Number(edge.distance_squared_nm))/1e6).toFixed(2)} mm`));
   }
@@ -320,7 +359,8 @@ function render() {
     for (const pad of component.pads) {
       const padGroup=node("g",{class:"pad-hit","data-pad-number":pad.number});
       if (pad.kind !== "non_plated_through_hole") {
-        const n = shape(pad.shape,"pad");
+        const n = shape(pad.shape,pad.net && pad.net===highlightNet ? "pad net-highlight" : "pad");
+        if (pad.net) padGroup.addEventListener("dblclick",event=>{event.stopPropagation();setHighlightNet(highlightNet===pad.net ? "" : pad.net);});
         n.append(node("title",{},`${component.reference}.${pad.number}${pad.name ? ` (${pad.name})` : ""}: ${pad.net || "no net"}`));
         padGroup.append(n);
         if (pad.number) {
@@ -370,7 +410,9 @@ function updateControls() {
   const frozenPreview=!!preview && !editingPreview;
   const blocked = busy || !s || !!accepted?.source_stale || sourceReview;
   $("board-name").textContent=s?.board || "Loading board…";
-  $("notice").textContent=accepted ? "Lock a part (L) to save its pose to the source at once; unlocked parts stay free. Other source edits are reviewed and saved." : "Loading source workspace…";
+  $("notice").textContent=!accepted ? "Loading source workspace…" : reviewSaves() ?
+    "Source changes are shown as a diff and saved when you choose Save reviewed changes (More → Review source changes before saving)." :
+    "Valid changes are saved to the source at once: lock a part (L), Save moved parts, or edit a feature. Unlocked parts stay free. Ctrl/Cmd+Z undoes a save.";
   $("open-board").hidden=!vscodeHost;
   $("open-board").disabled=busy || !!preview || sourceReview;
   $("source-state").textContent=accepted?.source_stale ? "Source changed" : sourceReview ? "Review pending" :
@@ -399,7 +441,8 @@ function updateControls() {
     sourceReview ? (accepted.source_review.summary || "Changes are reviewed but unsaved. Inspect the diff, then save or discard.") :
     placementUnsaved ? preview && !preview.placement_hard_legal ? "Fix the invalid placement before saving. The draft remains editable." :
     "Some parts are moved but not locked. Save (Ctrl/Cmd+S) locks the moved parts; L locks the selection. More has a reviewed lock of the whole layout." :
-    accepted?.source_writable ? "Edit a feature in Properties or on the canvas, then review and save. Stage related changes to validate them together." :
+    accepted?.source_writable ? (reviewSaves() ? "Edit a feature in Properties or on the canvas, then review and save. Stage related changes to validate them together." :
+      "Edit a feature in Properties or on the canvas: a valid change is saved at once. Stage related changes to validate them together.") :
     "This scene is read-only; open a .copper source board to save changes.";
   $("discard-source").disabled=busy || !sourceReview || !!accepted?.source_stale;
   $("undo-source").disabled=blocked || (!accepted?.can_source_undo && !accepted?.document_host);
@@ -441,6 +484,10 @@ function updateControls() {
     (!relockable && component.source_position_locked && component.source_rotation_locked && component.source_side_locked);
   $("move").textContent=relockable ? "Save pose" : "Preview pose";
   $("lock").disabled = !component || blocked || !!preview || (direct ? !!lockTarget(component)?.lock_owner : !s?.capabilities.session_locks);
+  // Buttons say what they do: save at once, or open a review.
+  for (const [id,direct,reviewed] of [["prepare-lock","Save pose and locks","Review pose and locks"],["prepare-feature","Save feature","Review feature"],
+      ["remove-feature","Remove feature","Review removal"],["prepare-path","Save complete path","Review complete path"],["physical-review","Save changes","Review changes"],
+      ["physical-remove","Remove","Review removal"],["physical-review-staged","Save staged changes","Review staged changes"]]) $(id).textContent=reviewSaves() ? reviewed : direct;
   const arranging=arrangeable();
   $("arrange").disabled=blocked || frozenPreview || arranging.parts.length<2 || !s?.capabilities.pose_preview || (s?.document_kind && s.document_kind!=="board");
   $("distribute-x").disabled=$("distribute-y").disabled=arranging.parts.length<3;
@@ -483,7 +530,7 @@ function updateControls() {
 function populate() {
   populatePhysicalFeatures();
   if(mechanicalFormRevision!==accepted.source_revision)syncLockChecks();
-  for (const [id,values,label] of [["reference",accepted.components.map(c=>c.reference),"Select a component"],["net",accepted.nets,"All nets"]]) {
+  for (const [id,values,label] of [["reference",accepted.components.map(c=>c.reference),"Select a component"],["net",accepted.nets,"All nets"],["highlight-net",accepted.nets,"None"]]) {
     const element = $(id), old = element.value; element.replaceChildren(new Option(label,""));
     for (const value of values) element.add(new Option(value,value)); element.value=old;
   }
@@ -502,6 +549,13 @@ function populate() {
   const layer=$("copper-layer"),previous=layer.value;layer.replaceChildren(new Option("All copper layers",""));
   for (const name of accepted.routed_overlay?.native.layers||[]) layer.add(new Option(name,name));layer.value=previous;
 }
+// Valid source edits are saved at once unless the user asks to review each diff first.
+const REVIEW_SAVES="copperscript.editor.reviewSaves";
+try {$("review-saves").checked=localStorage.getItem(REVIEW_SAVES)==="1";} catch (_) { /* Storage may be unavailable. */ }
+$("review-saves").onchange=()=>{try {localStorage.setItem(REVIEW_SAVES,$("review-saves").checked?"1":"0");} catch (_) { /* Not remembered. */ }updateControls();};
+const reviewSaves=()=>$("review-saves").checked;
+// Source edits that are reviewed on the server and, by default, saved in the same step.
+const DIRECT_REVIEWS=["review_feature","review_features","prepare_mechanical","prepare_mechanical_batch","prepare_lock"];
 // Direct source locks: with a writable board source, a lock that validates is saved
 // at once (save_lock) and Ctrl+Z takes it back; there is no review step.
 function directMode() {const s=scene();return !!accepted?.source_writable && (!s?.document_kind || s.document_kind==="board");}
@@ -512,11 +566,11 @@ function lockTarget(c) {return c?.macro_anchor && c.macro_anchor!==c.reference ?
 function tidyNm(v) {return Math.abs(v)%100===0 ? v : Math.round(v/1000)*1000;}
 function saveLock(c,locks,pose={}) {
   return operation("save_lock",{reference:c.reference,x_nm:tidyNm(pose.x_nm??c.position[0]),y_nm:tidyNm(pose.y_nm??c.position[1]),
-    rotation:Number(pose.rotation??c.rotation),side:pose.side??c.side,locks});
+    rotation:Number(pose.rotation??c.rotation),side:pose.side??c.side,locks,...(reviewSaves() ? {review:true} : {})});
 }
 function toggleLock(c,lock) {
   // Locking a multi-selection saves all of it in one source edit.
-  if (directMode() && lock && selectionSet().size>1) {operation("save_placement",{references:[...selectionSet()]});return;}
+  if (directMode() && lock && selectionSet().size>1) {operation("save_placement",{references:[...selectionSet()],...(reviewSaves() ? {review:true} : {})});return;}
   if (!directMode()) {if (c.session_locked!==lock) operation("lock",{reference:c.reference,locked:lock},true);return;}
   const target=lockTarget(c);
   if (!target) return;
@@ -532,6 +586,12 @@ async function operation(action, fields={}, applyImmediately=false) {
   if (busy || !accepted) return; busy=true; updateControls(); status(`${action}: working…`);
   try {
     let result = await api("/api/operation",{action,revision:accepted.revision,...fields});
+    let savedDirectly=false;
+    if (!reviewSaves() && DIRECT_REVIEWS.includes(action) && result.scene?.source_review) {
+      // The server validated the edit to build the review; save it in the same gesture.
+      result=await api("/api/operation",{action:"save_source",revision:result.scene.revision,review_id:result.scene.source_review.id});
+      savedDirectly=true;
+    }
     if (result.preview && applyImmediately && result.preview.placement_hard_legal) {
       // The existing two-phase API validates both operations. Never apply using
       // an old revision: another editor may have changed the pending pose.
@@ -551,6 +611,7 @@ async function operation(action, fields={}, applyImmediately=false) {
         status("Preview discarded." +(accepted.outputs_stale ? " Earlier applied changes still leave route, fill and manufacturing outputs stale." : ""));
       } else
       status(accepted.source_review ? "Source preview — inspect the exact diff, then Save or Discard." :
+        savedDirectly ? "Saved to the source. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs." :
         action==="move_many" ? `${fields.moves.length} part${fields.moves.length===1 ? "" : "s"} arranged. Ctrl/Cmd+Z undoes it.` :
         action==="save_placement" ? `Saved ${(result.placement_saved||[]).join(", ")} to the source as ${(result.placement_saved||[]).length===1 ? "a lock" : "locks"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
         action==="save_lock" ? `${fields.reference}: ${fields.locks.length ? "pose saved to the source as a lock" : "source lock removed"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
@@ -562,7 +623,7 @@ async function operation(action, fields={}, applyImmediately=false) {
     // Recover the authoritative revision after conflicts and rejected poses.
     // Otherwise every subsequent edit can fail until the page is reloaded.
     try {acceptScene(await api("/api/scene"));populate();} catch (_) { /* Keep the original failure visible. */ }
-    status(`${action==="save_lock" || action==="save_placement" ? "Not saved; the source is unchanged. " : ""}${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
+    status(`${action==="save_lock" || action==="save_placement" || DIRECT_REVIEWS.includes(action) ? "Not saved; the source is unchanged. " : ""}${error.message}${error.status===409 && !accepted?.source_stale ? " Scene reloaded; retry your edit." : ""}`,true);
   }
   finally {busy=false;render();}
   // A rejected edit may be the first sign of an external save; never retry a failed reload.
@@ -581,7 +642,8 @@ async function checkExternalSource() {
   if (busy || drag || pan || !accepted?.source_writable || document.hidden) return;
   busy=true;let s=null;
   try {s=await api("/api/scene");} catch (_) { /* The next explicit operation reports failures. */ }
-  finally {busy=false;}
+  // A render during the check drew the controls as busy; draw them again.
+  finally {busy=false;updateControls();}
   if (!s?.source_stale) return;
   acceptScene(s);populate();render();reloadChangedSource();
 }
@@ -687,6 +749,7 @@ $("board").addEventListener("pointermove",event=>{
   if (drag && event.pointerId!==drag.pointerId) return;
   if (!drag) return; drag.last=svgPoint(event);
   const dx=drag.last[0]-drag.start[0],dy=drag.last[1]-drag.start[1];
+  dragReadout(dx,dy);
   for (const g of $("board").querySelectorAll(".component")) if (drag.members.has(g.dataset.reference)) g.setAttribute("transform",`translate(${dx} ${dy})`);
   // Live airwire geometry during drag; exact island/MST recomputation is server-side on release.
   const wires=$("board").querySelectorAll(".airwire"),s=scene();
@@ -718,6 +781,24 @@ $("board").addEventListener("pointerup",event=>{
   if (d.members.size>1) operation("move_group",{references:[...d.members],dx_nm,dy_nm},!$("preview-drags").checked);
   else operation("move",{reference:d.component.reference,x_nm:Math.round(x*1e6),y_nm:Math.round(y*1e6),rotation:d.component.rotation,side:d.component.side},!$("preview-drags").checked);
 });
+// While dragging: where the part will land on the snap grid, how far it moved,
+// and the length of its airwires at that position.
+function dragReadout(dx,dy) {
+  const snap=Number($("snap").value),c=drag.component;
+  if (!Number.isFinite(snap) || snap<=0) return;
+  const x=Math.round((mm(c.position[0])+dx)/snap)*snap, y=Math.round((mm(c.position[1])+dy)/snap)*snap;
+  const sx=x-mm(c.position[0]), sy=y-mm(c.position[1]);
+  let length=0, count=0;
+  for (const e of scene().ratsnest) {
+    const a=drag.members.has(e.from.reference), b=drag.members.has(e.to.reference);
+    if (a===b) continue;
+    const x1=mm(e.from.position[0])+(a?sx:0), y1=mm(e.from.position[1])+(a?sy:0), x2=mm(e.to.position[0])+(b?sx:0), y2=mm(e.to.position[1])+(b?sy:0);
+    length+=Math.hypot(x2-x1,y2-y1); count+=1;
+  }
+  const signed=value=>(value>=0?"+":"−")+Math.abs(value).toFixed(3).replace(/\.?0+$/,"");
+  status(`${c.reference}${drag.members.size>1 ? ` and ${drag.members.size-1} more` : ""}: X ${+x.toFixed(6)} Y ${+y.toFixed(6)} mm (${signed(sx)}, ${signed(sy)})` +
+    (count ? `; ${count} airwire${count===1?"":"s"}, ${length.toFixed(2)} mm` : ""));
+}
 function endPan() {
   const id=pan?.pointerId;pan=null;$("board").classList.remove("panning");
   if (id!==undefined && $("board").hasPointerCapture(id)) $("board").releasePointerCapture(id);
@@ -754,6 +835,7 @@ function arrange(kind) {
 for (const kind of ["align-x","align-y","distribute-x","distribute-y"]) $(kind).onclick=()=>arrange(kind);
 $("reference").addEventListener("change",()=>{selectReferences($("reference").value ? [$("reference").value] : [],$("reference").value);render();});
 $("reference").addEventListener("change",syncLockChecks);
+$("highlight-net").addEventListener("change",()=>setHighlightNet($("highlight-net").value));
 $("edit-locks").onchange=()=>{syncLockChecks();updateControls();};
 for (const id of ["side","net","airwires","selected-only","zone-nets","power-filter","net-labels","net-costs","copper-layer","routed-tracks","filled-zones","native-opens","reference-guides","silkscreen","copper-artwork"]) $(id).addEventListener("change",()=>{
   const draft=["x","y","rotation","pose-side"].map(id=>[id,$(id).value]);
@@ -824,7 +906,7 @@ $("prepare-lock").onclick=()=>operation("prepare_lock",{reference:selected,
   x_nm:Math.round(Number($("x").value)*1e6),y_nm:Math.round(Number($("y").value)*1e6),
   rotation:Number($("rotation").value),side:$("pose-side").value,
   locks:["position","rotation","side"].filter(k=>$(k+"-lock").checked)});
-$("save-source").onclick=()=>accepted.source_review ? operation("save_source",{review_id:accepted.source_review.id}) : operation("save_placement",{references:[]});
+$("save-source").onclick=()=>accepted.source_review ? operation("save_source",{review_id:accepted.source_review.id}) : operation("save_placement",{references:[],...(reviewSaves() ? {review:true} : {})});
 $("review-placement").onclick=()=>operation("prepare_placement");
 document.addEventListener("keydown",event=>{
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase()!=="s") return;
@@ -976,6 +1058,7 @@ $("board").addEventListener("click",event=>{
   } catch(error) {status(error.message,true);}
 });
 $("board").addEventListener("keydown",event=>{
+  if (event.key==="Escape" && highlightNet && !drag && !marquee && !preview?.preview_editable) {setHighlightNet("");return;}
   if (event.key==="Escape") {cancelGesture();measurePoints=[];vertexPoints=[];if(!busy && preview?.preview_editable)operation("discard");else render();return;}
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==="z") {
     event.preventDefault();
