@@ -21,6 +21,10 @@ on:
       - 'scripts/ci_install_kicad10.sh'
       - '.github/board-toolchain.json'
       - '.gitattributes'
+      # Tests read these two documents (crates/copper/tests/schemas.rs,
+      # crates/copper-simulate/tests/results_schema.rs).
+      - 'docs/schemas.md'
+      - 'docs/sim-results-schema.md'
   pull_request:
     paths:
       - '.github/workflows/rust.yml'
@@ -38,6 +42,10 @@ on:
       - 'scripts/ci_install_kicad10.sh'
       - '.github/board-toolchain.json'
       - '.gitattributes'
+      # Tests read these two documents (crates/copper/tests/schemas.rs,
+      # crates/copper-simulate/tests/results_schema.rs).
+      - 'docs/schemas.md'
+      - 'docs/sim-results-schema.md'
   workflow_dispatch:
 
 permissions:
