@@ -65,6 +65,51 @@ fn timed<T>(label: &str, runs: usize, mut work: impl FnMut() -> T) -> T {
     last.expect("at least one run")
 }
 
+/// On a board whose parts are all locked: save a locked part 10 µm away and
+/// undo it, which is what moving a locked part costs.
+fn relock(session: &mut Session, components: &[Value], board: &str, runs: usize) {
+    let original = std::fs::read(board).expect("the source");
+    resync(session);
+    let owned = |c: &&Value| {
+        ["source_position_locked", "source_rotation_locked", "source_side_locked", "source_lock_owned"]
+            .iter()
+            .all(|key| c.get(key) == Some(&Value::from(true)))
+            && matches!(c.get("macro"), Some(Value::Null))
+            && matches!(c.get("lock_owner"), Some(Value::Null))
+    };
+    let mut refused = 0;
+    for part in components.iter().filter(owned) {
+        let reference = part.get("reference").and_then(Value::as_str).expect("a reference");
+        let position = part.get("position").and_then(Value::as_array).expect("a position");
+        let rotation: f64 = part.get("rotation").and_then(Value::as_str).expect("a rotation").parse().expect("degrees");
+        let side = part.get("side").and_then(Value::as_str).expect("a side");
+        let lock = format!(
+            r#"{{"action":"save_lock","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{},"rotation":{rotation},"side":"{side}","locks":["position","rotation","side"]}}"#,
+            integer(&position[0]) + 10_000,
+            integer(&position[1])
+        );
+        let start = Instant::now();
+        if let Err(error) = operate(session, &lock) {
+            refused += 1;
+            if refused <= 2 {
+                println!("{reference} refused in {:.1} ms: {error:?}", start.elapsed().as_secs_f64() * 1000.0);
+            }
+            if refused > 8 {
+                break;
+            }
+            continue;
+        }
+        println!("re-locking {reference} 10 µm away ({refused} parts refused first)");
+        operate(session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+        timed("save_lock + undo_source", runs, || {
+            operate(session, &lock).expect("the lock saves");
+            operate(session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+        });
+        break;
+    }
+    std::fs::write(board, original).expect("the source restored");
+}
+
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let board = arguments.iter().find(|a| a.ends_with(".copper")).expect("a board file");
@@ -102,6 +147,9 @@ fn main() {
     };
     let Some(part) = components.iter().find(free) else {
         println!("no free part to move");
+        if write {
+            relock(&mut session, components, board, runs);
+        }
         return;
     };
     let reference = part.get("reference").and_then(Value::as_str).expect("a reference").to_owned();
@@ -190,13 +238,6 @@ fn main() {
         }
         println!("locking {reference} ({refusals} parts refused first)");
         operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
-        timed("save_lock", runs, || {
-            let start = Instant::now();
-            operate(&mut session, &lock).expect("the lock saves");
-            let elapsed = start.elapsed();
-            operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
-            elapsed
-        });
         timed("save_lock + undo_source", runs, || {
             operate(&mut session, &lock).expect("the lock saves");
             operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");

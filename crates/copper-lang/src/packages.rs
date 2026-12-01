@@ -802,6 +802,9 @@ pub struct PackageResolver {
     /// Fetched module roots resolved from their lock entry, without a full
     /// inventory (locked resolution only).
     lock_checked_roots: std::collections::BTreeSet<PathBuf>,
+    /// The inventory of each directory this resolver has taken: a resolver
+    /// serves one compile, which imports many packages of the same module.
+    inventories: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Arc<Vec<LockedFile>>>>,
     pub source_directory: PathBuf,
     /// Reads package sources instead of the filesystem (the language server).
     pub source_reader: Option<SourceReader>,
@@ -825,6 +828,7 @@ impl PackageResolver {
             lock_entries,
             source_roots: IndexMap::new(),
             lock_checked_roots: Default::default(),
+            inventories: Default::default(),
             source_directory: paths::resolve(&root),
             manifest,
             source_reader: None,
@@ -852,12 +856,27 @@ impl PackageResolver {
             lock_entries,
             source_roots: IndexMap::new(),
             lock_checked_roots: Default::default(),
+            inventories: Default::default(),
             source_directory,
             manifest,
             source_reader: Some(Arc::new(move |path| reader.read(path))),
             snapshot: Some(snapshot),
             preparation: false,
         }
+    }
+
+    /// `module_inventory` of `directory`, taken once per resolver.
+    fn inventory(&self, directory: &Path) -> std::result::Result<Arc<Vec<LockedFile>>, String> {
+        if let Some(snapshot) = &self.snapshot {
+            return snapshot.inventory(directory).map(Arc::new);
+        }
+        let mut taken = self.inventories.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(files) = taken.get(directory) {
+            return Ok(files.clone());
+        }
+        let files = Arc::new(module_inventory(directory)?);
+        taken.insert(directory.to_path_buf(), files.clone());
+        Ok(files)
     }
 
     pub fn source_paths(&self, directory: &Path) -> Vec<PathBuf> {
@@ -1298,13 +1317,10 @@ impl PackageResolver {
                 checksum,
             });
         }
-        let files = self
-            .snapshot
-            .as_ref()
-            .map_or_else(|| module_inventory(&module_root), |s| s.inventory(&module_root))
-            .map_err(|message| {
-                error("PKG012", format!("cannot inventory {module_path}@{version}: {message}"), location)
-            })?;
+        let files = self.inventory(&module_root).map_err(|message| {
+            error("PKG012", format!("cannot inventory {module_path}@{version}: {message}"), location)
+        })?;
+        let files: Vec<LockedFile> = files.as_ref().clone();
         let checksum = inventory_checksum(&files);
         self.verify_or_record_lock(
             LockedModule {
@@ -1340,9 +1356,7 @@ impl PackageResolver {
             return Err(error("PKG004", "relative package import must stay inside its source module", location));
         }
         let checksum = self
-            .snapshot
-            .as_ref()
-            .map_or_else(|| module_inventory(&directory), |s| s.inventory(&directory))
+            .inventory(&directory)
             .map(|files| inventory_checksum(&files))
             .map_err(|message| error("PKG012", format!("cannot inventory local package: {message}"), location))?;
         let external = self.source_roots.get(&root).cloned();
@@ -1357,12 +1371,7 @@ impl PackageResolver {
                 .get(&(module.clone(), version.clone()))
                 .is_some_and(|entry| directory_matches_lock(&root, &directory, entry));
         if external.is_some() && !lock_checked {
-            let current = self
-                .snapshot
-                .as_ref()
-                .map_or_else(|| module_inventory(&root), |s| s.inventory(&root))
-                .map(|files| inventory_checksum(&files))
-                .ok();
+            let current = self.inventory(&root).map(|files| inventory_checksum(&files)).ok();
             if current.as_deref() != Some(root_checksum.as_str()) {
                 return Err(error("PKG008", "source module changed during relative import resolution", location));
             }

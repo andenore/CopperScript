@@ -1173,7 +1173,7 @@ impl EditorSession {
                     self.source_redo.pop();
                     self.source_undo.push(entry);
                 }
-                self.saved(raw, &review.board)?;
+                self.saved(&review)?;
                 return self.accepted();
             }
         }
@@ -1195,7 +1195,7 @@ impl EditorSession {
             self.source_undo.remove(0);
         }
         self.source_redo.clear();
-        self.saved(review.after.raw.clone(), &review.board)?;
+        self.saved(&review)?;
         self.accepted()
     }
 
@@ -1372,7 +1372,7 @@ impl EditorSession {
             saved += 1;
         }
         let mut review = self.workspace()?.review(snapshot, current.raw, &board, None)?;
-        if poses(&self.build(&review.design)?) != current_poses {
+        if poses(&review.built) != current_poses {
             return editor("saved source does not reproduce this layout; resolve placement ownership before saving");
         }
         review.summary = format!(
@@ -1446,7 +1446,7 @@ impl EditorSession {
             return editor("no moved parts to save");
         }
         let review = self.workspace()?.review_against(snapshot, text.raw, &board, None, true)?;
-        let rebuilt = poses(&self.build(&review.design)?);
+        let rebuilt = poses(&review.built);
         if let Some((reference, _)) = saved.iter().find(|(reference, pose)| rebuilt.get(reference) != Some(pose)) {
             return editor(format!(
                 "saved source does not reproduce the pose of {reference}; resolve placement ownership before saving"
@@ -1456,15 +1456,16 @@ impl EditorSession {
     }
 
     /// `_saved`: the session continues from the saved source.
-    fn saved(&mut self, raw: Vec<u8>, board: &PhysicalBoard) -> Result<()> {
-        let design = self.compile(&raw)?;
-        let source_poses = poses(&self.build(&design)?);
+    fn saved(&mut self, review: &ReviewedSource) -> Result<()> {
+        // The review compiled and built exactly these bytes; nothing is redone.
+        let (raw, board) = (review.after.raw.clone(), &review.board);
+        let source_poses = poses(&review.built);
         let workspace = self.workspace.as_mut().expect("workspace");
-        workspace.identity = electrical_identity(&design.electrical);
+        workspace.identity = electrical_identity(&review.design.electrical);
         self.source_poses = source_poses;
         self.source_revision = sha256_hex(&raw);
         self.source_raw = raw;
-        let mut board = board.clone();
+        let mut board: PhysicalBoard = board.as_ref().clone();
         board.metadata.insert("fabrication_ready".to_owned(), "false".to_owned());
         board.metadata.insert("editor_outputs_stale".to_owned(), "true".to_owned());
         workspace.references = board.mechanical_references.clone();

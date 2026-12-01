@@ -74,6 +74,24 @@ pub fn scoped_identity(board: &Board, scope: Option<&[Scope]>) -> Board {
     identity
 }
 
+/// The copper and drill findings of a board with its macros materialized. A
+/// macro acceptance failure is its list of findings, not an error.
+fn copper_findings(board: &PhysicalBoard) -> Result<Vec<String>> {
+    const ACCEPTANCE: &str = "hard-macro physical acceptance failed: ";
+    let materialized = match copper_drc::macros::materialize_hard_macros(board.clone()) {
+        Ok(materialized) => materialized,
+        Err(error) => {
+            return match Error::from(error) {
+                Error::Value(message) if message.starts_with(ACCEPTANCE) => {
+                    Ok(message[ACCEPTANCE.len()..].split("; ").map(str::to_owned).collect())
+                }
+                error => Err(error),
+            };
+        }
+    };
+    Ok(copper_drc::placement_copper_findings(&materialized)?.into_iter().map(|finding| finding.message).collect())
+}
+
 /// The parts whose position the source fixes: their own rule, or the rule of
 /// the anchor of their rigid unit.
 fn source_fixed(board: &PhysicalBoard) -> BTreeSet<String> {
@@ -172,6 +190,9 @@ pub struct ReviewedSource {
     pub summary: String,
     /// Validated by the draft rule of [`Workspace::validate_against`].
     pub draft: bool,
+    /// The board the source builds without session seeds: the poses the
+    /// source itself gives.
+    pub built: Arc<PhysicalBoard>,
 }
 
 impl ReviewedSource {
@@ -192,7 +213,7 @@ impl Workspace {
         seeds: &PhysicalBoard,
         scope: Option<&[Scope]>,
     ) -> Result<(Design, PhysicalBoard)> {
-        self.validate_against(raw, seeds, scope, false)
+        self.validate_built(raw, seeds, scope, false).map(|(design, board, _)| (design, board))
     }
 
     /// `validate` for an edit that is saved at once. With `draft` the layout
@@ -206,6 +227,17 @@ impl Workspace {
         scope: Option<&[Scope]>,
         draft: bool,
     ) -> Result<(Design, PhysicalBoard)> {
+        self.validate_built(raw, seeds, scope, draft).map(|(design, board, _)| (design, board))
+    }
+
+    /// `validate_against`, also returning the board built without the seeds.
+    fn validate_built(
+        &self,
+        raw: &[u8],
+        seeds: &PhysicalBoard,
+        scope: Option<&[Scope]>,
+        draft: bool,
+    ) -> Result<(Design, PhysicalBoard, PhysicalBoard)> {
         self.check_inputs()?;
         let snapshot = SourceSnapshot::new(raw.to_vec(), &copper_lang::paths::display(&self.source))?;
         let design = compile_design_source(&snapshot.text, &snapshot.filename, true, true)?;
@@ -217,7 +249,8 @@ impl Workspace {
             let texts: Vec<String> = diagnostics.iter().map(ToString::to_string).collect();
             return value(format!("prospective source fails ERC: {}", texts.join("; ")));
         }
-        let board = seed_placements(build(&design, &self.source, &self.settings)?, seeds, None)?;
+        let built = build(&design, &self.source, &self.settings)?;
+        let board = seed_placements(built.clone(), seeds, None)?;
         if !board.tracks.is_empty() || !board.vias.is_empty() || !board.materialized_macros.is_empty() {
             return value("prospective rebuild retained routed copper");
         }
@@ -246,15 +279,28 @@ impl Workspace {
                 ));
             }
         }
-        let materialized = copper_drc::macros::materialize_hard_macros(board.clone())?;
-        let findings = copper_drc::placement_copper_findings(&materialized)?;
-        if !findings.is_empty() {
-            let texts: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
-            return value(format!("prospective copper/drill geometry: {}", texts.join("; ")));
+        if draft {
+            // Copper and drill findings the layout already had do not block either.
+            let after = copper_findings(&board)?;
+            if !after.is_empty() {
+                let before = copper_findings(seeds)?;
+                let added: Vec<&str> =
+                    after.iter().filter(|finding| !before.contains(finding)).map(String::as_str).collect();
+                if !added.is_empty() {
+                    return value(format!("prospective copper/drill geometry: {}", added.join("; ")));
+                }
+            }
+        } else {
+            let materialized = copper_drc::macros::materialize_hard_macros(board.clone())?;
+            let findings = copper_drc::placement_copper_findings(&materialized)?;
+            if !findings.is_empty() {
+                let texts: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+                return value(format!("prospective copper/drill geometry: {}", texts.join("; ")));
+            }
         }
         self.check_inputs()?;
         verify_reference_assets(&board.mechanical_references).map_err(Error::Value)?;
-        Ok((design, board))
+        Ok((design, board, built))
     }
 
     /// `review`: validate `raw` against `snapshot` and diff it.
@@ -280,7 +326,7 @@ impl Workspace {
         if snapshot.raw == raw {
             return value("edit has no source changes");
         }
-        let (design, board) = self.validate_against(&raw, seeds, scope.as_deref(), draft)?;
+        let (design, board, built) = self.validate_built(&raw, seeds, scope.as_deref(), draft)?;
         let after = SourceSnapshot::new(raw, &snapshot.filename)?;
         let diff = unified_diff(
             &splitlines_keepends(&snapshot.text),
@@ -297,6 +343,7 @@ impl Workspace {
             scope,
             summary: String::new(),
             draft,
+            built: Arc::new(built),
         })
     }
 

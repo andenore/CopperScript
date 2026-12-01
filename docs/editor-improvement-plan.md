@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0 and U1–U3 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2 and U1–U3 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -123,6 +123,33 @@ scene. The reasons run only while the layout is not legal: a legal layout
 costs 1.4 ms for the hard check. That changes P2b's value: it pays on
 unplaced boards, not on placed ones, and the scene size (S1) is now the larger
 cost for a placed board, in the server and in the page.
+
+S1 measured, not built (2026-12-01). In the page, on CopperAssetTracker: a
+full redraw of the board (3,971 SVG nodes) takes 11 ms, fetching and parsing
+the 479 KB scene 17 ms, and a move request 54 ms round trip, of which about
+45 ms is the server. Sending deltas would save about 10 ms per operation and
+the redraw is already cheap, so the protocol stays as it is. Revisit if a
+board's redraw passes one frame (16 ms) by a wide margin.
+
+S2 (2026-12-01), measured with `editor_timing --write` on a copy of
+CopperProbe (168 parts, all locked, so every move there is a source save):
+
+| Step | Before | After |
+|---|---|---|
+| Open the session | 1.8–4.3 s | 0.57 s |
+| Lock save of a moved part, with its undo | 4.6 s | 1.4 s |
+
+- A source compile walked the local `replace` directory of CopperLib (538
+  files) about 26 times, 24 ms each: 95% of a 0.65 s compile. A resolver now
+  inventories each directory once per compile.
+- After writing, the session compiled and built the source again to learn the
+  poses it gives. The validation had just done both; its result is reused.
+- Copper and drill findings the layout already had no longer block a save.
+  CopperProbe's working copy has pad-spacing findings between unrelated parts,
+  so no source edit could be saved there at all.
+
+A save is now about 0.7 s on that board: build 0.13 s, legality 0.14 s, the
+copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 
 ### Usage
 
