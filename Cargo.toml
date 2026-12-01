@@ -33,7 +33,7 @@ default-members = [
 
 [workspace.package]
 # `agent-guide` reports it as package_version; release tags are `v` + this.
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.97"
 license = "MIT"
@@ -56,28 +56,28 @@ num-rational = "0.4"
 num-traits = "0.2"
 sha2 = "0.10"
 unicode-general-category = "1"
-copper-json = { path = "crates/copper-json", version = "0.4.0" }
-copper-lang = { path = "crates/copper-lang", version = "0.4.0" }
-copper-antenna = { path = "crates/copper-antenna", version = "0.4.0" }
-copper-assembly = { path = "crates/copper-assembly", version = "0.4.0" }
-copper-cam = { path = "crates/copper-cam", version = "0.4.0" }
-copper-lsp = { path = "crates/copper-lsp", version = "0.4.0" }
-copper-drc = { path = "crates/copper-drc", version = "0.4.0" }
-copper-editor = { path = "crates/copper-editor", version = "0.4.0" }
-copper-emi = { path = "crates/copper-emi", version = "0.4.0" }
-copper-extract = { path = "crates/copper-extract", version = "0.4.0" }
-copper-fullwave = { path = "crates/copper-fullwave", version = "0.4.0" }
-copper-pcb = { path = "crates/copper-pcb", version = "0.4.0" }
-copper-panel = { path = "crates/copper-panel", version = "0.4.0" }
-copper-place = { path = "crates/copper-place", version = "0.4.0" }
-copper-physical = { path = "crates/copper-physical", version = "0.4.0" }
-copper-report = { path = "crates/copper-report", version = "0.4.0" }
-copper-route = { path = "crates/copper-route", version = "0.4.0" }
-copper-sim = { path = "crates/copper-sim", version = "0.4.0" }
-copper-simulate = { path = "crates/copper-simulate", version = "0.4.0" }
-copper-spice = { path = "crates/copper-spice", version = "0.4.0" }
-copper-state = { path = "crates/copper-state", version = "0.4.0" }
-copper-units = { path = "crates/copper-units", version = "0.4.0" }
+copper-json = { path = "crates/copper-json", version = "0.5.0" }
+copper-lang = { path = "crates/copper-lang", version = "0.5.0" }
+copper-antenna = { path = "crates/copper-antenna", version = "0.5.0" }
+copper-assembly = { path = "crates/copper-assembly", version = "0.5.0" }
+copper-cam = { path = "crates/copper-cam", version = "0.5.0" }
+copper-lsp = { path = "crates/copper-lsp", version = "0.5.0" }
+copper-drc = { path = "crates/copper-drc", version = "0.5.0" }
+copper-editor = { path = "crates/copper-editor", version = "0.5.0" }
+copper-emi = { path = "crates/copper-emi", version = "0.5.0" }
+copper-extract = { path = "crates/copper-extract", version = "0.5.0" }
+copper-fullwave = { path = "crates/copper-fullwave", version = "0.5.0" }
+copper-pcb = { path = "crates/copper-pcb", version = "0.5.0" }
+copper-panel = { path = "crates/copper-panel", version = "0.5.0" }
+copper-place = { path = "crates/copper-place", version = "0.5.0" }
+copper-physical = { path = "crates/copper-physical", version = "0.5.0" }
+copper-report = { path = "crates/copper-report", version = "0.5.0" }
+copper-route = { path = "crates/copper-route", version = "0.5.0" }
+copper-sim = { path = "crates/copper-sim", version = "0.5.0" }
+copper-simulate = { path = "crates/copper-simulate", version = "0.5.0" }
+copper-spice = { path = "crates/copper-spice", version = "0.5.0" }
+copper-state = { path = "crates/copper-state", version = "0.5.0" }
+copper-units = { path = "crates/copper-units", version = "0.5.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
