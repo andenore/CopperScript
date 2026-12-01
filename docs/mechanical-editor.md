@@ -505,6 +505,24 @@ so a viewer can list and frame it. Build options (`--locked`,
 `--offline`, `--fab-profile`, `--layers`, `--footprint-root`,
 `--allow-proxy-footprints`) are those of `edit-mechanical`.
 
+## In the browser, without a server
+
+`node scripts/build_editor_web.cjs` (after `cargo build --release -p
+copper-editor-wasi --target wasm32-wasip1`) writes a static site to
+`build/editor-web`. It is the same editor: the same page, script and session,
+with the session compiled to WebAssembly and run in a worker.
+
+**Open project folder…** asks for a folder (Chromium browsers) and edits it in
+place: a lock or Save is written to the board file, and a change made to the
+file elsewhere is picked up as in the desktop editor. Nothing is uploaded. The
+folder must already have its dependencies in `.copper-cache`; nothing is
+fetched. Only the files the board reads are loaded. **Open the demo board**
+needs no folder; its saves stay in the page, and **More → Download board
+source** gives the result.
+
+Auto-placement, macro and profile definition sessions and the routed overlay
+are not available there. See `crates/copper-editor-wasi/README.md`.
+
 ## Realistic look and 3D
 
 **Realistic** (or **V**) draws the side in view as the board looks: solder
@@ -576,10 +594,12 @@ Rigid members expand automatically. Unknown, source-position-locked, temporarily
 locked or structurally invalid member edits reject the whole move without replacing
 the current draft. Rigid ownership and source locks remain authoritative.
 
-Outside-board, overlapping, keepout-conflicting or disallowed-orientation poses
-remain visible as red temporary drafts with rule explanations. Continue dragging,
-editing coordinates or rotating that draft; it cannot be applied while hard
-geometry is invalid. Valid default drags apply normally. Manual previews remain
+A move is applied when it adds no hard placement problem. The layout itself
+need not be clean: a board that opens with unplaced parts in conflict can be
+put right one part at a time. A pose that adds a problem (outside the board,
+overlapping, in a keepout, at a disallowed orientation) stays a red temporary
+draft that names what it added. Continue dragging, editing coordinates or
+rotating that draft; it cannot be applied until it adds nothing. Valid default drags apply normally. Manual previews remain
 editable until Apply/Discard, while automatic-placement candidates still require
 Apply/Discard before manual adjustment. Escape discards a manual draft and restores
 the accepted session poses. Refreshing the view retains the pending draft.

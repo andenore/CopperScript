@@ -282,14 +282,23 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
                 Ok(response) => {
                     if let Some(Value::Object(preview)) = response.get("preview") {
                         // A move: apply it when the hard rules hold, as the page does.
-                        if preview.get("placement_hard_legal") == Some(&Value::from(true)) {
+                        // A move is applied when it adds no placement problem, as the page does.
+                        let applicable =
+                            preview.get("placement_applicable").or_else(|| preview.get("placement_hard_legal"));
+                        if applicable == Some(&Value::from(true)) {
                             operate(&mut session, action("apply"), &mut at)?;
                             record.push(("status", Value::from("applied")));
                         } else {
                             refused = true;
                             record.extend([
                                 ("status", Value::from("refused")),
-                                ("problems", Value::Array(messages(preview, "placement_validation", "issues"))),
+                                (
+                                    "problems",
+                                    match preview.get("placement_added_problems") {
+                                        Some(Value::Array(added)) if !added.is_empty() => Value::Array(added.clone()),
+                                        _ => Value::Array(messages(preview, "placement_validation", "issues")),
+                                    },
+                                ),
                             ]);
                             operate(&mut session, action("discard"), &mut at)?;
                         }

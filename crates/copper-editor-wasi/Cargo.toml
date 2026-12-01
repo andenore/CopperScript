@@ -1,0 +1,28 @@
+[package]
+name = "copper-editor-wasi"
+description = "The physical editor session as a WASI module, for a browser worker with an in-memory file system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# A browser adapter built for the hosted editor, not a crates.io library.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+copper-editor.workspace = true
+copper-json.workspace = true
+copper-lang.workspace = true
+
+# The workspace forbids unsafe code. This crate has one exception it cannot
+# avoid: the attribute that exports its entry point from the module. `deny`
+# instead of `forbid` lets that one item allow it; there are no unsafe blocks.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+disallowed_types = "deny"

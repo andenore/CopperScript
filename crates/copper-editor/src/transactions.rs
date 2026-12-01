@@ -368,7 +368,9 @@ pub fn save_reviewed(source: &Path, before: &[u8], after: &[u8], check: &dyn Fn(
     let lock = source.with_file_name(format!("{name}.editor-lock"));
     break_stale_lock(&lock);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let token = format!("pid {} token {} at {:.0}\n", std::process::id(), random_token(16, 2), now);
+    // A WASI module has no process id; its random token alone names the save.
+    let process = if cfg!(target_os = "wasi") { 0 } else { std::process::id() };
+    let token = format!("pid {process} token {} at {:.0}\n", random_token(16, 2), now);
     let mut marker = match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
         Ok(marker) => marker,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -397,7 +399,10 @@ pub fn save_reviewed(source: &Path, before: &[u8], after: &[u8], check: &dyn Fn(
         temporary = Some(path.clone());
         stream.write_all(after).and_then(|()| stream.sync_all()).map_err(|e| os(&e, &path))?;
         drop(stream);
-        std::fs::set_permissions(&path, permissions).map_err(|e| os(&e, &path))?;
+        // WASI has no file permissions to carry over.
+        if cfg!(not(target_os = "wasi")) {
+            std::fs::set_permissions(&path, permissions).map_err(|e| os(&e, &path))?;
+        }
         check()?;
         if read(source)? != before {
             return value("source changed during save; no edit committed");

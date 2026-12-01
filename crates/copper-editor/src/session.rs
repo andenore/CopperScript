@@ -350,6 +350,11 @@ impl EditorSession {
         scene.insert("source_writable".to_owned(), Value::from(writable));
         scene.insert("placement_unsaved".to_owned(), Value::from(poses(board) != self.source_poses));
         scene.insert("preview_editable".to_owned(), Value::from(pending && state.manual_preview));
+        if pending {
+            let added = self.added_problems(state)?;
+            scene.insert("placement_applicable".to_owned(), Value::from(added.is_empty()));
+            scene.insert("placement_added_problems".to_owned(), strings(&added));
+        }
         scene.insert("document_kind".to_owned(), Value::from("board"));
         let mut features = match self.reviewing(state) {
             Some(review) if writable => source_features(&SourceSnapshot::new(review.after.raw.clone(), &filename)?)?,
@@ -698,6 +703,44 @@ impl EditorSession {
         self.revision += 1;
     }
 
+    /// The hard placement problems `pending` has and the accepted layout does
+    /// not. A preview may be applied when there are none: a layout that opens
+    /// with unplaced parts in conflict can be put right one part at a time,
+    /// but no move may add a problem.
+    fn added_problems(&mut self, pending: &State) -> Result<Vec<String>> {
+        let placements = copper_pcb::keepouts::placement_map(&pending.board);
+        let policy = copper_drc::legality::Policy {
+            fixed_references: self.state.locks.iter().cloned().collect(),
+            ..copper_drc::legality::Policy::default()
+        };
+        let checker = copper_drc::legality::Checker::new(&self.state.board, policy);
+        if checker.placement_solution_is_hard_legal(&placements)? {
+            return Ok(Vec::new());
+        }
+        // The reasons list the unmet relative rules too; those never stopped a move.
+        let mut hard = |board: &PhysicalBoard| -> Result<Vec<String>> {
+            let poses = copper_pcb::keepouts::placement_map(board);
+            let relative = copper_drc::legality::relative_violation_messages(board, &poses)?;
+            let reasons = copper_drc::legality::placement_rejection_reasons_with(
+                board,
+                &poses,
+                &mut self.ratsnest_cache.reasons,
+            )?;
+            Ok(reasons.into_iter().filter(|reason| !relative.contains(reason)).collect())
+        };
+        let before = hard(&self.state.board)?;
+        let after = hard(&pending.board)?;
+        let mut added: Vec<String> = after.into_iter().filter(|reason| !before.contains(reason)).collect();
+        // A session lock pins a pose; the reasons do not know about it.
+        let accepted = copper_pcb::keepouts::placement_map(&self.state.board);
+        for reference in &self.state.locks {
+            if placements.get(reference) != accepted.get(reference) {
+                added.push(format!("{reference}: locked for this session"));
+            }
+        }
+        Ok(added)
+    }
+
     /// `_check_pose_ownership`: invalid geometry never changes fixed intent.
     fn check_pose_ownership(
         &self,
@@ -844,14 +887,9 @@ impl EditorSession {
             }
             "apply" => {
                 let Some(pending) = self.pending.clone() else { return editor("no pending preview") };
-                let placements = copper_pcb::keepouts::placement_map(&pending.board);
-                let policy = copper_drc::legality::Policy {
-                    fixed_references: self.state.locks.iter().cloned().collect(),
-                    ..copper_drc::legality::Policy::default()
-                };
-                let checker = copper_drc::legality::Checker::new(&self.state.board, policy);
-                if !checker.placement_solution_is_hard_legal(&placements)? {
-                    return editor("pending placement no longer satisfies hard physical rules");
+                let added = self.added_problems(&pending)?;
+                if !added.is_empty() {
+                    return editor(format!("the preview adds a placement problem: {}", added.join("; ")));
                 }
                 self.commit(pending);
                 self.accepted()

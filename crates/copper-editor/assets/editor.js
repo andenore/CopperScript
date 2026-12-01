@@ -3,6 +3,12 @@ const $ = id => document.getElementById(id);
 const token = new URLSearchParams(location.hash.slice(1)).get("token");
 const vscodeHost=typeof acquireVsCodeApi==="function" ? acquireVsCodeApi() : null;
 const hostRequests=new Map();let hostRequestId=0;
+// The browser-hosted build has no server: a worker runs the session, and
+// web-host.js (loaded after this script) announces itself as window.copperHost.
+const workerHost=document.documentElement.dataset.host==="worker" ? new Promise(resolve=>{
+  if (window.copperHost) resolve(window.copperHost);
+  else window.addEventListener("copper-host",()=>resolve(window.copperHost),{once:true});
+}) : null;
 if(vscodeHost) window.addEventListener("message",event=>{
   const message=event.data;
   if(message?.type==="refresh") {reloadScene();return;}
@@ -20,6 +26,8 @@ let jobPoll=null;
 let mechanicalFormRevision="";
 const mm = n => n / 1000000;
 const scene = () => sourcePreview || preview || accepted;
+// A preview may be applied when it adds no placement problem; the layout need not be clean.
+const applicable = p => p?.placement_applicable ?? !!p?.placement_hard_legal;
 function acceptScene(value) {
   const initial=!accepted;
   accepted=value;
@@ -92,6 +100,7 @@ async function api(path, body) {
     const timeout=setTimeout(()=>{hostRequests.delete(id);reject(new Error("Document host timed out"));},60000);
     hostRequests.set(id,{resolve,reject,timeout});vscodeHost.postMessage({id,path,body});
   });
+  if(workerHost) return (await workerHost).request(path,body);
   const response = await fetch(path, {method: body ? "POST" : "GET", headers: {
     "X-Copper-Token": token || "", ...(body ? {"Content-Type": "application/json"} : {})},
     ...(body ? {body: JSON.stringify(body)} : {})});
@@ -407,7 +416,7 @@ function updateControls() {
   const selectionCount=selectionSet().size, groupCount=expandedSelection().size;
   const sourceReview=!!accepted?.source_review;
   const placementUnsaved=!!(preview || accepted)?.placement_unsaved;
-  const placementSave=!!accepted?.source_writable && placementUnsaved && (!preview || preview.placement_hard_legal);
+  const placementSave=!!accepted?.source_writable && placementUnsaved && (!preview || applicable(preview));
   const editingPreview=!!preview?.preview_editable;
   const frozenPreview=!!preview && !editingPreview;
   const blocked = busy || !s || !!accepted?.source_stale || sourceReview;
@@ -422,7 +431,7 @@ function updateControls() {
   $("source-state").classList.toggle("pending",sourceReview || placementUnsaved);
   $("source-state").classList.toggle("error",!!accepted?.source_stale);
   $("reference").value = selected;
-  $("apply").disabled = !preview || blocked || !preview.placement_hard_legal; $("discard").disabled = !preview || blocked;
+  $("apply").disabled = !preview || blocked || !applicable(preview); $("discard").disabled = !preview || blocked;
   const job=accepted?.placement_job;
   $("auto").disabled = blocked || !!preview || job?.status==="running" || !s?.capabilities.auto_place;
   $("auto").hidden = !s?.capabilities.auto_place;
@@ -441,7 +450,7 @@ function updateControls() {
   $("review-placement").disabled=$("save-source").disabled || sourceReview || !placementSave;
   $("save-help").textContent=accepted?.source_stale ? "Source changed externally. Reload source before reviewing changes." :
     sourceReview ? (accepted.source_review.summary || "Changes are reviewed but unsaved. Inspect the diff, then save or discard.") :
-    placementUnsaved ? preview && !preview.placement_hard_legal ? "Fix the invalid placement before saving. The draft remains editable." :
+    placementUnsaved ? preview && !applicable(preview) ? "Fix the invalid placement before saving. The draft remains editable." :
     "Some parts are moved but not locked. Save (Ctrl/Cmd+S) locks the moved parts; L locks the selection. More has a reviewed lock of the whole layout." :
     accepted?.source_writable ? (reviewSaves() ? "Edit a feature in Properties or on the canvas, then review and save. Stage related changes to validate them together." :
       "Edit a feature in Properties or on the canvas: a valid change is saved at once. Stage related changes to validate them together.") :
@@ -473,8 +482,8 @@ function updateControls() {
   $("undo").title=accepted?.can_undo || !accepted?.can_source_undo ? "Undo the last placement change" : "Undo the last source save";
   $("redo").title=accepted?.can_redo || !accepted?.can_source_redo ? "Redo the placement change" : "Redo the source save";
   $("pending").hidden = !preview;
-  $("pending").classList.toggle("invalid",!!preview && !preview.placement_hard_legal);
-  $("preview-message").textContent=preview && !preview.placement_hard_legal ? "Invalid temporary pose — drag, rotate or edit coordinates to fix it, or discard." :
+  $("pending").classList.toggle("invalid",!!preview && !applicable(preview));
+  $("preview-message").textContent=preview && !applicable(preview) ? "This move adds a placement problem — drag, rotate or edit coordinates to fix it, or discard." :
     editingPreview ? "Temporary preview — keep adjusting, apply or discard." : "Temporary preview — apply or discard.";
   const poseIssues=s?.placement_validation?.issues||[];
   // Problems in the accepted layout (e.g. overlaps on first open) are listed too, not only in previews.
@@ -594,15 +603,15 @@ async function operation(action, fields={}, applyImmediately=false) {
       result=await api("/api/operation",{action:"save_source",revision:result.scene.revision,review_id:result.scene.source_review.id});
       savedDirectly=true;
     }
-    if (result.preview && applyImmediately && result.preview.placement_hard_legal) {
+    if (result.preview && applyImmediately && applicable(result.preview)) {
       // The existing two-phase API validates both operations. Never apply using
       // an old revision: another editor may have changed the pending pose.
       accepted.revision=result.preview.revision;
       result=await api("/api/operation",{action:"apply",revision:result.preview.revision});
     }
     if (result.preview) {preview=result.preview; accepted.revision=preview.revision;
-      status(preview.placement_hard_legal ? "Preview — adjust, apply or discard. Source remains unchanged." :
-        "Invalid temporary pose — adjust its position or rotation. " +(preview.placement_validation?.issues||[]).map(issue=>issue.message).join("; "),!preview.placement_hard_legal);}
+      status(applicable(preview) ? "Preview — adjust, apply or discard. Source remains unchanged." :
+        "This move adds a placement problem — adjust it or discard. " +(preview.placement_added_problems?.length ? preview.placement_added_problems : (preview.placement_validation?.issues||[]).map(issue=>issue.message)).join("; "),!applicable(preview));}
     else {acceptScene(result.scene);sourcePreview=result.source_preview||sourcePreview;populate();
       if (action==="reload_source") {
         const kept=result.placement_kept||[],dropped=result.placement_dropped||[],invalid=result.placement_invalid||[];

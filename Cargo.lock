@@ -112,6 +112,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "copper-editor-wasi"
+version = "0.4.0"
+dependencies = [
+ "copper-editor",
+ "copper-json",
+ "copper-lang",
+]
+
+[[package]]
 name = "copper-emi"
 version = "0.4.0"
 dependencies = [

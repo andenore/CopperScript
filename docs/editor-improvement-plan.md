@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5, P2b, R2–R4, R6 and parts of U6, R1 and R5 implemented on branch
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5, P2b, R2–R4, R6, the browser-hosted editor and parts of U6, R1 and R5 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -175,9 +175,28 @@ copper check 0.17 s (twice while the layout has findings), the scene 0.08 s.
 
 ### WebAssembly
 
-W1–W7 of the [WebAssembly plan](editor-wasm-plan.md), after P1 and P2b. The
+Done 2026-12-01 by a shorter route than the [WebAssembly plan](editor-wasm-plan.md):
+the native session compiled to WASI (`crates/copper-editor-wasi`) over an
+in-memory file system in a worker, with no change to the compiler. The
 direct-save rule carries over: on Chromium a valid lock writes the opened file;
-other browsers keep download.
+other browsers get the demo and a download.
+
+- Checked under Node on CopperAssetTracker: the scene equals the native one
+  apart from paths; open 1.9–2.8 s with 427 of 12,630 files (9 of 132 MB)
+  loaded in 4 rounds (`node tests/editor-wasi.mjs`).
+- Checked in a browser: the demo board (move, lock, undo, 3D), and the folder
+  path against the browser's private file system, which has the same API: a
+  lock was written to the file, nothing else was left in the folder, and an
+  outside edit was reloaded. The folder picker itself and a real project
+  folder in a browser were not tried.
+- Not done: auto-placement in the browser, publishing the site, the VS Code
+  webview, and the plan's file abstraction (W1, W2), which would make the
+  module smaller and let dependencies be fetched.
+
+Also from this work, for both editors: a move is applied when it adds no hard
+placement problem, instead of only when the whole layout is hard legal. The
+demo board opens with one part on a cutout, and no move could be applied until
+every problem was fixed inside one preview.
 
 ## Order
 

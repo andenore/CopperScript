@@ -326,3 +326,58 @@ fn every_placed_footprint_has_a_generated_body() {
     assert!(body.get("wrl").and_then(Value::as_str).unwrap().starts_with("#VRML V2.0"));
     assert!(body.get("kind").and_then(Value::as_str).is_some());
 }
+
+#[test]
+fn a_move_applies_when_it_adds_no_problem_to_a_layout_that_has_some() {
+    let source = project("apply-draft");
+    let mut session = open(&source);
+    place(&mut session, "R1", 5, 5);
+    place(&mut session, "R2", 10, 10);
+    // An external edit puts a hole under R1; the reload keeps R1's draft pose there.
+    let holed = BOARD.replace(
+        "        outline rectangle { width = 40mm; height = 30mm; }\n",
+        "        outline rectangle { width = 40mm; height = 30mm; }\n        hole H1 { position = (5mm,5mm); diameter = 2.2mm; }\n",
+    );
+    std::fs::write(&source, &holed).unwrap();
+    operate(&mut session, r#"{"action":"reload_source","revision":REVISION}"#).expect("reload");
+    let scene = session.scene().unwrap();
+    assert_eq!(scene["placement_hard_legal"], Value::from(false), "R1 now sits on a hole");
+    assert_eq!(
+        component(&scene, "R1").get("position"),
+        Some(&Value::Array(vec![Value::from(5_000_000i64), Value::from(5_000_000i64)]))
+    );
+
+    // Moving another part to a free place adds nothing: it previews as applicable and applies.
+    let moved = operate(
+        &mut session,
+        r#"{"action":"move","revision":REVISION,"reference":"R2","x_nm":20000000,"y_nm":10000000,"rotation":"0","side":"front"}"#,
+    )
+    .expect("a preview");
+    let Value::Object(preview) = &moved["preview"] else { panic!("a preview") };
+    assert_eq!(preview["placement_hard_legal"], Value::from(false));
+    assert_eq!(preview["placement_applicable"], Value::from(true));
+    operate(&mut session, r#"{"action":"apply","revision":REVISION}"#).expect("a clean move applies");
+
+    // A move that adds a problem names it and does not apply.
+    let moved = operate(
+        &mut session,
+        r#"{"action":"move","revision":REVISION,"reference":"R2","x_nm":5000000,"y_nm":5000000,"rotation":"0","side":"front"}"#,
+    )
+    .expect("a preview");
+    let Value::Object(preview) = &moved["preview"] else { panic!("a preview") };
+    assert_eq!(preview["placement_applicable"], Value::from(false));
+    let added = format!("{:?}", preview["placement_added_problems"]);
+    assert!(added.contains("R2"), "{added}");
+    assert!(operate(&mut session, r#"{"action":"apply","revision":REVISION}"#).is_err());
+    operate(&mut session, r#"{"action":"discard","revision":REVISION}"#).expect("discard");
+
+    // Moving the part off the hole fixes the layout.
+    let fixed = operate(
+        &mut session,
+        r#"{"action":"move","revision":REVISION,"reference":"R1","x_nm":30000000,"y_nm":20000000,"rotation":"0","side":"front"}"#,
+    )
+    .expect("a preview");
+    let Value::Object(preview) = &fixed["preview"] else { panic!("a preview") };
+    assert_eq!(preview["placement_hard_legal"], Value::from(true));
+    assert_eq!(preview["placement_applicable"], Value::from(true));
+}

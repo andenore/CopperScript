@@ -1,10 +1,34 @@
 # Physical editor in WebAssembly: design plan
 
-Status: proposed (2026-11-02). W0 spike done: go, with two prerequisites
-(per-file package verification, incremental legality). P2a (exact legality
-speedup) done. P1 done for native locked runs on 2026-12-01 (see the
-[editor improvement plan](editor-improvement-plan.md)); nothing else
-implemented.
+Status: a browser-hosted editor exists since 2026-12-01, by a shorter route
+than this plan (see below). The plan's own steps W1–W5 (a file abstraction in
+the compiler and a `wasm32-unknown-unknown` build) are not implemented and
+remain the design for a smaller module, on-demand dependency fetching and a
+cancellable placement worker.
+
+## What was built instead (2026-12-01)
+
+`crates/copper-editor-wasi` compiles the native session to `wasm32-wasip1`,
+the target of the W0 spike, and `web/` gives it an in-memory file system in a
+worker. No compiler code changed. See that crate's README for how it works and
+its limits. Against this plan's steps:
+
+| Step | State |
+|---|---|
+| P1, P2a, P2b | Done natively; P1 is what keeps the file set small (427 of 12,630 files for CopperAssetTracker) |
+| W1 `Files` trait, W2 `EditorHost` | Not done: the WASI file system stands in for both |
+| W3 web crate | Done differently: one export and JSON files instead of `wasm-bindgen` |
+| W4 worker transport, open folder, save | Done: `editor.js` uses a worker when the page says so; folders through the File System Access API, written back in place; a demo board and a source download otherwise |
+| W5 placement worker | Not done: no threads on the target, so auto-placement is off in the browser |
+| W6 live drag feedback | Done for both hosts (`probe`) |
+| W7 consumers | Not done: the static site is built by `scripts/build_editor_web.cjs` but not published or linked |
+
+What this route gives up, compared with the plan: the module is 2.6 MB
+gzipped instead of an expected smaller one; dependencies are not fetched, so a
+project must be opened as a folder that already has its `.copper-cache`; and
+the loader finds files by repeating the open (4 rounds on CopperAssetTracker).
+
+The original proposal follows.
 This plan changes where the editor's session runs; the editing contract in
 [mechanical editor](mechanical-editor.md) stays as it is.
 
