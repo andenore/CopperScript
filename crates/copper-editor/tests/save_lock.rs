@@ -163,3 +163,48 @@ fn save_can_lock_named_parts_and_leave_other_moves_as_drafts() {
     );
     assert!(save_placement(&mut session, r#"["NOPE"]"#).is_err());
 }
+
+fn lock_at(session: &mut Session, reference: &str, x_mm: i64, y_mm: i64) -> copper_editor::Result<Object> {
+    let request = format!(
+        r#"{{"action":"save_lock","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{},"rotation":0,"side":"front","locks":{ALL}}}"#,
+        x_mm * 1_000_000,
+        y_mm * 1_000_000
+    );
+    operate(session, &request)
+}
+
+#[test]
+fn a_draft_problem_among_unlocked_parts_does_not_block_a_lock() {
+    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("save-draft");
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("copper.mod"), "module example.com/save-draft\n").unwrap();
+    let source = directory.join("board.copper");
+    let text = BOARD.replace(
+        "    net N { R1.1; R2.1; }\n",
+        "    component R3: RESISTOR { footprint = \"0402\"; }\n    net N { R1.1; R2.1; R3.1; }\n    \
+         constraint max_distance(R2, R3) { distance = 1mm; }\n",
+    );
+    std::fs::write(&source, &text).unwrap();
+    let mut session = open(&source);
+    place(&mut session, "R1", 5, 5);
+    place(&mut session, "R2", 10, 10);
+    place(&mut session, "R3", 30, 20);
+    let scene = session.scene().unwrap();
+    assert_eq!(scene["placement_legal"], Value::from(false), "R2 and R3 are further apart than their rule allows");
+
+    // R1 has nothing to do with the unmet rule between two unlocked parts.
+    lock_at(&mut session, "R1", 5, 5).expect("an unrelated part locks");
+    // R2 is one end of the rule, but R3 is still a draft the placer may move.
+    lock_at(&mut session, "R2", 10, 10).expect("one end of an unmet rule locks");
+    let saved = std::fs::read_to_string(&source).unwrap();
+    assert!(saved.contains("fixed_placement(R1)") && saved.contains("fixed_placement(R2)"), "{saved}");
+    // Locking R3 there would fix both ends of the rule in violation of it.
+    let refused = lock_at(&mut session, "R3", 30, 20).expect_err("both ends locked apart is refused");
+    assert!(format!("{refused:?}").contains("maximum distance"), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), saved);
+    // A lock may not add a problem either: R1 moved onto the draft R3.
+    let refused = lock_at(&mut session, "R1", 30, 20).expect_err("a new overlap is refused");
+    assert!(format!("{refused:?}").contains("R3 / R1") || format!("{refused:?}").contains("R1 / R3"), "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), saved);
+}

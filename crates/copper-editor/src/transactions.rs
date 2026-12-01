@@ -74,6 +74,23 @@ pub fn scoped_identity(board: &Board, scope: Option<&[Scope]>) -> Board {
     identity
 }
 
+/// The parts whose position the source fixes: their own rule, or the rule of
+/// the anchor of their rigid unit.
+fn source_fixed(board: &PhysicalBoard) -> BTreeSet<String> {
+    let mut fixed: BTreeSet<String> = board
+        .placement_rules
+        .iter()
+        .filter(|rule| rule.fixed_position.is_some())
+        .map(|rule| rule.reference.clone())
+        .collect();
+    for cluster in &board.rigid_clusters {
+        if fixed.contains(&cluster.anchor_reference) {
+            fixed.extend(cluster.members.iter().map(|member| member.reference.clone()));
+        }
+    }
+    fixed
+}
+
 /// `seed_placements`: keep movable session seeds without making them locks;
 /// `only` limits seeding to these references.
 pub fn seed_placements(
@@ -173,6 +190,20 @@ impl Workspace {
         seeds: &PhysicalBoard,
         scope: Option<&[Scope]>,
     ) -> Result<(Design, PhysicalBoard)> {
+        self.validate_against(raw, seeds, scope, false)
+    }
+
+    /// `validate` for an edit that is saved at once. With `draft` the layout
+    /// may hold unlocked parts that are not legal yet: they are seeds, not
+    /// intent. The edit is refused when the source-fixed parts are not legal
+    /// among themselves, or when it adds a problem the seeds did not have.
+    pub fn validate_against(
+        &self,
+        raw: &[u8],
+        seeds: &PhysicalBoard,
+        scope: Option<&[Scope]>,
+        draft: bool,
+    ) -> Result<(Design, PhysicalBoard)> {
         self.check_inputs()?;
         let snapshot = SourceSnapshot::new(raw.to_vec(), &copper_lang::paths::display(&self.source))?;
         let design = compile_design_source(&snapshot.text, &snapshot.filename, true, true)?;
@@ -191,7 +222,27 @@ impl Workspace {
         let poses = placement_map(&board);
         if !legality::placement_solution_is_legal(&board, &poses)? {
             let reasons = legality::placement_rejection_reasons(&board, &poses)?;
-            return value(format!("prospective geometry/pose violates physical constraints: {}", reasons.join("; ")));
+            let blocking = if draft {
+                let fixed = source_fixed(&board);
+                let mut blocking = legality::rejection_reasons_among(&board, &poses, &fixed)?;
+                let before = legality::placement_rejection_reasons(seeds, &placement_map(seeds))?;
+                blocking.extend(reasons.into_iter().filter(|reason| !before.contains(reason)));
+                let mut unique: Vec<String> = Vec::new();
+                for reason in blocking {
+                    if !unique.contains(&reason) {
+                        unique.push(reason);
+                    }
+                }
+                unique
+            } else {
+                reasons
+            };
+            if !blocking.is_empty() {
+                return value(format!(
+                    "prospective geometry/pose violates physical constraints: {}",
+                    blocking.join("; ")
+                ));
+            }
         }
         let materialized = copper_drc::macros::materialize_hard_macros(board.clone())?;
         let findings = copper_drc::placement_copper_findings(&materialized)?;
@@ -212,10 +263,22 @@ impl Workspace {
         seeds: &PhysicalBoard,
         scope: Option<Vec<Scope>>,
     ) -> Result<ReviewedSource> {
+        self.review_against(snapshot, raw, seeds, scope, false)
+    }
+
+    /// `review` with [`Workspace::validate_against`]'s `draft` rule.
+    pub fn review_against(
+        &self,
+        snapshot: &SourceSnapshot,
+        raw: Vec<u8>,
+        seeds: &PhysicalBoard,
+        scope: Option<Vec<Scope>>,
+        draft: bool,
+    ) -> Result<ReviewedSource> {
         if snapshot.raw == raw {
             return value("edit has no source changes");
         }
-        let (design, board) = self.validate(&raw, seeds, scope.as_deref())?;
+        let (design, board) = self.validate_against(&raw, seeds, scope.as_deref(), draft)?;
         let after = SourceSnapshot::new(raw, &snapshot.filename)?;
         let diff = unified_diff(
             &splitlines_keepends(&snapshot.text),

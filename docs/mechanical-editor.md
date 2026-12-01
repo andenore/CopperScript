@@ -262,6 +262,15 @@ saved pose and the status line gives the reason. Ownership conflicts (imported
 module, profile, attachment, shared constraint) are reported the same way. A
 rigid unit locks through its anchor; a member cannot be locked on its own.
 
+A direct save does not need the whole layout to be legal. Unlocked parts are
+seeds, and a board often opens with some of them overlapping or far from the
+part they must be near. The save is refused only when the source-fixed parts
+would not be legal among themselves (their own poses, the pairs among them and
+the relative rules that name only fixed parts), or when it adds a problem the
+layout did not have before. Problems that only involve unlocked parts stay
+listed under placement problems and do not block. The reviewed whole-layout
+lock still needs a fully legal layout.
+
 Parts that are moved but not locked stay session seeds. **Undo** and
 **Ctrl/Cmd+Z** undo placement changes first and then the last source save;
 redo works the same way. A pose with more than four decimals of a millimetre

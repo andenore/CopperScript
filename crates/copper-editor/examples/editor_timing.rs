@@ -1,0 +1,144 @@
+//! Times the editor session on a board: open, scene, a move with its scene,
+//! and (with `--write`) a lock save and its undo.
+//!
+//! ```text
+//! cargo run --release -p copper-editor --example editor_timing -- BOARD.copper [--fab-profile NAME] [--layers N] [--write] [--runs N]
+//! ```
+//!
+//! `--write` edits the board source and restores it; use it on a copy.
+
+use std::path::Path;
+use std::time::Instant;
+
+use copper_editor::project::{BuildSettings, Session, document_session};
+use copper_json::{Object, Value};
+
+fn revision(session: &mut Session) -> String {
+    match &session.scene().expect("a scene")["revision"] {
+        Value::Int(n) => n.to_string(),
+        other => panic!("revision {other:?}"),
+    }
+}
+
+fn operate(session: &mut Session, json: &str) -> copper_editor::Result<Object> {
+    let json = json.replace("REVISION", &revision(session));
+    let Ok(Value::Object(request)) = copper_json::parse(&json) else { panic!("request {json}") };
+    session.operation(&request)
+}
+
+fn integer(value: &Value) -> i64 {
+    match value {
+        Value::Int(n) => i64::try_from(n).expect("a coordinate"),
+        other => panic!("integer {other:?}"),
+    }
+}
+
+fn timed<T>(label: &str, runs: usize, mut work: impl FnMut() -> T) -> T {
+    let mut times = Vec::new();
+    let mut last = None;
+    for _ in 0..runs {
+        let start = Instant::now();
+        last = Some(work());
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("{label:<34} {:>9.1} ms (median of {runs}, min {:.1})", times[times.len() / 2], times[0]);
+    last.expect("at least one run")
+}
+
+fn main() {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let board = arguments.iter().find(|a| a.ends_with(".copper")).expect("a board file");
+    let write = arguments.iter().any(|a| a == "--write");
+    let runs = arguments
+        .iter()
+        .position(|a| a == "--runs")
+        .and_then(|i| arguments.get(i + 1))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(5);
+    let option = |name: &str| arguments.iter().position(|a| a == name).and_then(|i| arguments.get(i + 1)).cloned();
+    let settings = BuildSettings {
+        fab_profile: option("--fab-profile").unwrap_or_else(|| "generic".to_owned()),
+        layers: option("--layers").and_then(|n| n.parse().ok()),
+        ..BuildSettings::default()
+    };
+    let mut session =
+        timed("open", 1, || document_session(Path::new(board), &settings, None, None).expect("the board opens"));
+    let scene = timed("first scene", 1, || session.scene().expect("a scene"));
+    timed("scene again", runs, || session.scene().expect("a scene"));
+    let components = scene["components"].as_array().expect("components");
+    println!(
+        "{} components, scene {} bytes",
+        components.len(),
+        copper_json::Dumps::default().dumps(&Value::Object(scene.clone())).len()
+    );
+    let free = |c: &&Value| {
+        ["source_position_locked", "source_rotation_locked", "source_side_locked"]
+            .iter()
+            .all(|key| c.get(key) == Some(&Value::from(false)))
+            && matches!(c.get("macro"), Some(Value::Null))
+            && matches!(c.get("source_attachment"), Some(Value::Null))
+            && matches!(c.get("profile_role"), Some(Value::Null))
+    };
+    let Some(part) = components.iter().find(free) else {
+        println!("no free part to move");
+        return;
+    };
+    let reference = part.get("reference").and_then(Value::as_str).expect("a reference").to_owned();
+    let position = part.get("position").and_then(Value::as_array).expect("a position");
+    let (x, y) = (integer(&position[0]), integer(&position[1]));
+    let rotation = part.get("rotation").and_then(Value::as_str).expect("a rotation").to_owned();
+    let side = part.get("side").and_then(Value::as_str).expect("a side").to_owned();
+    println!("moving {reference}");
+    let mut step = 0;
+    timed("move (preview) + discard", runs, || {
+        step += 1;
+        let request = format!(
+            r#"{{"action":"move","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{y},"rotation":"{rotation}","side":"{side}"}}"#,
+            x + step * 10_000
+        );
+        let result = operate(&mut session, &request).expect("a preview");
+        operate(&mut session, r#"{"action":"discard","revision":REVISION}"#).expect("discard");
+        result
+    });
+    if !write {
+        return;
+    }
+    let original = std::fs::read(board).expect("the source");
+    // The first free part whose pose can be locked where it is.
+    let mut refusals = 0;
+    for part in components.iter().filter(free) {
+        let reference = part.get("reference").and_then(Value::as_str).expect("a reference");
+        let position = part.get("position").and_then(Value::as_array).expect("a position");
+        let rotation: f64 = part.get("rotation").and_then(Value::as_str).expect("a rotation").parse().expect("degrees");
+        let side = part.get("side").and_then(Value::as_str).expect("a side");
+        let lock = format!(
+            r#"{{"action":"save_lock","revision":REVISION,"reference":"{reference}","x_nm":{},"y_nm":{},"rotation":{rotation},"side":"{side}","locks":["position","rotation","side"]}}"#,
+            integer(&position[0]),
+            integer(&position[1])
+        );
+        let start = Instant::now();
+        if let Err(error) = operate(&mut session, &lock) {
+            refusals += 1;
+            if refusals <= 6 {
+                println!("{reference} refused in {:.1} ms: {error:?}", start.elapsed().as_secs_f64() * 1000.0);
+            }
+            continue;
+        }
+        println!("locking {reference} ({refusals} parts refused first)");
+        operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+        timed("save_lock", runs, || {
+            let start = Instant::now();
+            operate(&mut session, &lock).expect("the lock saves");
+            let elapsed = start.elapsed();
+            operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+            elapsed
+        });
+        timed("save_lock + undo_source", runs, || {
+            operate(&mut session, &lock).expect("the lock saves");
+            operate(&mut session, r#"{"action":"undo_source","revision":REVISION}"#).expect("undo");
+        });
+        break;
+    }
+    std::fs::write(board, original).expect("the source restored");
+}

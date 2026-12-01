@@ -996,7 +996,7 @@ impl EditorSession {
             // A lock that validates is saved at once; undo_source takes it back.
             "save_lock" => {
                 let raw = self.prepare_lock(&snapshot, request)?;
-                let review = self.workspace()?.review(&snapshot, raw, &seeds, None)?;
+                let review = self.workspace()?.review_against(&snapshot, raw, &seeds, None, true)?;
                 return self.save_review(review);
             }
             "prepare_mechanical" | "prepare_mechanical_batch" => {
@@ -1304,7 +1304,7 @@ impl EditorSession {
         if saved.is_empty() {
             return editor("no moved parts to save");
         }
-        let review = self.workspace()?.review(snapshot, text.raw, &board, None)?;
+        let review = self.workspace()?.review_against(snapshot, text.raw, &board, None, true)?;
         let rebuilt = poses(&self.build(&review.design)?);
         if let Some((reference, _)) = saved.iter().find(|(reference, pose)| rebuilt.get(reference) != Some(pose)) {
             return editor(format!(

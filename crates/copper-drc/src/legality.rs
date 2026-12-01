@@ -1893,6 +1893,27 @@ pub fn placement_solution_is_legal(board: &PhysicalBoard, placements: &Poses) ->
 
 /// `placement_rejection_reasons`: why a pose is rejected, by the planner's own predicates.
 pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) -> Result<Vec<String>> {
+    rejection_reasons(board, placements, None)
+}
+
+/// The rejection reasons that involve only the parts in `only`: each part's
+/// own pose, the pairs among them and the relative rules that name no other
+/// part. Empty when those parts are legal among themselves, whatever the
+/// other parts do. An editor uses it for the source-fixed parts, whose poses
+/// are design intent, while unlocked parts are seeds the placer may move.
+pub fn rejection_reasons_among(
+    board: &PhysicalBoard,
+    placements: &Poses,
+    only: &std::collections::BTreeSet<String>,
+) -> Result<Vec<String>> {
+    rejection_reasons(board, placements, Some(only))
+}
+
+fn rejection_reasons(
+    board: &PhysicalBoard,
+    placements: &Poses,
+    only: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Vec<String>> {
     // One checker and pose cache for every pair below: rules, gaps, derived corridors
     // and each component's hole and via-array geometry are computed once.
     let checker = Checker::new(board, Policy::default());
@@ -1905,7 +1926,8 @@ pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) ->
         return Ok(vec!["component inventory differs from physical source".to_owned()]);
     }
     let mut errors: Vec<String> = copper_pcb::hard_macros::cluster_edge_opening_rejections(board, placements)?;
-    let mut sorted: Vec<(&String, &Placement)> = placements.iter().collect();
+    let mut sorted: Vec<(&String, &Placement)> =
+        placements.iter().filter(|(reference, _)| only.is_none_or(|only| only.contains(*reference))).collect();
     sorted.sort_by(|a, b| a.0.cmp(b.0));
     let all_rules = rules(board);
     let empty: Poses = IndexMap::new();
@@ -1954,8 +1976,11 @@ pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) ->
                 errors.push(format!("{reference}: courtyard intersects screw-head clearance {}", hole.id));
             }
         }
-        let others: Poses =
-            placements.iter().filter(|(k, _)| *k != *reference).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let others: Poses = placements
+            .iter()
+            .filter(|(k, _)| *k != *reference && only.is_none_or(|only| only.contains(*k)))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         if !assembly_pose_legal(board, pose, &polygon, &others)? {
             let height = component_height(board, pose);
             let limits: Vec<String> = board
@@ -2027,7 +2052,14 @@ pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) ->
     if !cluster_placement_matches(board, placements)? {
         errors.push("rigid cluster/hard-macro member poses must move together".to_owned());
     }
-    if relative_penalty(board, placements)? != 0 {
+    if let Some(only) = only {
+        errors.extend(
+            relative_placement_violations(board, placements)?
+                .into_iter()
+                .filter(|violation| violation.references.iter().all(|reference| only.contains(reference)))
+                .map(|violation| violation.message),
+        );
+    } else if relative_penalty(board, placements)? != 0 {
         let named = relative_violation_messages(board, placements)?;
         if named.is_empty() {
             errors.push("relative placement constraint (alignment/distance) is not satisfied".to_owned());
@@ -2041,7 +2073,7 @@ pub fn placement_rejection_reasons(board: &PhysicalBoard, placements: &Poses) ->
             unique.push(error);
         }
     }
-    if unique.is_empty() {
+    if unique.is_empty() && only.is_none() {
         unique.push("pose violates a represented physical constraint".to_owned());
     }
     Ok(unique)

@@ -59,6 +59,17 @@ passing.
 | E3 | Direct save for mechanical and physical features (holes, keepouts, outline, artwork): valid means saved, invalid means shown. Staging several edits stays for edits that are only valid together. | Feature edits need one action; the review panel opens only on request or on a conflict |
 | E4 | Setting "Review source changes before saving" (off by default) that restores the two-step flow for every source edit. | Both flows covered by tests |
 
+E1 and E2 follow-up (2026-12-01): a direct save no longer needs the whole
+layout to be legal. On CopperAssetTracker the layout opens with 21 overlaps and
+7 unmet distance rules among unplaced parts, so no part could be locked at all.
+The save is now refused only for problems among source-fixed parts or problems
+the edit adds (`Workspace::validate_against`, `rejection_reasons_among`).
+
+`cargo run --release -p copper-editor --example editor_timing -- BOARD.copper`
+times open, scene, a move and a lock save on a board. CopperAssetTracker
+(88 parts, 2026-12-01): scene 15 ms, move preview 255 ms, lock save or refusal
+about 450–600 ms.
+
 ### Speed
 
 | Step | Work | Done when |
