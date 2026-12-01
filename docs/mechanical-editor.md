@@ -453,6 +453,20 @@ the guide and block edits until reload, with no silent checksum update. Native
 manufacturing excludes guides entirely. 3D enclosure inspection is deferred.
 
 
+## Selecting and arranging several parts
+
+Drag on empty board with the left button to draw a selection box: the visible
+parts whose origin lies inside it are selected. Shift adds to the selection; a
+click on empty board clears it. Shift-click still toggles one part.
+
+With two or more parts selected, **Arrange selection** in the Components tab
+offers **Align in a column** and **Align in a row** (the selected parts take
+the X or the Y of the part selected last) and, with three or more,
+**Distribute across** and **Distribute down** (even spacing of the origins
+between the outermost two). Each is one move (`move_many`) and one undo step,
+checked like a drag. A locked or attached part, or a member of a rigid unit,
+in the selection stops the arrangement and is named.
+
 ## Inspection and temporary moves
 
 Board silkscreen, generated Cu/name/version branding and imported footprint

@@ -279,6 +279,8 @@ footer {
 
 .dragging {
   opacity:.65}
+.marquee {fill:#ffd17d22;stroke:#ffd17d;stroke-width:.12;stroke-dasharray:.4 .25;pointer-events:none}
+.arrange-actions {display:flex;flex-wrap:wrap;gap:.35rem}
 
 #status.error {
   color:#ff9e9e}

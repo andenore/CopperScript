@@ -590,10 +590,11 @@ fn int_value(value: i128, name: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-const FIELDS: [(&str, &[&str]); 23] = [
+const FIELDS: [(&str, &[&str]); 24] = [
     ("auto_place", &[]),
     ("move", &["reference", "x_nm", "y_nm", "rotation", "side"]),
     ("move_group", &["references", "dx_nm", "dy_nm"]),
+    ("move_many", &["moves"]),
     ("lock", &["reference", "locked"]),
     ("apply", &[]),
     ("discard", &[]),
@@ -786,6 +787,7 @@ impl EditorSession {
             }
             "move" => self.move_one(request),
             "move_group" => self.move_group(request),
+            "move_many" => self.move_many(request),
             "lock" => {
                 let (Value::Bool(locked), Value::Str(reference)) = (&request["locked"], &request["reference"]) else {
                     return editor("lock requires a component reference and boolean locked");
@@ -884,6 +886,40 @@ impl EditorSession {
         proposed.rotation_degrees = copper_pcb::decimal_rem(&rotation, 360).map_err(|e| Error::Value(e.to_string()))?;
         proposed.side = side;
         let moved = move_placement_unit(&base.board, &poses, &reference, proposed)?;
+        self.check_pose_ownership(&poses, &moved)?;
+        self.manual_preview(&moved)
+    }
+
+    /// Several parts to positions of their own in one preview (align,
+    /// distribute). Rotation and side stay; a rigid unit follows its member.
+    fn move_many(&mut self, request: &Object) -> Result<Object> {
+        let base = self.base();
+        let poses = copper_pcb::keepouts::placement_map(&base.board);
+        let moves = match &request["moves"] {
+            Value::Array(items) if !items.is_empty() && items.len() <= poses.len() => items,
+            _ => return editor("move_many requires a non-empty list of moves"),
+        };
+        let mut moved = poses.clone();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for item in moves {
+            let (Some(Value::Str(reference)), Some(x), Some(y)) =
+                (item.get("reference"), item.get("x_nm"), item.get("y_nm"))
+            else {
+                return editor("each move requires a reference, x_nm and y_nm");
+            };
+            if !poses.contains_key(reference) {
+                return editor("unknown component reference");
+            }
+            if !seen.insert(reference.as_str()) {
+                return editor("move_many requires unique component references");
+            }
+            if self.state.locks.contains(reference) {
+                return editor(format!("unlock the temporary pose before moving {reference}"));
+            }
+            let mut proposed = moved[reference].clone();
+            proposed.position = Point::new(integer(x, "x_nm")?, integer(y, "y_nm")?);
+            moved = move_placement_unit(&base.board, &moved, reference, proposed)?;
+        }
         self.check_pose_ownership(&poses, &moved)?;
         self.manual_preview(&moved)
     }

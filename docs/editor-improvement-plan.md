@@ -1,6 +1,6 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1, E2, P0, P1 and S0 implemented on branch
+Status: started 2026-12-01. E1, E2, P0, P1, S0 and U1 implemented on branch
 `editor-direct-save`; the other steps are not started.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
@@ -128,7 +128,7 @@ cost for a placed board, in the server and in the page.
 
 | Step | Work |
 |---|---|
-| U1 | Marquee selection; align and distribute for the selection |
+| U1 | Marquee selection; align and distribute for the selection. Implemented 2026-12-01: a left drag on empty board selects the parts inside, and four arrange actions move the selection in one `move_many` preview. Arranging works on part origins, not body edges |
 | U2 | Net highlighting from a pad or the net list |
 | U3 | Persistent problems panel with click-to-zoom; distance readouts while dragging |
 | U4 | Touch and pinch gestures |

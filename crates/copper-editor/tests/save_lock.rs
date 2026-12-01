@@ -208,3 +208,31 @@ fn a_draft_problem_among_unlocked_parts_does_not_block_a_lock() {
     assert!(format!("{refused:?}").contains("R3 / R1") || format!("{refused:?}").contains("R1 / R3"), "{refused:?}");
     assert_eq!(std::fs::read_to_string(&source).unwrap(), saved);
 }
+
+#[test]
+fn move_many_previews_each_part_at_its_own_position() {
+    let source = project("move-many");
+    let mut session = open(&source);
+    place(&mut session, "R1", 10, 10);
+    place(&mut session, "R2", 20, 12);
+    let moves = r#"{"action":"move_many","revision":REVISION,"moves":[{"reference":"R1","x_nm":10000000,"y_nm":15000000},{"reference":"R2","x_nm":20000000,"y_nm":15000000}]}"#;
+    let result = operate(&mut session, moves).expect("a preview");
+    let Value::Object(preview) = &result["preview"] else { panic!("a preview") };
+    for (reference, x) in [("R1", 10_000_000i64), ("R2", 20_000_000)] {
+        assert_eq!(
+            component(preview, reference).get("position"),
+            Some(&Value::Array(vec![Value::from(x), Value::from(15_000_000i64)]))
+        );
+    }
+    operate(&mut session, r#"{"action":"apply","revision":REVISION}"#).expect("the arrangement applies");
+    // One undo takes the whole arrangement back.
+    let undone = operate(&mut session, r#"{"action":"undo","revision":REVISION}"#).expect("undo");
+    let Value::Object(scene) = &undone["scene"] else { panic!("a scene") };
+    assert_eq!(
+        component(scene, "R2").get("position"),
+        Some(&Value::Array(vec![Value::from(20_000_000i64), Value::from(12_000_000i64)]))
+    );
+    let twice = r#"{"action":"move_many","revision":REVISION,"moves":[{"reference":"R1","x_nm":1,"y_nm":1},{"reference":"R1","x_nm":2,"y_nm":2}]}"#;
+    assert!(operate(&mut session, twice).is_err());
+    assert_eq!(std::fs::read_to_string(&source).unwrap(), BOARD);
+}

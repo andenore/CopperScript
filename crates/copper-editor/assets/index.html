@@ -32,6 +32,9 @@
 <label>Placement side <select id="pose-side"><option value="front">Front</option><option value="back">Rear</option></select></label>
 <fieldset><legend>Placement</legend><p>Drag and rotate freely. Lock a part to save its pose to the source; a locked part saves again when you move it. Save at the top locks every part you moved.</p>
 <button id="move" disabled>Preview pose</button><button id="lock" disabled>Lock for this session</button><p id="temporary-lock-state">No component selected.</p></fieldset>
+<fieldset id="arrange" disabled><legend>Arrange selection</legend><p id="arrange-help">Drag on empty board to select several parts, or Shift-click them.</p>
+<div class="arrange-actions"><button id="align-x" title="Give the selected parts the X of the part selected last">Align in a column</button><button id="align-y" title="Give the selected parts the Y of the part selected last">Align in a row</button>
+<button id="distribute-x" title="Space the selected parts evenly in X between the outermost two">Distribute across</button><button id="distribute-y" title="Space the selected parts evenly in Y between the outermost two">Distribute down</button></div></fieldset>
 <div id="pose-validation" role="alert" hidden><strong id="pose-validation-title">Invalid temporary pose</strong><p id="pose-validation-reasons"></p></div>
 <fieldset id="persistent-controls" disabled><legend>Saved source locks</legend>
 <p id="source-lock-state">Select a component to inspect its saved locks.</p><label><input id="edit-locks" type="checkbox"> Edit source locks</label>
@@ -95,7 +98,7 @@
 <label>Layer <select id="copper-layer"><option value="">All copper layers</option></select></label>
 <label><input id="routed-tracks" type="checkbox" checked> Tracks / vias</label><label><input id="filled-zones" type="checkbox" checked> Native filled copper</label>
 <label><input id="native-opens" type="checkbox" checked> Remaining connections</label></fieldset>
-<details><summary>Keyboard and mouse shortcuts</summary><p id="board-help">Scroll to zoom; right-drag to pan. Click a footprint to select it; Shift-click toggles a group. Focus the board: arrows move by one snap (Shift: ten); R / Shift+R rotates; L locks the part and saves it to the source, Shift+L or U unlocks; S flips sides; Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Y) undo/redo temporary placement; +/− zoom; F/Home fits. Escape cancels a gesture. Tab/Enter selects a footprint. Hover a pad to see its name. Source history is separate.</p></details>
+<details><summary>Keyboard and mouse shortcuts</summary><p id="board-help">Scroll to zoom; right-drag to pan. Click a footprint to select it; Shift-click toggles a group; drag on empty board to select the parts inside (Shift adds). Focus the board: arrows move by one snap (Shift: ten); R / Shift+R rotates; L locks the part and saves it to the source, Shift+L or U unlocks; S flips sides; Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z (or Y) undo/redo temporary placement; +/− zoom; F/Home fits. Escape cancels a gesture. Tab/Enter selects a footprint. Hover a pad to see its name. Source history is separate.</p></details>
 <details><summary>Build and manufacturing scope</summary><p>Source edits rebuild unrouted physical intent. Routing, copper fills and manufacturing outputs become stale; rebuild before ordering. Ratsnest is a guide, not routing.</p></details>
 <details id="placement-constraint-warnings" hidden><summary>Placement constraint warnings</summary><pre id="constraint-warnings"></pre></details>
 <details><summary>Footprint / source warnings</summary><pre id="warnings"></pre></details></section></aside>

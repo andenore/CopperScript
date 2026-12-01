@@ -441,6 +441,12 @@ function updateControls() {
     (!relockable && component.source_position_locked && component.source_rotation_locked && component.source_side_locked);
   $("move").textContent=relockable ? "Save pose" : "Preview pose";
   $("lock").disabled = !component || blocked || !!preview || (direct ? !!lockTarget(component)?.lock_owner : !s?.capabilities.session_locks);
+  const arranging=arrangeable();
+  $("arrange").disabled=blocked || frozenPreview || arranging.parts.length<2 || !s?.capabilities.pose_preview || (s?.document_kind && s.document_kind!=="board");
+  $("distribute-x").disabled=$("distribute-y").disabled=arranging.parts.length<3;
+  $("arrange-help").textContent=arranging.parts.length<2 ? "Drag on empty board to select several parts, or Shift-click them." :
+    arranging.stuck ? `${arranging.stuck.reference} is locked, attached or part of a rigid unit; deselect it to arrange the others.` :
+    `${arranging.parts.length} parts selected. Align uses the position of ${(arranging.parts.find(c=>c.reference===selected)||arranging.parts[0]).reference}, the part selected last.`;
   $("physical-review-staged").disabled=blocked || !physicalStaged.length;
   $("physical-clear-staged").disabled=busy;
   for(const id of ["rotate-left","rotate-right"])$(id).disabled=!s?.capabilities.pose_preview || !component || blocked || frozenPreview ||
@@ -545,6 +551,7 @@ async function operation(action, fields={}, applyImmediately=false) {
         status("Preview discarded." +(accepted.outputs_stale ? " Earlier applied changes still leave route, fill and manufacturing outputs stale." : ""));
       } else
       status(accepted.source_review ? "Source preview — inspect the exact diff, then Save or Discard." :
+        action==="move_many" ? `${fields.moves.length} part${fields.moves.length===1 ? "" : "s"} arranged. Ctrl/Cmd+Z undoes it.` :
         action==="save_placement" ? `Saved ${(result.placement_saved||[]).join(", ")} to the source as ${(result.placement_saved||[]).length===1 ? "a lock" : "locks"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
         action==="save_lock" ? `${fields.reference}: ${fields.locks.length ? "pose saved to the source as a lock" : "source lock removed"}. Ctrl/Cmd+Z undoes it. Rebuild routing, fills and manufacturing outputs.` :
         action==="undo_source" || action==="redo_source" ? `Source save ${action==="undo_source" ? "undone" : "redone"}; the file is updated. Rebuild routing, fills and manufacturing outputs.` :
@@ -630,6 +637,33 @@ function startDrag(event,component,g) {
   drag={component,g,start,last:start,pointerId:event.pointerId,members,relock}; g.classList.add("dragging"); $("board").setPointerCapture(event.pointerId);
 }
 $("board").addEventListener("contextmenu",event=>event.preventDefault());
+// Marquee: a left drag that starts on empty board selects the parts inside it.
+let marquee=null;
+$("board").addEventListener("pointerdown",event=>{
+  if (event.button!==0 || !viewbox || busy || drag || pan || marquee || event.target.closest?.(".component")) return;
+  if ($("measure").checked || $("draw-vertices").checked || $("physical-pick-point").checked) return;
+  if (scene()?.document_kind && scene().document_kind!=="board") return;
+  const start=svgPoint(event), box=node("rect",{class:"marquee",x:start[0],y:start[1],width:0,height:0});
+  marquee={start,last:start,box,additive:event.shiftKey,pointerId:event.pointerId};
+  $("board").append(box);$("board").setPointerCapture(event.pointerId);
+});
+function endMarquee(apply) {
+  const m=marquee;if(!m)return;marquee=null;m.box.remove();
+  if ($("board").hasPointerCapture(m.pointerId)) $("board").releasePointerCapture(m.pointerId);
+  if (!apply) return;
+  const [x0,x1]=[m.start[0],m.last[0]].sort((a,b)=>a-b),[y0,y1]=[m.start[1],m.last[1]].sort((a,b)=>a-b);
+  // A click on empty board (no drag) clears the selection.
+  const dragged=Math.hypot(x1-x0,y1-y0)>=.2;
+  const shown=new Set([...$("board").querySelectorAll(".component")].map(g=>g.dataset.reference));
+  const inside=dragged ? scene().components.filter(c=>shown.has(c.reference) &&
+    mm(c.position[0])>=x0 && mm(c.position[0])<=x1 && mm(c.position[1])>=y0 && mm(c.position[1])<=y1).map(c=>c.reference) : [];
+  if (!dragged && m.additive) return;
+  const next=m.additive ? [...new Set([...selectionSet(),...inside])] : inside;
+  selectReferences(next,next.includes(selected) ? selected : next[0]||"");
+  if(!next.length)selected="";
+  $("reference").value=selected;syncLockChecks();render();
+  if (dragged) status(next.length ? `${next.length} part${next.length===1?"":"s"} selected.` : "No parts inside the selection box.");
+}
 $("board").addEventListener("pointerdown",event=>{
   if (event.button!==2 || !viewbox || drag || pan) return;
   event.preventDefault();
@@ -644,6 +678,11 @@ $("board").addEventListener("pointermove",event=>{
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(pan.inverse);
     viewbox=[pan.viewbox[0]+pan.start.x-p.x,pan.viewbox[1]+pan.start.y-p.y,...pan.viewbox.slice(2)];
     $("board").setAttribute("viewBox",viewbox.join(" "));return;
+  }
+  if (marquee && event.pointerId===marquee.pointerId) {
+    const p=marquee.last=svgPoint(event), s=marquee.start;
+    for (const [name,value] of [["x",Math.min(s[0],p[0])],["y",Math.min(s[1],p[1])],["width",Math.abs(p[0]-s[0])],["height",Math.abs(p[1]-s[1])]]) marquee.box.setAttribute(name,value);
+    return;
   }
   if (drag && event.pointerId!==drag.pointerId) return;
   if (!drag) return; drag.last=svgPoint(event);
@@ -662,6 +701,7 @@ $("board").addEventListener("pointermove",event=>{
 });
 $("board").addEventListener("pointerup",event=>{
   if (pan && event.pointerId===pan.pointerId) {endPan();return;}
+  if (marquee && event.pointerId===marquee.pointerId) {endMarquee(true);return;}
   if (!drag || event.pointerId!==drag.pointerId) return; const d=drag;drag=null;
   if ($("board").hasPointerCapture(event.pointerId)) $("board").releasePointerCapture(event.pointerId);
   if (Math.hypot(d.last[0]-d.start[0],d.last[1]-d.start[1])<.01) {render();return;}
@@ -682,9 +722,36 @@ function endPan() {
   const id=pan?.pointerId;pan=null;$("board").classList.remove("panning");
   if (id!==undefined && $("board").hasPointerCapture(id)) $("board").releasePointerCapture(id);
 }
-function cancelGesture() {endPan();drag=null;render();}
+function cancelGesture() {endPan();endMarquee(false);drag=null;render();}
 $("board").addEventListener("pointercancel",cancelGesture);
-$("board").addEventListener("lostpointercapture",()=>{if(drag||pan) cancelGesture();});
+$("board").addEventListener("lostpointercapture",()=>{if(drag||pan||marquee) cancelGesture();});
+// Align and distribute: the selected parts' origins, in one preview.
+function arrangeable() {
+  const parts=scene()?.components.filter(c=>selectionSet().has(c.reference))||[];
+  const stuck=parts.find(c=>c.session_locked || c.source_position_locked || c.macro || c.source_attachment);
+  return {parts,stuck};
+}
+function arrange(kind) {
+  const {parts,stuck}=arrangeable();
+  if (parts.length<2 || (kind.startsWith("distribute") && parts.length<3)) return;
+  if (stuck) {status(`${stuck.reference} is locked, attached or part of a rigid unit; deselect it to arrange the others.`,true);return;}
+  const axis=kind.endsWith("x") ? 0 : 1, target=[...parts];
+  const primary=parts.find(c=>c.reference===selected)||parts[0];
+  let value;
+  if (kind.startsWith("align")) value=()=>primary.position[axis];
+  else {
+    target.sort((a,b)=>a.position[axis]-b.position[axis] || a.reference.localeCompare(b.reference));
+    const first=target[0].position[axis], step=(target.at(-1).position[axis]-first)/(target.length-1);
+    value=(c,index)=>Math.round(first+step*index);
+  }
+  const moves=target.map((c,index)=>({reference:c.reference,x_nm:axis===0?value(c,index):c.position[0],y_nm:axis===1?value(c,index):c.position[1]}))
+    .filter((move,index)=>move.x_nm!==target[index].position[0] || move.y_nm!==target[index].position[1]);
+  if (!moves.length) {status("The selected parts are already arranged that way.");return;}
+  // Keyboard focus back on the board, so Ctrl/Cmd+Z undoes the arrangement.
+  $("board").focus({preventScroll:true});
+  operation("move_many",{moves},!$("preview-drags").checked);
+}
+for (const kind of ["align-x","align-y","distribute-x","distribute-y"]) $(kind).onclick=()=>arrange(kind);
 $("reference").addEventListener("change",()=>{selectReferences($("reference").value ? [$("reference").value] : [],$("reference").value);render();});
 $("reference").addEventListener("change",syncLockChecks);
 $("edit-locks").onchange=()=>{syncLockChecks();updateControls();};
