@@ -1,7 +1,7 @@
 # Physical editor: improvement plan
 
-Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5, P2b, R2–R4, R6, the browser-hosted editor and parts of U6, R1 and R5 implemented on branch
-`editor-direct-save`; the other steps are not started.
+Status: started 2026-12-01. E1–E4, P0, P1, S0, S2, S3, U1–U5, P2b, R2–R4, R6, the browser-hosted editor and parts of U6, R1 and R5 implemented and released in v0.5.0. Open: the rest of U6, CopperReview's half of R1, R5's KiCad
+comparison, and the browser items listed under the browser-hosted editor. S1 was measured and not built.
 
 This plan covers `copper edit-mechanical` (`crates/copper-editor`). The editing
 contract is in [mechanical editor](mechanical-editor.md); the browser-hosted
@@ -189,7 +189,9 @@ other browsers get the demo and a download.
   lock was written to the file, nothing else was left in the folder, and an
   outside edit was reloaded. The folder picker itself and a real project
   folder in a browser were not tried.
-- Not done: auto-placement in the browser, publishing the site, the VS Code
+- Published 2026-12-02: the Pages workflow builds and tests the module and
+  serves the editor at `https://andenore.github.io/CopperScript/editor/`.
+- Not done: auto-placement in the browser, the VS Code
   webview, and the plan's file abstraction (W1, W2), which would make the
   module smaller and let dependencies be fetched.
 

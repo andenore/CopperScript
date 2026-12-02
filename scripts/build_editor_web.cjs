@@ -40,6 +40,7 @@ const replace = (from, to) => {
   page = page.split(from).join(to);
 };
 replace('<html lang="en">', '<html lang="en" data-host="worker">');
+replace('<title>', '<meta name="description" content="The CopperScript physical editor running in the browser: open a project folder, move and lock parts, and save back to the source."><title>');
 replace('href="/', 'href="');
 replace('src="/', 'src="');
 replace('<script src="editor.js"></script>', `${start}\n<script src="editor.js"></script>\n<script type="module" src="web-host.js"></script>`);

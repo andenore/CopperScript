@@ -30,6 +30,22 @@ The landing page itself still needs only static files. The Pages workflow builds
 and tests the pinned WASM module before uploading the site. Generated WASM and
 bindings under `demo/pkg/` are ignored by Git.
 
+The physical editor at `editor/` is the native editor's page running the
+session as a WASI module in a worker. It is assembled, not committed: the
+workflow builds `copper-editor-wasi`, runs `tests/editor-wasi.mjs` and writes
+`site/editor/`, which Git ignores. Build it before running the checker locally,
+because the landing page links to it:
+
+```console
+rustup target add wasm32-wasip1
+cargo build --release -p copper-editor-wasi --target wasm32-wasip1
+node scripts/build_editor_web.cjs site/editor
+```
+
+The page opens a bundled demo board, or a project folder in Chromium browsers
+(read and saved in place, nothing uploaded). See
+[the editor's browser build](../crates/copper-editor-wasi/README.md).
+
 From the CopperScript repository, using Node 22 or newer and any static file
 server (for example Python's, if installed):
 

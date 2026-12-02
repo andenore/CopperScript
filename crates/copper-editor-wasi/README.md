@@ -6,7 +6,7 @@ crate adds one entry point, and `web/` holds the page side.
 
 ```text
 cargo build --release -p copper-editor-wasi --target wasm32-wasip1
-node scripts/build_editor_web.cjs          # static site in build/editor-web
+node scripts/build_editor_web.cjs          # static site in build/editor-web (the website uses site/editor)
 node tests/editor-wasi.mjs                 # the module under Node, on a built-in board
 node tests/editor-wasi.mjs PROJECT_DIR FAB_PROFILE [NATIVE_SCENE.json]
 ```

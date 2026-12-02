@@ -21,7 +21,7 @@ its limits. Against this plan's steps:
 | W4 worker transport, open folder, save | Done: `editor.js` uses a worker when the page says so; folders through the File System Access API, written back in place; a demo board and a source download otherwise |
 | W5 placement worker | Not done: no threads on the target, so auto-placement is off in the browser |
 | W6 live drag feedback | Done for both hosts (`probe`) |
-| W7 consumers | Not done: the static site is built by `scripts/build_editor_web.cjs` but not published or linked |
+| W7 consumers | Partly done: the Pages workflow builds the static site with `scripts/build_editor_web.cjs` and serves it at `/CopperScript/editor/`, linked from the landing page. The VS Code webview is not done |
 
 What this route gives up, compared with the plan: the module is 2.6 MB
 gzipped instead of an expected smaller one; dependencies are not fetched, so a

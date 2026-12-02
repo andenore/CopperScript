@@ -28,7 +28,11 @@ on:
       - 'crates/copper-units/**'
       - 'crates/copper-physical/**'
       - 'crates/copper-state/**'
-      - 'crates/copper-editor/assets/copper-logo.*'
+      - 'crates/copper-editor/**'
+      - 'crates/copper-editor-wasi/**'
+      - 'scripts/build_editor_web.cjs'
+      - 'tests/editor-wasi.mjs'
+      - 'tests/render-outline.mjs'
       - '.github/workflows/pages.yml'
   pull_request:
     paths:
@@ -56,7 +60,11 @@ on:
       - 'crates/copper-units/**'
       - 'crates/copper-physical/**'
       - 'crates/copper-state/**'
-      - 'crates/copper-editor/assets/copper-logo.*'
+      - 'crates/copper-editor/**'
+      - 'crates/copper-editor-wasi/**'
+      - 'scripts/build_editor_web.cjs'
+      - 'tests/editor-wasi.mjs'
+      - 'tests/render-outline.mjs'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -82,7 +90,7 @@ jobs:
         run: npm ci --prefix tests/browser-demo --ignore-scripts --no-audit --no-fund
       - name: Prepare the pinned WASM toolchain
         run: |
-          rustup target add wasm32-unknown-unknown
+          rustup target add wasm32-unknown-unknown wasm32-wasip1
           cargo install --locked wasm-bindgen-cli --version 0.2.130
       - name: Test and build the live compiler
         run: |
@@ -91,6 +99,12 @@ jobs:
           node scripts/check_demo.cjs
           node scripts/check_routing_demo.cjs
           node scripts/check_routing_ui.cjs
+      - name: Test and build the browser-hosted physical editor
+        run: |
+          cargo build --locked --release -p copper-editor-wasi --target wasm32-wasip1
+          node tests/editor-wasi.mjs
+          node tests/render-outline.mjs
+          node scripts/build_editor_web.cjs site/editor
       - name: Check static site and snapshot assets
         run: node scripts/check_site.cjs
       - name: Upload the checked site including generated WASM
