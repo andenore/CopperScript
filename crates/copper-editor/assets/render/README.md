@@ -13,7 +13,8 @@ when a scene gives them, instead of the bounding rectangle
 physical editor serves them as they are and gives them its own scene through
 `renderScene` in `editor.js`.
 
-Intended ownership: this directory is the source and CopperReview takes the
-files from its pinned CopperScript version, so both tools draw alike. Until
-CopperReview's build does that, a change made in either copy must be made in
-the other.
+Ownership: this directory is the source. CopperReview keeps copies in its
+`copper_review/web/` that must equal these files at the commit in its
+`.copperscript-version`; its `npm run sync:render` copies them and its Pages
+workflow fails when a copy differs. Change a renderer here, then move
+CopperReview's pin and sync.
