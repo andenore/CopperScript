@@ -161,6 +161,12 @@ pub const COMMANDS: &[Command] = &[
                 flag: "--pair-states PAIR_STATES",
                 help: "bound on the aggregate pair search states (default: 6000)",
             },
+            Opt {
+                flag: "--lattice PLACEMENT",
+                help: "plan the via lattice and field channels of this placement checkpoint and use them, as \
+                       route-board --via-lattice does",
+            },
+            Opt { flag: "--array-flow", help: "with --lattice: plan it as route-board --array-flow does" },
             Opt { flag: "--report REPORT", help: "write the copperscript-critical-replay/v1 report to REPORT" },
             Opt { flag: "-o, --output OUTPUT", help: "write the resulting board as a KiCad project to OUTPUT" },
         ],

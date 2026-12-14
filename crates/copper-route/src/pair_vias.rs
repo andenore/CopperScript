@@ -742,13 +742,24 @@ pub(crate) fn pair_field_halos(board: &PhysicalBoard, pads: bool) -> Result<Vec<
             let reach = width.div_euclid(2) + board.rules.minimum_clearance_nm;
             halos.extend(path_halos(board, path, &plan.net, reach, halos.len()));
         }
+        // An octagon around the via's round keep-out: a square's corners
+        // reach 41 % further and close the diagonal of a track that the
+        // channel plan passes at the exact clearance from the via.
+        let cut = (half as f64 * (std::f64::consts::SQRT_2 - 1.0)).ceil() as i64;
         for site in [plan.sites.0, plan.sites.1] {
-            let vertices = vec![
-                Point::new(site.x_nm - half, site.y_nm - half),
-                Point::new(site.x_nm + half, site.y_nm - half),
-                Point::new(site.x_nm + half, site.y_nm + half),
-                Point::new(site.x_nm - half, site.y_nm + half),
-            ];
+            let vertices = [
+                (-half, -cut),
+                (-cut, -half),
+                (cut, -half),
+                (half, -cut),
+                (half, cut),
+                (cut, half),
+                (-cut, half),
+                (-half, cut),
+            ]
+            .iter()
+            .map(|(dx, dy)| Point::new(site.x_nm + dx, site.y_nm + dy))
+            .collect::<Vec<Point>>();
             let others: Vec<CopperLayer> =
                 board.stackup.copper_layers.iter().copied().filter(|layer| *layer != plan.mounted).collect();
             for (layers, block_pads) in [(vec![plan.mounted], false), (others, pads)] {
@@ -1000,24 +1011,7 @@ fn field_lane_ports(
         ];
         if let Some(reason) = crate::pair_search::illegal_reason(board, index, &lanes[0], &lanes[1], clearance)? {
             trace.count(&format!("field_lane_rejected_{reason}"), 1);
-            // The first blocker of the lanes, by kind and net, for the report.
-            if let Some(blocker) = lanes.iter().flatten().find_map(|track| {
-                index.track_blocker_records(track).ok().and_then(|records| records.into_iter().next())
-            }) {
-                let net = blocker.net.as_deref().unwrap_or("no_net");
-                let at = blocker.positions_nm.first().copied().unwrap_or_default();
-                trace.count(
-                    &format!(
-                        "field_lane_blocked_by_{}_{net}_{}_{}_{}_{}",
-                        blocker.reason,
-                        blocker.identity,
-                        layer.value(),
-                        at.0 / 10_000,
-                        at.1 / 10_000
-                    ),
-                    1,
-                );
-            }
+            count_blocker(board, index, &lanes, layer, "field_lane_blocked_by", trace);
             continue;
         }
         let [first_lane, second_lane] = lanes;
@@ -1040,6 +1034,44 @@ fn field_lane_ports(
         });
     }
     Ok(ports)
+}
+
+/// Count the first blocker of two lanes in the trace, by kind, net, identity,
+/// layer and position (0.01 mm), under `prefix`.
+fn count_blocker(
+    board: &PhysicalBoard,
+    index: &RoutingClearanceIndex<'_>,
+    lanes: &[Vec<TrackSegment>; 2],
+    layer: CopperLayer,
+    prefix: &str,
+    trace: &mut TransitionTrace,
+) {
+    let Some(blocker) = lanes
+        .iter()
+        .flatten()
+        .find_map(|track| index.track_blocker_records(track).ok().and_then(|records| records.into_iter().next()))
+    else {
+        return;
+    };
+    let net = blocker.net.as_deref().unwrap_or("no_net");
+    let at = blocker.positions_nm.first().copied().unwrap_or_default();
+    // A keep-out is named by its id (its identity is a digest of its geometry).
+    let keepout = board.copper_keepouts.iter().find(|item| {
+        blocker.identity.starts_with("region:")
+            && item.vertices.iter().map(|point| (point.x_nm, point.y_nm)).eq(blocker.positions_nm.iter().copied())
+    });
+    let identity = keepout.map_or(blocker.identity.as_str(), |item| item.id.as_str());
+    trace.count(
+        &format!(
+            "{prefix}_{}_{net}_{}_{}_{}_{}",
+            blocker.reason,
+            identity,
+            layer.value(),
+            at.0 / 10_000,
+            at.1 / 10_000
+        ),
+        1,
+    );
 }
 
 /// The inner port of a planned field path (E15): the two member polylines
@@ -1067,6 +1099,7 @@ fn planned_path_port(
     let clearance = clearance_of(board, first, second);
     if let Some(reason) = crate::pair_search::illegal_reason(board, index, &lanes[0], &lanes[1], clearance)? {
         trace.count(&format!("field_path_illegal_{reason}"), 1);
+        count_blocker(board, index, &lanes, path.layer, "field_path_blocked_by", trace);
         trace.count("field_path_fallback_to_lanes", 1);
         return Ok(None);
     }

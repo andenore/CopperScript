@@ -568,3 +568,48 @@ fn without_planned_paths_the_pair_plan_is_unchanged() {
     assert_eq!(again.len(), own.len());
     assert!(again.iter().zip(own.iter()).all(|(a, b)| a.sites == b.sites && a.path.is_none() && b.path.is_none()));
 }
+
+/// `grid` with a second grid `V` 6 mm to the right of `U`, and the pair
+/// `N<a>`/`N<b>` joining ball `a` of `U` to ball `va` of `V` and `b` to `vb`.
+fn two_grids(n: i64, (a, b): (i64, i64), (va, vb): (i64, i64)) -> PhysicalBoard {
+    let mut board = grid(n, 0.8, 0.45, &[a, b]);
+    one_inner_layer(&mut board);
+    board.placements.push(scene::place("V", "bga", scene::mm(10.0 + 0.8 * n as f64 + 6.0, 10.0)));
+    for (number, other) in [(a, va), (b, vb)] {
+        let name = format!("N{number}");
+        let net = board.nets.iter_mut().find(|net| net.name == name).expect("a ball net");
+        net.pads = vec![scene::pad_ref("U", &number.to_string()), scene::pad_ref("V", &other.to_string())];
+    }
+    for (net, partner) in [(a, b), (b, a)] {
+        let name = format!("N{net}");
+        board.net_routing_rules.retain(|rule| rule.net != name);
+        board.net_routing_rules.push(NetRoutingRule {
+            kind: RouteKind::Differential,
+            differential_partner: Some(format!("N{partner}")),
+            pair_gap_nm: Some(100_000),
+            allowed_layers: vec![CopperLayer::Front, IN1],
+            ..scene::rule(&name)
+        });
+    }
+    board
+}
+
+#[test]
+fn the_two_ends_of_a_pair_between_two_grids_take_opposite_lane_orders() {
+    let n = 10;
+    let pair = (ball(n, 6, 4), ball(n, 7, 4));
+    // The far balls in either order: one of the two needs an end to give way.
+    for far in [(ball(n, 2, 4), ball(n, 3, 4)), (ball(n, 3, 4), ball(n, 2, 4))] {
+        let board = two_grids(n, pair, far);
+        let (_, channels) = plan(&board);
+        let paths: Vec<&PairPath> =
+            channels.packages.iter().flat_map(|package| &package.units).filter_map(|unit| unit.pair.as_ref()).collect();
+        assert_eq!(paths.len(), 2, "both ends planned for {far:?}");
+        assert_eq!(paths[0].layer, paths[1].layer);
+        // The pair router joins two ports only when their orders are opposite.
+        assert_eq!(paths[0].sign, -paths[1].sign, "lane orders for {far:?}");
+        let agreeing: Vec<Option<bool>> =
+            channels.packages.iter().flat_map(|package| &package.units).map(|unit| unit.lane_order_agrees).collect();
+        assert!(!agreeing.contains(&Some(false)), "{agreeing:?}");
+    }
+}

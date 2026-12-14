@@ -600,6 +600,31 @@ fn plan_lattice(
     Ok(Some(Lattice { tracks: planned.tracks, vias: planned.vias, keepouts, packages: planned.lattices, channels }))
 }
 
+/// A via lattice and its channel plan in use (see `use_board_lattice`).
+pub struct BoardLatticeInUse {
+    _pairs: crate::pair_vias::field_plan::LatticePairsInUse,
+    _claims: crate::via_lattice::SiteClaimsInUse,
+}
+
+/// Plan the via lattice and the field channels of a placement's `board` as
+/// the pipeline does with `options`, and keep them in use on this thread
+/// while the result lives: pair sites, planned pair paths and site claims,
+/// as in `route_tail`. For a diagnostic replay of saved critical inputs,
+/// which hold the lattice's copper as keepouts but not its plan. None when
+/// the lattice is off or plans nothing.
+pub fn use_board_lattice(board: &PhysicalBoard, options: &EscapePlanOptions) -> Result<Option<BoardLatticeInUse>> {
+    let (_, surface_balls) = plan_array_frames(board, Some(options), &mut None)?;
+    let Some(plan) = plan_lattice(board, Some(options), surface_balls.as_ref(), &mut None)? else {
+        return Ok(None);
+    };
+    let pairs = crate::pair_vias::field_plan::LatticePairs::new(&plan.packages).with_paths(&plan.channels);
+    let claims = crate::via_lattice::SiteClaims::new(board, &plan.packages, &plan.tracks, &plan.vias);
+    Ok(Some(BoardLatticeInUse {
+        _pairs: crate::pair_vias::field_plan::use_lattice_pairs(Some(pairs)),
+        _claims: crate::via_lattice::use_site_claims(Some(claims)),
+    }))
+}
+
 /// `_plan_array_escapes`: which ball-grid balls escape on the surface.
 fn plan_array_frames(
     board: &PhysicalBoard,

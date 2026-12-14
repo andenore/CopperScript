@@ -163,6 +163,9 @@ pub struct ChannelUnit {
     pub path: Vec<Point>,
     /// Pair: its planned path.
     pub pair: Option<PairPath>,
+    /// Pair whose other end was planned first: whether this end's lane
+    /// order is the one that end's order needs (E16).
+    pub lane_order_agrees: Option<bool>,
     pub reason: Option<String>,
     pub full: Vec<FullChannel>,
     /// The gaps the unit's path crosses: layer, midpoint and tracks (a
@@ -200,6 +203,9 @@ impl ChannelUnit {
         }
         if let Some(pair) = &self.pair {
             fields.push(("pair_path", pair.report()));
+        }
+        if let Some(agrees) = self.lane_order_agrees {
+            fields.push(("lane_order_agrees", Value::from(agrees)));
         }
         if !self.full.is_empty() {
             fields.push(("full_channels", Value::Array(self.full.iter().map(FullChannel::report).collect())));
@@ -624,6 +630,10 @@ struct Unit {
     side_rank: [i64; 4],
     facing: Option<usize>,
     pair: Option<PairRules>,
+    /// The lane order (`PairPath::sign`) the pair's other end needs here,
+    /// when that end was planned first: the opposite of its own, because
+    /// the pair router joins two ports only when their orders are opposite.
+    wanted_sign: Option<i64>,
     /// Why the unit cannot be planned at all.
     unplannable: Option<String>,
 }
@@ -773,6 +783,7 @@ fn units(
                 coupled_copper,
                 coupled_pitch,
             }),
+            wanted_sign: None,
             unplannable,
         });
     }
@@ -794,6 +805,7 @@ fn units(
             side_rank: ranks,
             facing,
             pair: None,
+            wanted_sign: None,
             unplannable: cell.err(),
             nets,
         });
@@ -1464,15 +1476,22 @@ impl Planner<'_, '_> {
         options.sort_by_key(|option| (option.0, option.1));
         let mut failures: IndexMap<(usize, usize), usize> = IndexMap::new();
         let mut flows = 0;
+        // With the other end planned, the search goes on past the cheapest
+        // choices until it has some of the lane order that end needs (E16):
+        // those usually leave by a side the pair's two vias are in line with.
+        let wanted = self.units[unit].wanted_sign;
+        let mut agreeing: Vec<Choice> = Vec::new();
+        let flow_limit = if wanted.is_some() { 4 * PAIR_FLOWS } else { PAIR_FLOWS };
         for (bound, split, one, two, side) in options {
-            if flows >= PAIR_FLOWS {
+            if flows >= flow_limit {
                 break;
             }
             if failures.get(&(split, side)).is_some_and(|count| *count >= SIDE_FAILURES) {
                 continue;
             }
             flows += 1;
-            if choices.len() >= PAIR_CHOICES && bound >= choices[PAIR_CHOICES - 1].cost {
+            let full = choices.len() >= PAIR_CHOICES && bound >= choices[PAIR_CHOICES - 1].cost;
+            if full && (wanted.is_none() || agreeing.len() >= PAIR_CHOICES) {
                 break;
             }
             let entry = &splits[split];
@@ -1501,9 +1520,24 @@ impl Planner<'_, '_> {
                 + STEP * (a + b)
                 + BEND * (first.bends(&self.field) + second.bends(&self.field))
                 + STEP * (a - b).abs();
-            choices.push(Choice { cost, slot: entry.slot, coupled: false, routes: vec![first, second] });
-            choices.sort_by_key(|choice| choice.cost);
-            choices.truncate(PAIR_CHOICES);
+            // The first member's side of the pair where it leaves, as `with_tails` has it.
+            let frame = Frame(self.field.side_heading(side));
+            let across = |route: &Route| frame.across(self.field.gap_point(route.exit));
+            let sign = if across(&first) > across(&second) { 1 } else { -1 };
+            let choice = Choice { cost, slot: entry.slot, coupled: false, routes: vec![first, second] };
+            if wanted == Some(sign) && agreeing.len() < PAIR_CHOICES {
+                agreeing.push(choice.clone());
+            }
+            if !full {
+                choices.push(choice);
+                choices.sort_by_key(|choice| choice.cost);
+                choices.truncate(PAIR_CHOICES);
+            }
+        }
+        for choice in agreeing {
+            if !choices.iter().any(|kept| kept.slot == choice.slot && kept.routes == choice.routes) {
+                choices.push(choice);
+            }
         }
         coupled.sort_by_key(|choice| choice.cost);
         coupled.truncate(PAIR_CHOICES);
@@ -1842,7 +1876,12 @@ impl Planner<'_, '_> {
                         continue;
                     }
                     self.remove_copper(holder);
-                    let Ok((path, copper)) = self.pair_geometry(holder, &option)? else {
+                    // A holder keeps the lane order its other end needs.
+                    let wanted = self.units[holder].wanted_sign;
+                    let geometry = self.pair_geometry(holder, &option)?;
+                    let Some((path, copper)) =
+                        geometry.ok().filter(|(path, _)| wanted.is_none_or(|sign| path.sign == sign))
+                    else {
                         self.layers = saved;
                         self.add_copper(&current.copper)?;
                         continue;
@@ -1870,31 +1909,38 @@ impl Planner<'_, '_> {
     fn plan_pair(&mut self, unit: usize, pending: &[usize]) -> Result<Vec<Choice>> {
         let choices = self.pair_choices(unit)?;
         let mut failure: Option<String> = None;
-        // A choice that leaves pairs still to be planned without the ways
-        // out they had is taken only when every choice does, and then the
-        // one that seals the fewest.
-        let mut sealing: Option<(usize, usize, PairPath, Vec<TrackSegment>)> = None;
-        for (number, choice) in choices.iter().enumerate() {
-            match self.pair_geometry(unit, choice)? {
-                Ok((path, copper)) => {
-                    let sealed = self.seals(unit, choice, pending)?;
-                    if sealed > 0 {
-                        if sealing.as_ref().is_none_or(|(fewest, ..)| sealed < *fewest) {
-                            sealing = Some((sealed, number, path, copper));
+        // With the other end planned, the choices whose lane order that end
+        // needs come first (E16): a path of the other order gives the pair
+        // router two ports it cannot join. Any other choice is the fallback.
+        let wanted = self.units[unit].wanted_sign;
+        for agreeing in if wanted.is_some() { vec![true, false] } else { vec![false] } {
+            // A choice that leaves pairs still to be planned without the ways
+            // out they had is taken only when every choice does, and then the
+            // one that seals the fewest.
+            let mut sealing: Option<(usize, usize, PairPath, Vec<TrackSegment>)> = None;
+            for (number, choice) in choices.iter().enumerate() {
+                match self.pair_geometry(unit, choice)? {
+                    Ok((path, _)) if agreeing && Some(path.sign) != wanted => {}
+                    Ok((path, copper)) => {
+                        let sealed = self.seals(unit, choice, pending)?;
+                        if sealed > 0 {
+                            if sealing.as_ref().is_none_or(|(fewest, ..)| sealed < *fewest) {
+                                sealing = Some((sealed, number, path, copper));
+                            }
+                            continue;
                         }
-                        continue;
+                        self.accept(unit, choice, path, copper)?;
+                        return Ok(choices);
                     }
-                    self.accept(unit, choice, path, copper)?;
-                    return Ok(choices);
-                }
-                Err(why) => {
-                    failure.get_or_insert(why);
+                    Err(why) => {
+                        failure.get_or_insert(why);
+                    }
                 }
             }
-        }
-        if let Some((_, number, path, copper)) = sealing {
-            self.accept(unit, &choices[number], path, copper)?;
-            return Ok(choices);
+            if let Some((_, number, path, copper)) = sealing {
+                self.accept(unit, &choices[number], path, copper)?;
+                return Ok(choices);
+            }
         }
         self.outcomes[unit].reason = Some(match failure {
             Some(why) => format!("exact check failed: {why}"),
@@ -2212,7 +2258,8 @@ fn plan_package<'b>(
     lattice: &LatticeResult,
     package: &PackageLattice,
     supplies: &IndexSet<String>,
-    far_layers: &IndexMap<String, CopperLayer>,
+    far_layers: &IndexMap<String, (CopperLayer, i64)>,
+    wants: &IndexMap<String, i64>,
 ) -> Result<PackageChannels> {
     let mut result = PackageChannels {
         component: package.component.clone(),
@@ -2245,11 +2292,16 @@ fn plan_package<'b>(
     }
     // A pair whose other end is planned already leaves on that end's layer:
     // the pair router changes layer once at each end and needs one inner
-    // layer for both.
+    // layer for both. It joins the two ends' ports only when their lane
+    // orders are opposite, so this end wants the opposite of that end's.
     for unit in units.iter_mut().filter(|unit| unit.pair.is_some()) {
-        let far = unit.nets.iter().find_map(|net| far_layers.get(net)).copied();
-        if let Some(far) = far.filter(|far| unit.layers.contains(far)) {
+        let far = far_layers.get(&unit.nets[0]).copied();
+        if let Some((far, sign)) = far.filter(|(far, _)| unit.layers.contains(far)) {
             unit.layers = vec![far];
+            unit.wanted_sign = Some(-sign);
+        } else if far.is_none() {
+            // Planned first: the order its other end could not adapt to, if any.
+            unit.wanted_sign = wants.get(&unit.nets[0]).copied();
         }
     }
     let rules: IndexMap<&str, &NetRoutingRule> =
@@ -2382,6 +2434,10 @@ fn plan_package<'b>(
             facing: unit.facing.map(|side| planner.field.side_name(side)),
             path: outcome.path.clone(),
             pair: outcome.pair.clone().filter(|_| layer.is_some()),
+            lane_order_agrees: unit
+                .wanted_sign
+                .zip(outcome.pair.as_ref().filter(|_| layer.is_some()))
+                .map(|(wanted, path)| path.sign == wanted),
             reason: outcome.reason.clone(),
             full: outcome.full.clone(),
             channels: match layer {
@@ -2417,20 +2473,82 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
     // per pair binds the coarser package at the pair's other end.
     let mut order: Vec<usize> = (0..lattice.lattices.len()).collect();
     order.sort_by_key(|number| (lattice.lattices[*number].pitch_nm, *number));
-    let mut far_layers: IndexMap<String, CopperLayer> = IndexMap::new();
+    let first = plan_once(&check, &mut index, lattice, &supplies, &order, &IndexMap::new())?;
+    // A pair's two ends are planned one after the other, and the end planned
+    // second cannot always take the lane order the first needs (its two
+    // vias may leave side by side one way only). Then the first end is asked
+    // for the order the second has, one pair at a time: a plan with one
+    // more such request is kept when fewer pairs disagree and every unit
+    // that had a path still has one (E16).
+    let wants: IndexMap<String, i64> = first
+        .iter()
+        .flat_map(|package| &package.units)
+        .filter(|unit| unit.lane_order_agrees == Some(false))
+        .filter_map(|unit| unit.pair.as_ref().map(|path| (unit.nets[0].clone(), -path.sign)))
+        .collect();
+    if wants.is_empty() {
+        return Ok(ChannelPlan { packages: first });
+    }
+    let disagreeing = |packages: &[PackageChannels]| -> usize {
+        let nets: IndexSet<&String> = packages
+            .iter()
+            .flat_map(|package| &package.units)
+            .filter(|unit| unit.lane_order_agrees == Some(false))
+            .map(|unit| &unit.nets[0])
+            .collect();
+        nets.len()
+    };
+    let with_path = |packages: &[PackageChannels]| -> IndexSet<(String, Vec<PadReference>)> {
+        packages
+            .iter()
+            .flat_map(|package| {
+                package
+                    .units
+                    .iter()
+                    .filter(|unit| unit.has_path())
+                    .map(|unit| (package.component.clone(), unit.pads.clone()))
+            })
+            .collect()
+    };
+    let mut best = first;
+    let mut granted: IndexMap<String, i64> = IndexMap::new();
+    for (net, sign) in &wants {
+        let mut trial = granted.clone();
+        trial.insert(net.clone(), *sign);
+        // Each plan is checked against the board alone, without another plan's copper.
+        let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
+        let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial)?;
+        if disagreeing(&plan) < disagreeing(&best) && with_path(&best).is_subset(&with_path(&plan)) {
+            best = plan;
+            granted = trial;
+        }
+    }
+    Ok(ChannelPlan { packages: best })
+}
+
+/// One plan of every package in `order`. `wants` asks the end of a pair that
+/// is planned first for a lane order (by the pair's first net).
+fn plan_once<'b>(
+    check: &'b PhysicalBoard,
+    index: &mut RoutingClearanceIndex<'b>,
+    lattice: &LatticeResult,
+    supplies: &IndexSet<String>,
+    order: &[usize],
+    wants: &IndexMap<String, i64>,
+) -> Result<Vec<PackageChannels>> {
+    // Per pair planned at one end, by its first net: the layer and lane order there.
+    let mut far_layers: IndexMap<String, (CopperLayer, i64)> = IndexMap::new();
     let mut planned: Vec<Option<PackageChannels>> = vec![None; lattice.lattices.len()];
-    for number in order {
-        let package = plan_package(&check, &mut index, lattice, &lattice.lattices[number], &supplies, &far_layers)?;
+    for &number in order {
+        let package = plan_package(check, index, lattice, &lattice.lattices[number], supplies, &far_layers, wants)?;
         for unit in package.units.iter().filter(|unit| unit.pair.is_some()) {
-            if let Some(layer) = unit.layer {
-                for net in &unit.nets {
-                    far_layers.entry(net.clone()).or_insert(layer);
-                }
+            if let (Some(layer), Some(path)) = (unit.layer, &unit.pair) {
+                far_layers.entry(unit.nets[0].clone()).or_insert((layer, path.sign));
             }
         }
         planned[number] = Some(package);
     }
-    Ok(ChannelPlan { packages: planned.into_iter().flatten().collect() })
+    Ok(planned.into_iter().flatten().collect())
 }
 
 #[cfg(test)]

@@ -222,7 +222,11 @@ runs unless `--unified-set direct=true`.
 isolates critical routing from a placement checkpoint or source-only saved input.
 Selecting one differential member selects its whole existing group. All source
 rules remain active; arbitrary routed input copper is rejected. `--pair-states`
-bounds aggregate pair search (default 6000). Failed groups have located `C` issues;
+bounds aggregate pair search (default 6000). Saved critical inputs hold a via
+lattice's copper but not its plan: `--lattice PLACEMENT.state.json` (with
+`--array-flow` when the route used it) plans the lattice and the field channels
+of that placement again and uses them, so pairs take their planned sites and
+paths as in the route. Failed groups have located `C` issues;
 pair reports include a bounded port inventory with headings and departure probes.
 The transition inventory distinguishes native plated-layer contacts from generated
 signal-via launches and exposes which terminal has no legal transition candidates.

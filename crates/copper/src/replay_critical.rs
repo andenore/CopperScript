@@ -20,8 +20,8 @@ use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::option_parser::{self, short_value, value};
 use crate::pypath;
 
-const USAGE: &str = "usage: copper replay-critical [-h] [--only NET] [--pair-states PAIR_STATES] [--report REPORT] \
-[-o OUTPUT] state";
+const USAGE: &str = "usage: copper replay-critical [-h] [--only NET] [--pair-states PAIR_STATES] \
+[--lattice PLACEMENT] [--array-flow] [--report REPORT] [-o OUTPUT] state";
 const SCOPE: &str = "bounded saved-input diagnostic; no current-source, full-board or native acceptance";
 
 fn not_implemented(err: &mut dyn Write, what: &str) -> u8 {
@@ -103,10 +103,27 @@ fn replay(
     shown: &str,
     only: Option<&IndexSet<String>>,
     pair_states: i64,
+    lattice: Option<(&str, bool)>,
 ) -> Result<(String, CriticalRoutingResult), Failure> {
     let bytes = read(path, shown)?;
     let input_digest = digest(&bytes);
     let value = load_state(&bytes, shown)?;
+    // The lattice and channel plan of the placement, in use while the replay runs.
+    let _lattice = match lattice {
+        None => None,
+        Some((placement, array_flow)) => {
+            let shown = pypath::display(placement);
+            let state = load_state(&read(placement, &shown)?, &shown)?;
+            let board = copper_route::state_codec::checkpoint_board(&state).map_err(|error| match error {
+                copper_route::unified_error::Error::Value(message) => Failure::Replay(message),
+                copper_route::unified_error::Error::NotImplemented(what) => Failure::Pending(what),
+                other => Failure::Replay(other.crash_line()),
+            })?;
+            let options =
+                copper_route::escape_plan::EscapePlanOptions { via_lattice: true, array_flow, ..Default::default() };
+            copper_route::flow::use_board_lattice(&board, &options)?
+        }
+    };
     let result = replay_critical(&value, only, pair_states)?;
     if digest(&read(path, shown)?) != input_digest {
         return Err(Failure::Replay("replay input changed during the diagnostic".to_owned()));
@@ -120,7 +137,14 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         let _ = writeln!(err, "{USAGE}\ncopper replay-critical: error: {message}");
         2
     };
-    let specs = [value("--only"), value("--pair-states"), value("--report"), short_value("--output", "-o")];
+    let specs = [
+        value("--only"),
+        value("--pair-states"),
+        value("--lattice"),
+        option_parser::flag("--array-flow"),
+        value("--report"),
+        short_value("--output", "-o"),
+    ];
     let parsed = match option_parser::parse(arguments, &specs) {
         Ok(parsed) => parsed,
         Err(message) => return usage_error(err, &message),
@@ -154,7 +178,11 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let only_list: Vec<String> = parsed.values("--only").into_iter().map(str::to_owned).collect();
     let only: Option<IndexSet<String>> = (!only_list.is_empty()).then(|| only_list.iter().cloned().collect());
     let shown = pypath::display(&state);
-    let (input_digest, result) = match replay(&state, &shown, only.as_ref(), pair_states) {
+    if parsed.flag("--array-flow") && parsed.value("--lattice").is_none() {
+        return usage_error(err, "argument --array-flow: needs --lattice PLACEMENT");
+    }
+    let lattice = parsed.value("--lattice").map(|placement| (placement, parsed.flag("--array-flow")));
+    let (input_digest, result) = match replay(&state, &shown, only.as_ref(), pair_states, lattice) {
         Ok(done) => done,
         Err(Failure::Replay(message)) => {
             let _ = text::print(out, &format!("REPLAY ERROR: {message}"));
