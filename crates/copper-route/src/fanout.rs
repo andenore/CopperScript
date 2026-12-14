@@ -349,10 +349,16 @@ pub(crate) fn legal_choices(
     let Some(span) = physical_via_span(board, side, other) else { return Ok(Vec::new()) };
     let width = rule.and_then(|r| r.width_nm).filter(|w| *w != 0).unwrap_or(board.rules.default_track_width_nm);
     let (size, drill) = (board.rules.default_via_size_nm, board.rules.default_via_drill_nm);
+    // Inside a planned ball grid a ball launches to its lattice site only,
+    // and no launch takes a site the lattice holds for another net (E14d).
+    let claims = crate::via_lattice::site_claims();
     let mut choices = Vec::new();
     for endpoint in endpoints {
         let margin = size.div_euclid(2) + board.rules.minimum_clearance_nm;
         if !outline.admits(*endpoint, margin) {
+            continue;
+        }
+        if claims.as_ref().is_some_and(|claims| !claims.admits_via(Some(position), net, *endpoint, size, drill)) {
             continue;
         }
         let coincident: Vec<&Via> = board.vias.iter().filter(|v| v.position == *endpoint).collect();
@@ -389,7 +395,7 @@ pub(crate) fn legal_choices(
                 .collect()
         };
         for path in paths {
-            if !path.is_empty() {
+            if !path.is_empty() && claims.as_ref().is_none_or(|claims| claims.admits_path(&path)) {
                 choices.push((path, via.clone()));
             }
         }
@@ -411,6 +417,7 @@ pub(crate) fn maze_choices(
     let rule = board.net_routing_rules.iter().find(|r| r.net == net);
     let width = rule.and_then(|r| r.width_nm).filter(|w| *w != 0).unwrap_or(board.rules.default_track_width_nm);
     let (size, drill) = (board.rules.default_via_size_nm, board.rules.default_via_drill_nm);
+    let claims = crate::via_lattice::site_claims();
     let mut choices = Vec::new();
     for (_, _, position, placement, pad) in pins {
         let side = side_of(placement);
@@ -434,6 +441,7 @@ pub(crate) fn maze_choices(
         let accept = |p: Point| -> bool {
             RoundedConvexShape::new(vec![p], size.div_euclid(2)).is_ok_and(|shape| shapes_clear(&shape, &pad_shape, 1))
                 && existing_returns_permit(board, rule, &via_at(p))
+                && claims.as_ref().is_none_or(|claims| claims.admits_via(Some(*position), net, p, size, drill))
         };
         let search = ViaSearch {
             step_nm: options.refinement_step_nm,
@@ -445,7 +453,9 @@ pub(crate) fn maze_choices(
             via_targets: &[],
             state_budget: options.maze_state_budget,
         };
-        if let Some((path, endpoint)) = surface_path_to_via(board, clearance, net, *position, width, side, &search)? {
+        if let Some((path, endpoint)) = surface_path_to_via(board, clearance, net, *position, width, side, &search)?
+            && claims.as_ref().is_none_or(|claims| claims.admits_path(&path))
+        {
             choices.push((path, Some(via_at(endpoint))));
         }
     }

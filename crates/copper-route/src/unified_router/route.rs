@@ -64,7 +64,7 @@ impl Laps {
 fn with_copper(board: &PhysicalBoard, accepted: &Accepted) -> PhysicalBoard {
     let mut names: Vec<&String> = accepted.keys().collect();
     names.sort();
-    let mut result = board.clone();
+    let mut result = crate::counted_copy(board);
     for name in &names {
         result.tracks.extend(accepted[*name].0.iter().cloned());
     }

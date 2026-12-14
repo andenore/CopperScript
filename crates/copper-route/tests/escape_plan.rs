@@ -5,12 +5,13 @@
 mod support_routers;
 
 use copper_json::Value;
-use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, PhysicalNet, Stackup};
+use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, PhysicalNet, RouteKind, Stackup};
 use copper_physical::footprint::{FootprintPad, PadKind, PadShape, PhysicalFootprint, Size};
 use copper_physical::{BoardSide, Bounds, CopperLayer, DesignRules, Point};
 use copper_route::escape_plan::{
     ArrayEscape, ClusterEscape, ClusterPairEscape, EscapePlanOptions, Gap, PadField, Tile, channel_rules,
-    escape_diagnostics, pad_fields, plan_array_escapes, plan_two_end_escapes,
+    escape_diagnostics, pad_fields, plan_array_escapes, plan_two_end_escapes, through_via_keepout_nm, via_channel_nm,
+    via_escapes,
 };
 use copper_route::routing_costs::LayerBias;
 use indexmap::{IndexMap, IndexSet};
@@ -567,6 +568,145 @@ fn cluster_reports_carry_field_summaries() {
     )
     .expect("JSON");
     assert_eq!(clusters[0].get("fields"), Some(&expected));
+}
+
+// --------------------------------------------------------------------------- through-via estimate (E13)
+
+/// A 12 x 12 ball grid at `pitch` mm with `land` mm balls, every ball on its own
+/// net to a far part, on four layers with a `via` (pad, drill) in mm.
+fn ball_grid_board(pitch: f64, land: f64, via: (f64, f64)) -> PhysicalBoard {
+    let balls = (0..144)
+        .map(|index| {
+            let (x, y) = ((index % 12) as f64 - 5.5, (index / 12) as f64 - 5.5);
+            FootprintPad { shape: PadShape::Circle, ..pad(&(index + 1).to_string(), pitch * x, pitch * y, land, land) }
+        })
+        .collect();
+    let far = (1..=144).map(|n| pad(&n.to_string(), 0.0, 0.1 * n as f64, 0.05, 0.05)).collect();
+    let nets = (1..=144).map(|n| net(&format!("N{n}"), &[("U", &n.to_string()), ("J", &n.to_string())])).collect();
+    let mut board = board(
+        "balls",
+        60.0,
+        40.0,
+        vec![footprint("grid", balls, 13.0, 13.0), footprint("far", far, 1.0, 16.0)],
+        vec![placement("U", "grid", 15.0, 15.0), placement("J", "far", 50.0, 5.0)],
+        nets,
+    );
+    board.rules = DesignRules {
+        minimum_clearance_nm: 90_000,
+        minimum_hole_clearance_nm: 200_000,
+        minimum_track_width_nm: 90_000,
+        default_track_width_nm: 140_000,
+        default_via_size_nm: mm(via.0),
+        default_via_drill_nm: mm(via.1),
+        ..DesignRules::default()
+    };
+    board.stackup = Stackup::new(vec![F, CopperLayer::In1, CopperLayer::In2, B]);
+    board
+}
+
+fn via_escape(board: &PhysicalBoard) -> copper_route::escape_plan::ViaEscape {
+    let mut found = via_escapes(board, &defaults()).expect("estimates");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0, "U");
+    found.remove(0).1
+}
+
+#[test]
+fn drill_clearance_sets_the_keep_out_of_a_small_via() {
+    // 0.45/0.20: the pad (0.225 + 0.09) reaches further than the drill (0.1 + 0.2).
+    let standard = ball_grid_board(0.8, 0.3556, (0.45, 0.2));
+    assert_eq!(through_via_keepout_nm(&standard, 90_000), 315_000);
+    assert_eq!(via_channel_nm(&standard, 800_000, 90_000), 170_000);
+    // 0.30/0.15: the drill (0.075 + 0.2) reaches further than the pad (0.15 + 0.09).
+    let small = ball_grid_board(0.8, 0.3556, (0.3, 0.15));
+    assert_eq!(through_via_keepout_nm(&small, 90_000), 275_000);
+    assert_eq!(via_channel_nm(&small, 800_000, 90_000), 250_000);
+    assert_eq!(via_channel_nm(&small, 1_000_000, 90_000), 450_000);
+    // A wider net clearance moves the pad term only.
+    assert_eq!(through_via_keepout_nm(&small, 200_000), 350_000);
+}
+
+#[test]
+fn fine_grid_counts_one_track_between_vias_and_two_layers() {
+    // 0.8 mm, 0.3556 mm balls: 0.4444 mm between balls holds one 0.14 mm track,
+    // so two rings leave on the surface and 64 balls take a via. The first via
+    // ring (28) leaves freely; the 36 deeper balls share 28 channels of one
+    // track on each layer.
+    let estimate = via_escape(&ball_grid_board(0.8, 0.3556, (0.3, 0.15)));
+    assert_eq!(estimate.signal_rings, [44, 36, 28, 20, 12, 4]);
+    assert_eq!((estimate.tracks_between_pads, estimate.surface_rings), (1, 2));
+    assert_eq!((estimate.via_channel_nm, estimate.tracks_between_vias), (250_000, 1));
+    assert_eq!((estimate.via_balls, estimate.channel_balls, estimate.channels), (64, 36, 28));
+    assert_eq!(estimate.via_layers, [CopperLayer::In1, CopperLayer::In2, B]);
+    assert_eq!(estimate.via_layers_needed, Some(2));
+    assert_eq!(estimate.shortfall(), 0);
+    assert_eq!((estimate.pair_copper_nm, estimate.pair_between_vias), (None, None));
+}
+
+#[test]
+fn coarse_grid_counts_two_tracks_and_one_layer() {
+    // 1.0 mm, 0.38 mm balls: 0.62 mm between balls holds two tracks (three
+    // surface rings); 0.37 mm between 0.45/0.20 vias holds two.
+    let estimate = via_escape(&ball_grid_board(1.0, 0.38, (0.45, 0.2)));
+    assert_eq!((estimate.tracks_between_pads, estimate.surface_rings), (2, 3));
+    assert_eq!((estimate.via_channel_nm, estimate.tracks_between_vias), (370_000, 2));
+    assert_eq!((estimate.via_balls, estimate.channel_balls, estimate.channels), (36, 16, 20));
+    assert_eq!(estimate.via_layers_needed, Some(1));
+}
+
+#[test]
+fn layers_the_nets_may_not_use_are_a_shortfall() {
+    let mut board = ball_grid_board(0.8, 0.3556, (0.3, 0.15));
+    board.net_routing_rules = board
+        .nets
+        .iter()
+        .map(|n| NetRoutingRule { allowed_layers: vec![F, CopperLayer::In1], ..rule(&n.name) })
+        .collect();
+    let estimate = via_escape(&board);
+    assert_eq!(estimate.via_layers, [CopperLayer::In1]);
+    assert_eq!((estimate.via_layers_needed, estimate.shortfall()), (Some(2), 1));
+    let report = escape_diagnostics(&board, &defaults()).expect("diagnostics").report();
+    let cluster = &report.get("clusters").and_then(Value::as_array).expect("clusters")[0];
+    let reported = cluster.get("via_escape").expect("via_escape");
+    assert_eq!(reported.get("shortfall"), Some(&Value::from(1i64)));
+    assert_eq!(reported.get("via_layers"), Some(&Value::Array(vec![Value::from("In1.Cu")])));
+}
+
+#[test]
+fn supply_balls_are_not_via_balls() {
+    // A power net's ball goes to a plane through its via; it takes no channel.
+    let mut board = ball_grid_board(0.8, 0.3556, (0.3, 0.15));
+    board.net_routing_rules = vec![NetRoutingRule { kind: RouteKind::Power, ..rule("N66") }];
+    let estimate = via_escape(&board);
+    assert_eq!(estimate.signal_rings, [44, 36, 28, 20, 12, 3]);
+    assert_eq!((estimate.via_balls, estimate.channel_balls), (63, 35));
+}
+
+#[test]
+fn a_coupled_pair_is_measured_against_both_channels() {
+    // 0.14 mm tracks 0.2 mm apart are 0.48 mm of copper: more than the 0.45 mm
+    // between 0.30/0.15 vias at 1.0 mm and the 0.44 mm between the balls.
+    let mut board = ball_grid_board(1.0, 0.38, (0.3, 0.15));
+    let member = |net: &str, partner: &str| NetRoutingRule {
+        kind: RouteKind::Differential,
+        differential_partner: Some(partner.to_owned()),
+        width_nm: Some(140_000),
+        pair_gap_nm: Some(200_000),
+        ..rule(net)
+    };
+    board.net_routing_rules = vec![member("N66", "N67"), member("N67", "N66")];
+    let estimate = via_escape(&board);
+    assert_eq!(estimate.pair_copper_nm, Some(480_000));
+    assert_eq!((estimate.pair_between_vias, estimate.pair_between_pads), (Some(false), Some(false)));
+    // Necked to 0.1 mm tracks 0.1 mm apart it passes both.
+    for item in &mut board.net_routing_rules {
+        item.breakout_length_nm = Some(3_000_000);
+        item.breakout_width_nm = Some(100_000);
+        item.breakout_gap_nm = Some(100_000);
+    }
+    let necked = via_escape(&board);
+    assert_eq!(necked.pair_copper_nm, Some(300_000));
+    assert_eq!((necked.pair_between_vias, necked.pair_between_pads), (Some(true), Some(true)));
 }
 
 // --------------------------------------------------------------------------- two-end plan (E3)

@@ -26,9 +26,6 @@ pub const GROUPS: [&str; 4] = ["placement", "routing", "planes", "router"];
 /// The open group whose keys are unified router fields.
 pub const ROUTER_GROUP: &str = "router";
 
-/// The fabrication presets the physical commands accept.
-pub const FAB_PROFILES: [&str; 3] = ["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"];
-
 /// The values of `routing.effort`.
 pub const EFFORTS: [&str; 3] = ["quick", "balanced", "thorough"];
 
@@ -51,6 +48,8 @@ pub enum Kind {
     /// A positive duration in whole seconds.
     Duration,
     Text,
+    /// `generic` or a fabricator's process, `<fab>-<process>`.
+    FabProfile,
     Choice(&'static [&'static str]),
 }
 
@@ -81,7 +80,7 @@ const fn switch(negative: &'static str) -> Kind {
 /// Every typed setting, in the order the documentation lists them. The open
 /// `router` group is not listed: each of its settings is `--unified-set KEY=VALUE`.
 pub const KEYS: [KeySpec; 28] = [
-    key("", "fab_profile", Kind::Choice(&FAB_PROFILES), "--fab-profile"),
+    key("", "fab_profile", Kind::FabProfile, "--fab-profile"),
     key("placement", "candidates", AT_LEAST_ONE, "--candidates"),
     key("placement", "candidate", Kind::Text, "--placement-candidate"),
     key("placement", "grid", POSITIVE_LENGTH, "--placement-grid-mm"),
@@ -364,6 +363,20 @@ fn checked(setting: &BuildSettingDecl) -> Result<BuildValue> {
             Scalar::Str(text) if !text.is_empty() => Ok(BuildValue::Text(text.clone())),
             _ => Err(wrong_type(setting, "a non-empty string")),
         },
+        Kind::FabProfile => {
+            // A fabricator's process (see `crate::fab`); the project's own fab files count.
+            crate::fab::load_project_of(&setting.location.filename);
+            let names = crate::fab::profiles();
+            let expected = format!("one of {}", names.join(", "));
+            let Scalar::Str(text) = &setting.value else { return Err(wrong_type(setting, &expected)) };
+            if crate::fab::is_profile(text) {
+                return Ok(BuildValue::Text(text.clone()));
+            }
+            let allowed: Vec<&str> = names.iter().map(String::as_str).collect();
+            let mut error = wrong_type(setting, &expected);
+            error.hint = close_match(text, &allowed).map(|candidate| format!("did you mean {}?", repr(&candidate)));
+            Err(error)
+        }
         Kind::Choice(allowed) => {
             let expected = format!("one of {}", allowed.join(", "));
             let Scalar::Str(text) = &setting.value else { return Err(wrong_type(setting, &expected)) };
@@ -512,10 +525,6 @@ mod tests {
                 "BLD001: build setting 'routing.effort' must be one of quick, balanced, thorough \
                  (did you mean 'balanced'?)",
             ),
-            (
-                "fab_profile = \"jlcpcb\";",
-                "BLD001: build setting 'fab_profile' must be one of generic, jlcpcb-four-layer, jlcpcb-six-layer",
-            ),
             ("placement { candidate = 3; }", "BLD001: build setting 'placement.candidate' must be a non-empty string"),
             (
                 "router { pitch_nm = 0.1mm; }",
@@ -529,6 +538,12 @@ mod tests {
             let column = if body.contains('{') { body.find('{').unwrap() + 3 } else { 1 };
             assert_eq!(message, format!("b.copper:3:{column}: {expected}"), "{body}");
         }
+        // The profiles come from the fab files, so only the built-in start of the list is fixed.
+        let message = failure("build {\nfab_profile = \"jlcpcb\";\n}");
+        let expected = "b.copper:3:1: BLD001: build setting 'fab_profile' must be one of generic, jlcpcb-four-layer, \
+                        jlcpcb-six-layer, jlcpcb-eight-layer";
+        assert!(message.starts_with(expected), "{message}");
+        assert!(lowered("build {\nfab_profile = \"jlcpcb-eight-layer\";\n}").is_ok());
     }
 
     #[test]

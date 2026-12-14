@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use copper_drc::work_counters::Tallies;
 use copper_json::{Dumps, Object, Value};
 use copper_pcb::board::PhysicalBoard;
 use copper_place::PlannerOptions;
@@ -199,8 +200,21 @@ pub struct StageState {
     pub origin: Instant,
     /// Wall-clock seconds per stage label, summed over repeats, in first-seen order.
     pub timings: Vec<(String, f64)>,
-    /// Stage labels that have started, with their start, until they finish.
-    running: Vec<(String, Instant)>,
+    /// Work counters per stage phase (trials, groups and iterations summed),
+    /// in first-seen order.
+    pub counters: Vec<(String, Tallies)>,
+    /// The thread's work counters when the run began.
+    origin_counters: Tallies,
+    /// Stages that have started, with their label, start and work counters,
+    /// until they finish.
+    running: Vec<RunningStage>,
+}
+
+#[derive(Clone, Debug)]
+struct RunningStage {
+    label: String,
+    began: Instant,
+    counters: Tallies,
 }
 
 impl<'a> StageTracker<'a> {
@@ -212,6 +226,8 @@ impl<'a> StageTracker<'a> {
                 finished: Vec::new(),
                 origin: Instant::now(),
                 timings: Vec::new(),
+                counters: Vec::new(),
+                origin_counters: Tallies::current(),
                 running: Vec::new(),
             },
         }
@@ -238,9 +254,11 @@ fn stage_label(phase: &str, details: &[(&'static str, Value)]) -> String {
 }
 
 impl StageState {
-    /// The `timings` of the timing sidecar: wall-clock seconds per stage plus
-    /// the run's `total_s`. Telemetry only; it is never written into the
-    /// report, whose digest must not depend on the clock.
+    /// The timing sidecar: `timings`, the wall-clock seconds per stage plus
+    /// the run's `total_s`, and `counters`, the work counters
+    /// (`copper_drc::work_counters`) per stage phase plus the run's `total`.
+    /// Telemetry only; it is never written into the report, whose digest must
+    /// not depend on the clock.
     pub fn timings_document(&self) -> Value {
         let mut timings = Object::new();
         for (label, seconds) in &self.timings {
@@ -250,9 +268,15 @@ impl StageState {
             "total_s".to_owned(),
             Value::Float(crate::progress::round_seconds(self.origin.elapsed().as_secs_f64())),
         );
+        let mut counters = Object::new();
+        for (phase, tallies) in &self.counters {
+            counters.insert(phase.clone(), tallies.to_value());
+        }
+        counters.insert("total".to_owned(), Tallies::current().since(&self.origin_counters).to_value());
         let mut document = Object::new();
         document.insert("schema".to_owned(), Value::from(TIMINGS_SCHEMA));
         document.insert("timings".to_owned(), Value::Object(timings));
+        document.insert("counters".to_owned(), Value::Object(counters));
         Value::Object(document)
     }
 
@@ -271,16 +295,25 @@ impl Progress for StageTracker<'_> {
     fn observe(&mut self, phase: &str, event: &str, details: Vec<(&'static str, Value)>) {
         if event == "started" {
             self.state.started.push(phase.to_owned());
-            self.state.running.push((stage_label(phase, &details), Instant::now()));
+            self.state.running.push(RunningStage {
+                label: stage_label(phase, &details),
+                began: Instant::now(),
+                counters: Tallies::current(),
+            });
         } else if ["finished", "reused", "stopped", "blocked", "failed"].contains(&event) {
             self.state.finished.push(phase.to_owned());
             let label = stage_label(phase, &details);
-            if let Some(position) = self.state.running.iter().rposition(|(running, _)| *running == label) {
-                let (label, began) = self.state.running.remove(position);
+            if let Some(position) = self.state.running.iter().rposition(|running| running.label == label) {
+                let RunningStage { label, began, counters } = self.state.running.remove(position);
                 let seconds = began.elapsed().as_secs_f64();
                 match self.state.timings.iter_mut().find(|(known, _)| *known == label) {
                     Some((_, total)) => *total += seconds,
                     None => self.state.timings.push((label, seconds)),
+                }
+                let added = Tallies::current().since(&counters);
+                match self.state.counters.iter_mut().find(|(known, _)| known == phase) {
+                    Some((_, total)) => total.add(&added),
+                    None => self.state.counters.push((phase.to_owned(), added)),
                 }
             }
         }
@@ -657,6 +690,42 @@ mod tests {
         let timings = document.get("timings").expect("timings");
         assert!(matches!(timings.get("total_s"), Some(Value::Float(seconds)) if *seconds >= 0.0));
         assert!(timings.get("placement_feedback_trial_2").is_some());
+    }
+
+    #[test]
+    fn tracker_counts_work_per_phase_and_sums_iterations() {
+        use copper_drc::work_counters::{Counter, time};
+        let iteration = |index: i64| vec![("iteration", crate::progress::int(index))];
+        let mut tracker = StageTracker::new(None);
+        tracker.observe("ordinary_area", "started", Vec::new());
+        for index in [1, 2, 3] {
+            tracker.observe("unified_iteration", "started", iteration(index));
+            time(Counter::ClearanceIndex, || ());
+            tracker.observe("unified_iteration", "finished", iteration(index));
+        }
+        time(Counter::PhysicalDrc, || ());
+        tracker.observe("ordinary_area", "finished", Vec::new());
+        time(Counter::BoardCopy, || ());
+        let phases: Vec<&str> = tracker.state.counters.iter().map(|(phase, _)| phase.as_str()).collect();
+        assert_eq!(phases, ["unified_iteration", "ordinary_area"]);
+        let document = tracker.state.timings_document();
+        let counters = document.get("counters").and_then(Value::as_object).expect("counters");
+        let tally = |stage: &str, counter: &str| {
+            let entry = counters[stage].as_object().expect("stage")[counter].as_object().expect("counter").clone();
+            assert!(matches!(entry["seconds"], Value::Float(seconds) if seconds >= 0.0));
+            entry["count"].clone()
+        };
+        // Iterations sum under their phase; stages nest like their timings.
+        assert_eq!(tally("unified_iteration", "clearance_index"), Value::Int(3.into()));
+        assert_eq!(tally("unified_iteration", "physical_drc"), Value::Int(0.into()));
+        assert_eq!(tally("ordinary_area", "clearance_index"), Value::Int(3.into()));
+        assert_eq!(tally("ordinary_area", "physical_drc"), Value::Int(1.into()));
+        // The run total includes work outside every stage.
+        assert_eq!(tally("total", "board_copy"), Value::Int(1.into()));
+        assert_eq!(tally("total", "clearance_index"), Value::Int(3.into()));
+        let keys: Vec<&str> = counters.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["unified_iteration", "ordinary_area", "total"]);
+        assert_eq!(counters["total"].as_object().expect("total").len(), Counter::ALL.len());
     }
 
     #[test]

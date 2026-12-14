@@ -960,7 +960,7 @@ pub fn propose_crosslayer_decoupling(
         Ok(ControlFlow::Continue(()))
     };
     if existing.supply_path.is_some() {
-        let _ = on_supply(board.clone())?;
+        let _ = on_supply(crate::counted_copy(board))?;
     } else {
         let _ = connections(
             board,
@@ -1166,7 +1166,7 @@ const LOCAL_TAIL: LocalAccessBounds =
 /// the copy, or none where `PhysicalBoard.__post_init__` raises `ValueError`
 /// (its hard-macro protection; the other checks hold for same-net copper).
 fn with_copper(board: &PhysicalBoard, tracks: &[TrackSegment], vias: &[Via]) -> Result<Option<PhysicalBoard>> {
-    let mut copy = board.clone();
+    let mut copy = crate::counted_copy(board);
     copy.tracks.extend_from_slice(tracks);
     copy.vias.extend_from_slice(vias);
     if !copy.hard_macros.is_empty() {
@@ -1206,8 +1206,15 @@ fn existing_launches(
     site_limit: i64,
 ) -> Result<Vec<(Vec<TrackSegment>, Via)>> {
     let radius = i128::from(options.maximum_radius_nm);
-    let mut sites: Vec<&Via> =
-        board.vias.iter().filter(|v| v.net == net && squared(v.position, a.2.position) <= radius * radius).collect();
+    // A ball with a lattice site reuses that via and no other (E14d).
+    let claims = crate::via_lattice::site_claims();
+    let own = claims.as_ref().and_then(|claims| claims.site_of_land(a.2.position)).filter(|own| own.net == net);
+    let mut sites: Vec<&Via> = board
+        .vias
+        .iter()
+        .filter(|v| v.net == net && squared(v.position, a.2.position) <= radius * radius)
+        .filter(|v| own.is_none_or(|own| v.position == own.via.position))
+        .collect();
     sites.sort_by_key(|v| (squared(v.position, b.2.position), v.position.x_nm, v.position.y_nm));
     let mut launches = Vec::new();
     for via in sites.into_iter().take(site_limit as usize) {
@@ -1231,6 +1238,15 @@ fn existing_launches(
     Ok(launches)
 }
 
+/// The via sites the board's ball grids admit: only cell centres in and just
+/// beside a field, whichever land the via serves (a capacitor under the package
+/// as much as a ball), so the ball lines stay open.
+pub(crate) fn field_sites(board: &PhysicalBoard, mut sites: Vec<Point>) -> Vec<Point> {
+    let grids = crate::package_patterns::placed_ball_grids(board);
+    sites.retain(|site| grids.iter().all(|(pose, grid)| grid.admits_via_site(pose, *site)));
+    sites
+}
+
 /// `_local_launch_sites`: the nearest members of the analytic inventory, and
 /// optionally obstacle-derived sites, within the site cap.
 fn local_launch_sites(
@@ -1244,7 +1260,7 @@ fn local_launch_sites(
     let mut bounded = options.clone();
     bounded.maximum_radius_nm = options.maximum_radius_nm.min(site_limit * options.step_nm);
     let start = transformed_local_point(placement, pad.position);
-    let mut ranked = package_candidates(board, placement, pad, &bounded);
+    let mut ranked = field_sites(board, package_candidates(board, placement, pad, &bounded));
     ranked.sort_by_key(|p| squared(*p, start));
     if options.maximum_geometry_candidates != 0
         && let Some((index, net)) = clearance
@@ -1266,6 +1282,7 @@ fn local_launch_sites(
             &seeds,
             16,
         )?;
+        let geometric = field_sites(board, geometric);
         let head = &ranked[..(half as usize).min(ranked.len())];
         let merged: IndexSet<Point> = head.iter().chain(&geometric).chain(&ranked).copied().collect();
         ranked = merged.into_iter().collect();
@@ -1319,6 +1336,9 @@ pub(crate) fn cell_maze_launches(
     let Some(span) = physical_via_span(board, first, last) else {
         return Ok(ControlFlow::Continue(()));
     };
+    let claims = crate::via_lattice::site_claims();
+    let (size, drill) = (board.rules.default_via_size_nm, board.rules.default_via_drill_nm);
+    sites.retain(|point| claims.as_ref().is_none_or(|claims| claims.admits_via(Some(start), net, *point, size, drill)));
     for point in sites {
         if work.local_paths.get() >= 4 {
             return Ok(ControlFlow::Continue(()));
@@ -1484,13 +1504,13 @@ pub(crate) fn connections(
                 let clearance = (config.maximum_geometry_candidates != 0).then_some((&index, net));
                 local_launch_sites(board, a.0, a.1, config, site_limit, clearance)?
             } else {
-                let mut sites = package_candidates(board, a.0, a.1, config);
+                let mut sites = field_sites(board, package_candidates(board, a.0, a.1, config));
                 sites.truncate(site_limit as usize);
                 sites
             };
             fresh.extend(legal_choices(board, &index, net, a.2.position, a.0, &endpoints, false, &outline)?);
             if config.two_leg_escapes {
-                let mut sites = two_leg_candidates(a.2.position, a.0.position, config);
+                let mut sites = field_sites(board, two_leg_candidates(a.2.position, a.0.position, config));
                 sites.truncate(site_limit as usize);
                 fresh.extend(legal_choices(board, &index, net, a.2.position, a.0, &sites, true, &outline)?);
             }

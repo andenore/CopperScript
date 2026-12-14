@@ -26,7 +26,8 @@ use crate::fanout::FanoutOptions;
 use crate::pair_terminals::macro_owned_pads;
 use crate::pin_escape::{checked_access_paths, verified_fanout_path, verified_land_path};
 use crate::route_quality::escape_paths_cross;
-use crate::routing_clearance::RoutingClearanceIndex;
+use crate::routing_clearance::{PadNets, RoutingClearanceIndex};
+use crate::via_lattice::NeededSites;
 
 /// A stage observer: `progress(stage)`.
 pub type StageProgress<'a> = &'a mut dyn FnMut(&str);
@@ -70,7 +71,7 @@ fn surface_layer(side: BoardSide) -> CopperLayer {
 }
 
 fn with_copper(board: &PhysicalBoard, tracks: &[TrackSegment], vias: &[Via]) -> PhysicalBoard {
-    let mut result = board.clone();
+    let mut result = crate::counted_copy(board);
     result.tracks.extend_from_slice(tracks);
     result.vias.extend_from_slice(vias);
     result
@@ -395,8 +396,190 @@ struct Trial {
     via_witnesses: WitnessVias,
 }
 
-/// The ranking tuple of `improve_decoupling_placement`'s candidate poses.
-type Rank = (bool, bool, i128, (bool, i128), i64, i64, copper_units::Decimal);
+/// The ranking tuple of `improve_decoupling_placement`'s candidate poses; the
+/// first term is the count of needed ball-grid via sites the pose refuses.
+type Rank = (usize, bool, bool, i128, (bool, i128), i64, i64, copper_units::Decimal);
+
+/// A candidate pose's identity: side, rotation and position.
+fn pose_key(pose: &Placement) -> (BoardSide, String, i64, i64) {
+    (pose.side, pose.rotation_degrees.to_string(), pose.position.x_nm, pose.position.y_nm)
+}
+
+/// Lattice points (ball positions and cell centres) searched on each side of
+/// the target ball, in pitches, for lattice-aligned capacitor poses.
+const LATTICE_WINDOW: i64 = 3;
+
+/// The ball-grid via sites the balls need with the movable capacitors left
+/// out (escape plan E14b), or none on a board without ball grids. `posed`
+/// is the unrouted board at the poses under refinement.
+fn needed_sites(posed: &PhysicalBoard, movable: &IndexSet<String>) -> Result<NeededSites> {
+    let band_rings = crate::escape_plan::EscapePlanOptions::default().lattice_band_rings;
+    let (_, plan) = crate::flow::plan_board_lattices_without(posed, None, band_rings, movable)?;
+    Ok(NeededSites::new(&plan))
+}
+
+/// The decoupling capacitors this pass may pose: not `fixed`, not bound to a
+/// hard macro (by their own pad or the target's), SMD only. `frame` holds
+/// the materialized macros.
+fn movable_capacitors(frame: &PhysicalBoard, fixed: &IndexSet<String>) -> IndexSet<String> {
+    let owned = macro_owned_pads(frame);
+    let poses = placement_map(frame);
+    frame
+        .decoupling_links
+        .iter()
+        .filter(|link| !owned.contains(&link.capacitor) && !owned.contains(&link.target))
+        .map(|link| link.capacitor.component.clone())
+        .filter(|reference| {
+            !fixed.contains(reference)
+                && poses.get(reference).is_some_and(|pose| {
+                    frame.footprints[&pose.footprint].pads.iter().all(|pad| pad.kind == PadKind::Smd)
+                })
+        })
+        .collect()
+}
+
+/// How the decoupling capacitors of a placed board meet the ball-grid via
+/// sites (escape plan E14b), for `copper state escape`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecouplerSites {
+    /// Capacitors left out of the plan: movable as `movable_capacitors`
+    /// says, with fixed meaning a fixed-position rule, a rigid cluster or a
+    /// via-in-pad array (the planner's own fixed references are not known here).
+    pub movable: usize,
+    /// Per package: the component and its sited balls without those capacitors.
+    pub sited_without: Vec<(String, usize)>,
+    /// Capacitors whose pads refuse sites of that plan, most first, then by name.
+    pub refusing: Vec<(String, usize)>,
+}
+
+impl DecouplerSites {
+    pub fn report(&self) -> copper_json::Value {
+        let pairs = |items: &[(String, usize)], key: &str, count: &str| {
+            copper_json::Value::Array(
+                items
+                    .iter()
+                    .map(|(name, n)| {
+                        copper_json::Value::Object(
+                            [
+                                (key.to_owned(), copper_json::Value::from(name.as_str())),
+                                (count.to_owned(), copper_json::Value::from(*n as i64)),
+                            ]
+                            .into_iter()
+                            .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        };
+        copper_json::Value::Object(
+            [
+                ("movable_capacitors".to_owned(), copper_json::Value::from(self.movable as i64)),
+                ("sited_without_capacitors".to_owned(), pairs(&self.sited_without, "component", "sites")),
+                ("refusing_capacitors".to_owned(), pairs(&self.refusing, "component", "sites")),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+}
+
+/// `DecouplerSites` of `board` at its poses (no routing). Empty when the
+/// board has no ball grid or no movable decoupling capacitor.
+pub fn decoupler_sites(board: &PhysicalBoard) -> Result<DecouplerSites> {
+    let mut fixed: IndexSet<String> = board
+        .placement_rules
+        .iter()
+        .filter(|rule| rule.fixed_position.is_some())
+        .map(|rule| rule.reference.clone())
+        .collect();
+    fixed.extend(board.rigid_clusters.iter().flat_map(|c| c.members.iter().map(|m| m.reference.clone())));
+    fixed.extend(board.via_in_pad_rules.iter().filter(|r| r.rows.is_some()).map(|r| r.pad.component.clone()));
+    let frame = copper_drc::macros::materialize_hard_macros(copper_pcb::hard_macros::macro_source(board.clone())?)?;
+    let movable = movable_capacitors(&frame, &fixed);
+    let mut result = DecouplerSites { movable: movable.len(), sited_without: Vec::new(), refusing: Vec::new() };
+    if movable.is_empty() {
+        return Ok(result);
+    }
+    let band_rings = crate::escape_plan::EscapePlanOptions::default().lattice_band_rings;
+    let (_, plan) = crate::flow::plan_board_lattices_without(board, None, band_rings, &movable)?;
+    result.sited_without = plan
+        .lattices
+        .iter()
+        .map(|package| (package.component.clone(), package.sites.len() + package.pair_sites.len()))
+        .collect();
+    let needed = NeededSites::new(&plan);
+    if needed.is_empty() {
+        return Ok(result);
+    }
+    let index = RoutingClearanceIndex::new(&frame)?;
+    let nets = PadNets::new(&frame);
+    let poses = placement_map(&frame);
+    for reference in &movable {
+        let refused = needed.refused(&index, &nets, &poses[reference])?;
+        if refused != 0 {
+            result.refusing.push((reference.clone(), refused));
+        }
+    }
+    result.refusing.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(result)
+}
+
+/// Capacitor poses that put a pad, or the body origin, on a lattice point of
+/// the target's ball grid within `LATTICE_WINDOW` pitches of the target ball:
+/// a ball position (the point farthest from the cell-centre via sites) or a
+/// cell centre (clear where the plan leaves the cell and its neighbours
+/// free, as in the central cross). The ranking keeps the ones that refuse no
+/// needed site, or the fewest.
+fn lattice_aligned_poses(
+    board: &PhysicalBoard,
+    scene: &Scene,
+    needed: &NeededSites,
+    link: &DecouplingLink,
+    target: &Placement,
+    current: &Placement,
+    sides: &[BoardSide],
+) -> Result<Vec<Placement>> {
+    let Some(&(_, pitch)) = needed.packages.iter().find(|(component, _)| *component == target.reference) else {
+        return Ok(Vec::new());
+    };
+    let Some(ball) = board.footprints[&target.footprint].pads.iter().find(|pad| pad.number == link.target.pad) else {
+        return Ok(Vec::new());
+    };
+    // Ball positions at even half-pitch indices on both axes, cell centres at
+    // odd ones; mixed indices (between two sites) are left out.
+    let half = pitch.div_euclid(2);
+    let mut points = Vec::new();
+    for dy in -2 * LATTICE_WINDOW..=2 * LATTICE_WINDOW {
+        for dx in -2 * LATTICE_WINDOW..=2 * LATTICE_WINDOW {
+            if (dx + dy) % 2 != 0 {
+                continue;
+            }
+            let local = Point::new(ball.position.x_nm + dx * half, ball.position.y_nm + dy * half);
+            points.push(copper_pcb::transform::transformed_local_point(target, local));
+        }
+    }
+    let pads: Vec<&str> = board.footprints[&current.footprint].pads.iter().map(|pad| pad.number.as_str()).collect();
+    let mut poses = Vec::new();
+    for &side in sides {
+        for angle in scene.allowed_orientations(&current.reference) {
+            let origin = Placement { position: Point::new(0, 0), rotation_degrees: angle, side, ..current.clone() };
+            let mut offsets = vec![Point::new(0, 0)];
+            for pad in &pads {
+                offsets.push(transformed_pad_position(board, &origin, pad)?);
+            }
+            offsets.dedup();
+            for point in &points {
+                for offset in &offsets {
+                    poses.push(Placement {
+                        position: Point::new(point.x_nm - offset.x_nm, point.y_nm - offset.y_nm),
+                        ..origin.clone()
+                    });
+                }
+            }
+        }
+    }
+    Ok(poses)
+}
 
 fn superset(larger: &IndexSet<DecouplingLink>, smaller: &IndexSet<DecouplingLink>) -> bool {
     smaller.iter().all(|link| larger.contains(link))
@@ -405,7 +588,11 @@ fn superset(larger: &IndexSet<DecouplingLink>, smaller: &IndexSet<DecouplingLink
 /// `improve_decoupling_placement`: bounded legal pad-relative relocation after
 /// ordinary placement refinement.
 ///
-/// Same side and a legal direct surface path win, then pad-centre distance.
+/// A pose that leaves every ball-grid via site the balls need (planned with
+/// the movable capacitors left out) legal wins first; where none can, the
+/// fewest such sites refused. A current pose that refuses one is searched
+/// again, with poses on the target grid's ball positions added.
+/// Then same side and a legal direct surface path win, then pad-centre distance.
 /// Opposite-surface poses require fresh complete supply and component-return
 /// joins. The search radius derives from the two footprints, not an electrical
 /// maximum-distance requirement. Fixed, attached, macro and required-array
@@ -443,6 +630,9 @@ pub fn improve_decoupling_placement(
     let frame = {
         let mut frame = board.clone();
         frame.placements = poses.values().cloned().collect();
+        // A capacitor pad on a pair's dogbone via site seals that pair in.
+        let halos = crate::pair_vias::pair_field_halos(&frame, true)?;
+        frame.copper_keepouts.extend(halos);
         copper_drc::macros::materialize_hard_macros(frame)?
     };
     if options.decoupling_placement_trials == 0
@@ -455,6 +645,18 @@ pub fn improve_decoupling_placement(
     if let Some(progress) = progress.as_mut() {
         progress("decoupler_baseline");
     }
+    // Sites before decoupling parts (E14b): the via sites the ball grids need
+    // with every movable SMD capacitor left out. A pose that refuses none of
+    // them keeps that assignment feasible; refusals lead the pose ranking.
+    let movable = movable_capacitors(&frame, &fixed);
+    let needed = {
+        let mut posed = board.clone();
+        posed.placements = board.placements.iter().map(|p| poses[&p.reference].clone()).collect();
+        needed_sites(&posed, &movable)?
+    };
+    let site_index = RoutingClearanceIndex::new(&frame)?;
+    let pad_nets = PadNets::new(&frame);
+    let refusals = |pose: &Placement| needed.refused(&site_index, &pad_nets, pose);
     let reservation = route_decouplers(&frame, None, None, None, reborrow(&mut progress))?;
     let baseline_nets: IndexSet<String> = board.decoupling_links.iter().map(|l| l.net.clone()).collect();
     let (mut witnesses, mut via_witnesses) = (WitnessPaths::new(), WitnessVias::new());
@@ -542,6 +744,7 @@ pub fn improve_decoupling_placement(
                 end_on = (ax * dx + ay * dy <= 0, (ax * dy - ay * dx).abs());
             }
             Ok((
+                refusals(pose)?,
                 pose.side != target.side,
                 outside,
                 dx * dx + dy * dy,
@@ -574,7 +777,7 @@ pub fn improve_decoupling_placement(
             if !routing_layers(board, &link.net, routing_rule).contains(&layer) {
                 return Ok(None);
             }
-            let mut scratch = reserved.clone();
+            let mut scratch = crate::counted_copy(&reserved);
             scratch.placements = board
                 .placements
                 .iter()
@@ -627,7 +830,7 @@ pub fn improve_decoupling_placement(
                         return Ok(None);
                     };
                     let created: Vec<TrackSegment> = path.into_iter().filter(|t| !scratch.tracks.contains(t)).collect();
-                    let mut trial = scratch.clone();
+                    let mut trial = crate::counted_copy(&scratch);
                     trial.tracks.extend(created.iter().cloned());
                     (trial, created, Vec::new())
                 }
@@ -657,6 +860,16 @@ pub fn improve_decoupling_placement(
             }))
         };
         let current_access = direct_access(&current, &verified)?.is_some();
+        // A pose refusing a needed via site, or one without access, may also
+        // move onto the target grid's ball positions (clear of the sites).
+        if !needed.is_empty() && (!current_access || refusals(&current)? != 0) {
+            let mut known: IndexSet<(BoardSide, String, i64, i64)> = candidates.iter().map(pose_key).collect();
+            for pose in lattice_aligned_poses(board, &scene, &needed, link, &target, &current, &sides)? {
+                if known.insert(pose_key(&pose)) {
+                    candidates.push(pose);
+                }
+            }
+        }
         let others: Poses =
             poses.iter().filter(|(r, _)| *r != reference).map(|(r, p)| (r.clone(), p.clone())).collect();
         let mut ranked = Vec::with_capacity(candidates.len());
@@ -677,6 +890,8 @@ pub fn improve_decoupling_placement(
                     interleaved.extend(domain.pop_front());
                 }
             }
+            // Refused needed sites still lead: interleave within equal counts.
+            interleaved.sort_by_key(|(rank, _)| rank.0);
             ranked = interleaved;
         }
         let current_rank = rank(&current)?;
@@ -748,3 +963,7 @@ pub fn improve_decoupling_placement(
     }
     Ok((poses, moved))
 }
+
+#[cfg(test)]
+#[path = "decoupling_lattice_tests.rs"]
+mod lattice_tests;

@@ -1,6 +1,6 @@
 //! Help for the commands that review a routing or layout run.
 
-use super::{Command, Group, Opt};
+use super::{Action, Command, Group, Opt};
 
 pub const COMMANDS: &[Command] = &[
     Command {
@@ -100,7 +100,18 @@ pub const COMMANDS: &[Command] = &[
         group: Group::Review,
         summary: "inspect copperscript.state files (routing checkpoints and saved solver inputs)",
         options: &[],
-        actions: &[],
+        actions: &[
+            Action { name: "show", summary: "print the file's kind, metadata and value summary as JSON", options: &[] },
+            Action {
+                name: "escape",
+                summary: "escape diagnostics and via-site lattice of a checkpoint's board, without routing",
+                options: &[Opt {
+                    flag: "--json",
+                    help: "print both reports as one JSON object (the text lists the ten largest site blockers \
+                           and the first ten unsited balls per package)",
+                }],
+            },
+        ],
     },
     Command {
         name: "replay-unified",

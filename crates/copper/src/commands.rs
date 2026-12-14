@@ -82,6 +82,17 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     // index (both in copper-route); plan-layout and the editor reach them
     // through copper-place alone.
     copper_route::install_hooks();
+    // A project's own fabricator files (`fabs/*.json` beside a board) add fabrication profiles and stack-ups.
+    for board in args.iter().filter(|argument| argument.ends_with(".copper")) {
+        if let Some(directory) =
+            copper_lang::paths::resolve(std::path::Path::new(&crate::pypath::display(board))).parent()
+        {
+            copper_lang::fab::load_project(directory);
+        }
+    }
+    for line in copper_lang::fab::project_errors() {
+        let _ = writeln!(err, "copper: warning: fab file ignored: {line}");
+    }
     let Some(command) = args.first() else {
         let _ = writeln!(err, "{USAGE}\ncopper: error: the following arguments are required: command");
         return 2;

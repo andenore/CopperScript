@@ -331,6 +331,7 @@ pub fn explicit_copper_contacts(
 
 /// `explicit_copper_connectivity`: the exact explicit copper graph.
 pub fn explicit_copper_connectivity(board: &PhysicalBoard, candidate: Candidate) -> Result<Connectivity> {
+    let _counted = crate::work_counters::timed(crate::work_counters::Counter::Connectivity);
     let (objects, pad_nodes, internal) = explicit_copper_contacts(board, candidate)?;
     Ok(Connectivity { roots: copper_contact_roots(&objects, &internal)?, pad_nodes, internal_connections: internal })
 }

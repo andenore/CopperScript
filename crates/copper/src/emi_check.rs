@@ -1,4 +1,4 @@
-//! `copper emi-check BOARD [--locked] [--offline] [--layers {2,4,6}]
+//! `copper emi-check BOARD [--locked] [--offline] [--layers COUNT]
 //! [--fab-profile PROFILE] [--footprint-root DIR]... [--allow-proxy-footprints] [--run RUN [--write]]
 //! [--plot-spectrum OUT.svg] [--plot-field OUT.svg [--field-height MM]] [--plot-impedance OUT.svg]
 //! [--plot-current OUT.svg] [--plot-summary OUT.svg]
@@ -24,8 +24,8 @@ use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::option_parser::{self, flag, value};
 use crate::pypath;
 
-const USAGE: &str = "usage: copper emi-check [-h] [--locked] [--offline] [--layers {2,4,6}] \
-[--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--footprint-root FOOTPRINT_ROOT] \
+const USAGE: &str = "usage: copper emi-check [-h] [--locked] [--offline] [--layers COUNT] \
+[--fab-profile PROFILE] [--footprint-root FOOTPRINT_ROOT] \
 [--allow-proxy-footprints] [--run RUN [--write]] [--plot-spectrum PLOT_SPECTRUM] [--plot-field PLOT_FIELD] [--field-height FIELD_HEIGHT] [--plot-impedance PLOT_IMPEDANCE] [--plot-current PLOT_CURRENT] [--plot-summary PLOT_SUMMARY] \n[--fullwave] [--fullwave-fidelity {coarse,fine}] [--fullwave-budget SECONDS] [--fullwave-margin MM] [--fullwave-capacitor-height MM] [--fullwave-source-height MM] [--fullwave-single-mesh] [--fullwave-zone-outline] \n[--extract] [--extract-budget FILAMENTS] [--extract-margin MM] [--extract-cell MM] [--extract-width-cells N] [--extract-single-mesh] [--extract-no-switch-bar] [--extract-ideal-capacitors] [--extract-reference] [--verbose] [--json] board";
 
 fn not_implemented(err: &mut dyn Write, what: &str) -> u8 {
@@ -90,15 +90,18 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers").map(str::trim) {
         None => None,
         Some(text) => match text.parse::<i64>() {
-            Ok(value) if [2, 4, 6].contains(&value) => Some(value),
+            Ok(value) if copper_pcb::configuration::supported_layer_count(value) => Some(value),
             Ok(value) => {
-                return usage_error(err, &format!("argument --layers: invalid choice: {value} (choose from 2, 4, 6)"));
+                return usage_error(
+                    err,
+                    &format!("argument --layers: invalid choice: {value} (choose an even count from 2 to 32)"),
+                );
             }
             Err(_) => return usage_error(err, &format!("argument --layers: invalid int value: '{text}'")),
         },
     };
     let profile = parsed.value("--fab-profile").unwrap_or("generic");
-    if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&profile) {
+    if !copper_lang::fab::is_profile(profile) {
         return usage_error(err, &format!("argument --fab-profile: invalid choice: '{profile}'"));
     }
     let board = match parsed.positionals.as_slice() {

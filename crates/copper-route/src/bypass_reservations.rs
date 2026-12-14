@@ -36,7 +36,7 @@ impl BypassReservation {
         vias: &[Via],
         witnesses: &[DecouplingCrossLayerWitness],
     ) -> Self {
-        let mut board = frame.clone();
+        let mut board = crate::counted_copy(frame);
         board.tracks.extend(tracks.iter().cloned());
         board.vias.extend(vias.iter().cloned());
         BypassReservation {

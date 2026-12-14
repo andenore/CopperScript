@@ -34,6 +34,7 @@ pub fn verified_bypass_links(
     mut witness_vias: Option<&mut WitnessVias>,
     admitted_witnesses: &[DecouplingCrossLayerWitness],
 ) -> Result<IndexSet<DecouplingLink>> {
+    let _counted = copper_drc::work_counters::timed(copper_drc::work_counters::Counter::BypassLinks);
     if let Some(paths) = witness_paths.as_deref_mut() {
         paths.clear();
     }

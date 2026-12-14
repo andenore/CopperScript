@@ -3,7 +3,8 @@
 
 use indexmap::{IndexMap, IndexSet};
 
-use copper_pcb::board::PhysicalBoard;
+use copper_pcb::board::{PhysicalBoard, Placement};
+use copper_pcb::transform::transformed_local_point;
 use copper_physical::Point;
 use copper_physical::footprint::{PadKind, PadShape};
 use copper_physical::pyfloat::round_int;
@@ -88,6 +89,40 @@ impl BallGrid {
             None
         }
     }
+
+    /// Whether a via may stand at board `site` beside this grid placed at
+    /// `placement`: anywhere further than one pitch outside the outermost ball
+    /// rows, and only on a cell centre nearer, so every ball line keeps its channel.
+    pub fn admits_via_site(&self, placement: &Placement, site: Point) -> bool {
+        let place =
+            |x: i64, y: i64| transformed_local_point(placement, Point::new(self.xs_nm[0] + x, self.ys_nm[0] + y));
+        let origin = place(0, 0);
+        let pitch = self.pitch_nm as f64;
+        // The site's lattice coordinate, in pitches, along one placed grid axis.
+        let along = |axis: Point| {
+            let (ax, ay) = ((axis.x_nm - origin.x_nm) as f64, (axis.y_nm - origin.y_nm) as f64);
+            ((site.x_nm - origin.x_nm) as f64 * ax + (site.y_nm - origin.y_nm) as f64 * ay) / (pitch * pitch)
+        };
+        let (column, row) = (along(place(self.pitch_nm, 0)), along(place(0, self.pitch_nm)));
+        let slack = self.tolerance_nm as f64 / pitch;
+        let (last_column, last_row) = ((self.xs_nm.len() - 1) as f64, (self.ys_nm.len() - 1) as f64);
+        // The lattice binds one pitch beyond the outermost rows too, where the ball lines leave the field.
+        let margin = 1.0 + slack;
+        if column < -margin || row < -margin || column > last_column + margin || row > last_row + margin {
+            return true;
+        }
+        let centred = |t: f64| ((t - 0.5) - (t - 0.5).round()).abs() <= slack;
+        centred(column) && centred(row)
+    }
+}
+
+/// Every ball grid of the board with its placement.
+pub fn placed_ball_grids(board: &PhysicalBoard) -> Vec<(&Placement, BallGrid)> {
+    board
+        .placements
+        .iter()
+        .filter_map(|pose| ball_grid(board, &pose.reference).ok().flatten().map(|grid| (pose, grid)))
+        .collect()
 }
 
 /// `ball_grid` with its default tolerance (2 um) and density (0.5).

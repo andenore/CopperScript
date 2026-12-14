@@ -15,7 +15,7 @@ mod route;
 
 /// One option: how it is spelled (with its metavariable) and what it does.
 pub struct Opt {
-    /// `-o, --output OUTPUT`, `--layers {2,4,6}`, `--locked`.
+    /// `-o, --output OUTPUT`, `--layers COUNT`, `--locked`.
     pub flag: &'static str,
     /// One or two sentences; defaults as `(default: 5)`.
     pub help: &'static str,

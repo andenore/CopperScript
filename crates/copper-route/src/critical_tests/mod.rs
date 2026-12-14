@@ -19,6 +19,7 @@ mod pair_budget_escalation;
 mod pair_collinear_fork;
 mod pair_converging_ports;
 mod pair_departure;
+mod pair_field_dogbones;
 mod pair_hybrid_contact_anchor;
 mod pair_joint_supports;
 mod pair_lateral_ports;

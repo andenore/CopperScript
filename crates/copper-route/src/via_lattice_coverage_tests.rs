@@ -181,7 +181,11 @@ fn rule_and_coupled_launch_exclusions_are_explicit_pending_requirements() {
     let mut pair = scene::rule("N15");
     pair.kind = RouteKind::Differential;
     pair.differential_partner = Some("N16".to_owned());
-    cases.push((pair, "coupled launch qualification unsupported"));
+    // A pair is sited with its partner (E14c); N16 has no ball here.
+    cases.push((pair, "coupled partner has no plannable ball in this grid"));
+    let mut unpaired = scene::rule("N15");
+    unpaired.kind = RouteKind::Differential;
+    cases.push((unpaired, "coupled launch qualification unsupported"));
     let mut returning = scene::rule("N15");
     returning.kind = RouteKind::Clock;
     returning.require_return_vias = true;
@@ -342,4 +346,173 @@ fn allocated_site_ranges_locate_exact_rule_qualified_breakout_pieces_and_barrel(
     let before = scene::drc_codes(&board);
     let after = scene::drc_codes(&result.board);
     assert!(after.is_subset(&before), "new geometry findings: {:?}", after.difference(&before).collect::<Vec<_>>());
+}
+
+// Located site diagnostics (E14a). Ball 15 sits at (11.6, 11.6) mm; its four
+// candidate sites are the cell centres 0.4 mm away on both axes.
+
+fn pending_rejections<'a>(result: &'a LatticeResult, pad: &str) -> &'a [CellRejection] {
+    let ball = coverage(result, pad);
+    assert!(matches!(ball.status, BallSiteStatus::Pending(_)), "{pad}: {:?}", ball.status);
+    &ball.rejections
+}
+
+/// A square keep-out of vias only, 0.2 mm wide, around `(x, y)` mm.
+fn via_keepout(id: &str, x: f64, y: f64) -> copper_physical::CopperKeepout {
+    let mut region =
+        scene::keepout(id, &[CopperLayer::Front, CopperLayer::Back], scene::rect(x - 0.1, y - 0.1, x + 0.1, y + 0.1));
+    region.block_tracks = false;
+    region
+}
+
+#[test]
+fn a_foreign_back_side_pad_over_the_cells_is_named_for_each_refused_cell() {
+    let mut board = inner_board(&[15]);
+    scene::add_footprint(
+        &mut board,
+        scene::footprint("cap", vec![scene::pad("1", Point::new(0, 0), scene::size(1.2, 1.2))], scene::size(1.2, 1.2)),
+    );
+    let mut cap = scene::place("C", "cap", scene::mm(11.6, 11.6));
+    cap.side = copper_physical::BoardSide::Back;
+    board.placements.push(cap);
+    board.nets.push(scene::net("CAP", &[("C", "1")]));
+    let result = plan(&board, None);
+    assert_pending(&result, "15", "no legal site");
+    let rejections = pending_rejections(&result, "15");
+    assert_eq!(rejections.len(), 4);
+    let named = SiteBlocker::Pad { pad: scene::pad_ref("C", "1"), net: "CAP".to_owned() };
+    for rejection in rejections {
+        assert_eq!(rejection.reason, CellRefusal::ViaBlocked);
+        assert_eq!(rejection.blockers, std::slice::from_ref(&named));
+    }
+    // The preferred (outward) cell comes first.
+    assert_eq!(rejections[0].cell, (1, 1));
+    assert_eq!(rejections[0].site, scene::mm(11.2, 11.2));
+    let summary = &result.lattices[0].site_blockers;
+    assert_eq!(summary.len(), 1);
+    assert_eq!((summary[0].name.as_str(), summary[0].kind), ("C", "component"));
+    assert_eq!((summary[0].cells, summary[0].balls, summary[0].footprint.as_deref()), (4, 1, Some("cap")));
+    let report = result.lattices[0].report();
+    let ball = report.get("coverage").and_then(|items| items.as_array()).unwrap()[0].clone();
+    let first = &ball.get("rejections").and_then(|items| items.as_array()).unwrap()[0];
+    assert_eq!(first.get("reason"), Some(&Value::from("via_blocked")));
+    assert_eq!(
+        first.get("blockers").and_then(|items| items.as_array()).unwrap()[0].get("name"),
+        Some(&Value::from("C.1"))
+    );
+    let entry = &report.get("site_blockers").and_then(|items| items.as_array()).unwrap()[0];
+    assert_eq!(entry.get("cells"), Some(&Value::from(4i64)));
+}
+
+#[test]
+fn an_existing_via_on_a_site_is_via_present() {
+    let mut board = inner_board(&[15]);
+    for (x, y) in [(11.2, 11.2), (12.0, 11.2), (11.2, 12.0), (12.0, 12.0)] {
+        board.vias.push(scene::via("X", scene::mm(x, y), 450_000, 200_000));
+    }
+    let result = plan(&board, None);
+    assert_pending(&result, "15", "no legal site");
+    for rejection in pending_rejections(&result, "15") {
+        assert_eq!(rejection.reason, CellRefusal::ViaPresent);
+        let at = (rejection.site.x_nm, rejection.site.y_nm);
+        assert_eq!(rejection.blockers, [SiteBlocker::Via { net: "X".to_owned(), at }]);
+    }
+    let summary = &result.lattices[0].site_blockers;
+    assert_eq!((summary[0].name.as_str(), summary[0].kind, summary[0].cells), ("via X", "via", 4));
+}
+
+#[test]
+fn a_corner_signal_ball_refuses_the_outside_cells_and_names_the_keepout_on_the_inside_one() {
+    let mut board = inner_board(&[1]);
+    board.copper_keepouts.push(via_keepout("corner sites", 10.4, 10.4));
+    // No surface hint for ball 1: it needs a site although it is on the outer ring.
+    let result = plan(&board, Some(&IndexSet::new()));
+    assert_pending(&result, "1", "no legal site");
+    let rejections = pending_rejections(&result, "1");
+    let reasons: Vec<_> = rejections.iter().map(|rejection| (rejection.cell, rejection.reason)).collect();
+    assert_eq!(
+        reasons,
+        [
+            ((-1, -1), CellRefusal::SignalOutsideArray),
+            ((-1, 0), CellRefusal::SignalOutsideArray),
+            ((0, -1), CellRefusal::SignalOutsideArray),
+            ((0, 0), CellRefusal::ViaBlocked),
+        ]
+    );
+    assert!(rejections[..3].iter().all(|rejection| rejection.blockers.is_empty()));
+    assert_eq!(rejections[3].blockers, [SiteBlocker::Keepout { id: "corner sites".to_owned() }]);
+    let summary = &result.lattices[0].site_blockers;
+    assert_eq!((summary[0].name.as_str(), summary[0].kind), ("keep-out corner sites", "keepout"));
+}
+
+#[test]
+fn a_ball_that_lost_its_cells_in_the_assignment_names_the_balls_that_hold_them() {
+    let mut board = inner_board(&[15, 16]);
+    // Leave cell (2, 2) at (12.0, 12.0) the only site either ball can use.
+    for (n, (x, y)) in [(11.2, 11.2), (11.2, 12.0), (12.0, 11.2), (12.8, 11.2), (12.8, 12.0)].into_iter().enumerate() {
+        board.copper_keepouts.push(via_keepout(&format!("k{n}"), x, y));
+    }
+    let result = plan(&board, None);
+    let package = &result.lattices[0];
+    assert_eq!(package.sites.len(), 1);
+    assert_eq!(package.sites[0].cell, (2, 2));
+    let winner = package.sites[0].pad.clone();
+    let loser = if winner.pad == "15" { "16" } else { "15" };
+    assert_pending(&result, loser, "sites taken");
+    let rejections = pending_rejections(&result, loser);
+    assert_eq!(rejections.len(), 4);
+    let taken: Vec<_> = rejections.iter().filter(|rejection| rejection.reason == CellRefusal::SiteTaken).collect();
+    assert_eq!(taken.len(), 1);
+    assert_eq!(taken[0].cell, (2, 2));
+    assert_eq!(taken[0].blockers, [SiteBlocker::Ball { pad: winner.clone() }]);
+    assert!(rejections.iter().filter(|rejection| rejection.reason != CellRefusal::SiteTaken).all(|rejection| {
+        rejection.reason == CellRefusal::ViaBlocked
+            && matches!(rejection.blockers.as_slice(), [SiteBlocker::Keepout { .. }])
+    }));
+    assert!(coverage(&result, &winner.pad).rejections.is_empty(), "a sited ball keeps no records");
+    let summary = &package.site_blockers;
+    assert_eq!(summary[0].name, "balls of U");
+    assert_eq!((summary[0].kind, summary[0].cells, summary[0].balls), ("ball", 1, 1));
+}
+
+#[test]
+fn site_blockers_sort_by_cells_then_name_and_skip_sited_balls() {
+    let board = inner_board(&[15, 16, 21]);
+    let refusal = |cell: (i64, i64), blockers: Vec<SiteBlocker>| CellRejection {
+        cell,
+        site: Point::new(0, 0),
+        reason: CellRefusal::ViaBlocked,
+        blockers,
+    };
+    let pad = |component: &str, number: &str| SiteBlocker::Pad {
+        pad: scene::pad_ref(component, number),
+        net: "N".to_owned(),
+    };
+    let keepout = || SiteBlocker::Keepout { id: "K".to_owned() };
+    let ball = |pad: &str, status: BallSiteStatus, rejections: Vec<CellRejection>| BallCoverage {
+        pad: scene::pad_ref("U", pad),
+        net: format!("N{pad}"),
+        ring: 2,
+        mandatory_inner: true,
+        pending_plane_layers: Vec::new(),
+        status,
+        rejections,
+    };
+    let pending = || BallSiteStatus::Pending("no legal site".to_owned());
+    let coverage = vec![
+        ball(
+            "15",
+            pending(),
+            vec![refusal((1, 1), vec![pad("J", "1"), keepout()]), refusal((1, 2), vec![pad("J", "2")])],
+        ),
+        ball("16", pending(), vec![refusal((3, 1), vec![pad("J", "1"), keepout()]), refusal((1, 1), vec![keepout()])]),
+        ball("21", pending(), vec![refusal((2, 3), vec![pad("U", "22")])]),
+        // Records on a sited ball never count.
+        ball("22", BallSiteStatus::Allocated, vec![refusal((4, 4), vec![pad("U", "23"), pad("U", "24")])]),
+    ];
+    let summary = site_blockers(&board, &coverage);
+    let rows: Vec<_> = summary.iter().map(|row| (row.name.as_str(), row.cells, row.balls)).collect();
+    assert_eq!(rows, [("J", 3, 2), ("keep-out K", 2, 2), ("U", 1, 1)]);
+    assert_eq!(summary[0].footprint.as_deref(), Some("far"));
+    assert_eq!(summary[1].footprint, None);
 }

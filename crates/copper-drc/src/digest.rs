@@ -1169,6 +1169,7 @@ pub fn json_digest(document: &Json) -> String {
 
 /// `physical_board_digest`.
 pub fn physical_board_digest(board: &PhysicalBoard) -> String {
+    let _counted = crate::work_counters::timed(crate::work_counters::Counter::BoardDigest);
     json_digest(&board_document(board))
 }
 

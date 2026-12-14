@@ -55,7 +55,7 @@ Physical CLI commands and the editor use `copper-pcb::configuration`:
 
 1. An explicit `--layers` must agree with a declared physical stackup.
 2. Without the flag, a declared stackup selects its exact copper layer count.
-3. Without either, choose the smallest supported stack (2, 4 or 6) that
+3. Without either, choose the smallest even stack (2 to 32 layers) that
    accommodates source routing/zone/reference-layer constraints, mechanical
    copper keepouts, source-bound hard macros and the selected fabrication
    profile.
@@ -142,6 +142,9 @@ build {
   `source_build_options`. The compiled JSON holds the block under `build`.
 - The fabrication preset stays separate from the physical stackup. Source
   rules still override preset defaults, and a preset still certifies nothing.
+- A preset is one process of a fabricator file, named `<fab>-<process>`. The
+  files hold the design rules and the named stack-ups, and a project can add
+  its own: see [fabricator files](fab-profiles.md).
 
 Two defaults changed with this slice, so that a plain `copper build
 board.copper` matches what the shared Make recipe used to pass:

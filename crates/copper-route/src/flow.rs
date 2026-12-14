@@ -19,7 +19,6 @@ use copper_physical::Point;
 use copper_physical::pyfloat::{hypot, round_int};
 use copper_place::PlannerOptions;
 
-use crate::bga_fanout::plan_bga_fanouts;
 use crate::congestion_feedback::{FeedbackOutcome, FeedbackState};
 use crate::critical::{
     CriticalNetResult, CriticalRoutingResult, CriticalRoutingStatus, fingerprint as critical_fingerprint,
@@ -354,6 +353,8 @@ struct Lattice {
     vias: Vec<Via>,
     keepouts: Vec<copper_physical::CopperKeepout>,
     packages: Vec<crate::via_lattice::PackageLattice>,
+    /// The field channel assignment of the planned packages (E14e, E15).
+    channels: crate::field_channels::ChannelPlan,
 }
 
 /// Source-level diagnostic candidates, never authority to allocate copper.
@@ -494,6 +495,10 @@ fn retained_escape_policy(
             Some(BallSiteStatus::Allocated) => policy.allocated_inner_sites += 1,
             Some(BallSiteStatus::ExistingSourceLaunch { .. }) => policy.existing_inner_launches += 1,
             Some(BallSiteStatus::Pending(reason)) => policy.pending_inner.push((pad.clone(), reason.clone())),
+            // The pair router makes a pair's escape copper; nothing is retained for it.
+            Some(BallSiteStatus::PairSite { .. }) => {
+                policy.pending_inner.push((pad.clone(), "pair_site_held_for_pair_router".to_owned()))
+            }
             Some(BallSiteStatus::SurfacePolicy) => {
                 policy.pending_inner.push((pad.clone(), "mandatory_inner_surface_policy_unverified".to_owned()))
             }
@@ -522,6 +527,46 @@ fn retained_escape_policy(
     Ok(policy)
 }
 
+/// The via lattices of `board` as the pipeline plans them: on the frame with
+/// the hard macros materialised, two surface rings and `band_rings`. Returns
+/// the frame and the plan; it changes nothing on `board`.
+pub fn plan_board_lattices(
+    board: &PhysicalBoard,
+    surface_balls: Option<&IndexSet<copper_pcb::board::PadReference>>,
+    band_rings: i64,
+) -> Result<(PhysicalBoard, crate::via_lattice::LatticeResult)> {
+    plan_board_lattices_without(board, surface_balls, band_rings, &IndexSet::new())
+}
+
+/// `plan_board_lattices` with the pads of the `deferred` components (known,
+/// SMD only) left out of the obstacles (`plan_via_lattices_without`).
+pub fn plan_board_lattices_without(
+    board: &PhysicalBoard,
+    surface_balls: Option<&IndexSet<copper_pcb::board::PadReference>>,
+    band_rings: i64,
+    deferred: &IndexSet<String>,
+) -> Result<(PhysicalBoard, crate::via_lattice::LatticeResult)> {
+    let frame = copper_drc::macros::materialize_hard_macros(copper_pcb::hard_macros::macro_source(board.clone())?)?;
+    let planned = crate::via_lattice::plan_via_lattices_without(&frame, surface_balls, 2, band_rings, deferred)?;
+    Ok((frame, planned))
+}
+
+/// The `via_lattice` section of the route report: the lattice the pipeline
+/// plans for `board` with `options` (the array-flow surface balls included),
+/// or None when the lattice is off.
+pub fn via_lattice_report(board: &PhysicalBoard, options: &EscapePlanOptions) -> Result<Option<Value>> {
+    if !options.via_lattice {
+        return Ok(None);
+    }
+    let (_, surface_balls) = plan_array_frames(board, Some(options), &mut None)?;
+    let (_, planned) = plan_board_lattices(board, surface_balls.as_ref(), options.lattice_band_rings)?;
+    let channels = crate::field_channels::plan_field_channels(&planned)?;
+    let mut section: copper_json::Object =
+        planned.report().into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
+    section.insert("channels".to_owned(), channels.report());
+    Ok(Some(Value::Object(section)))
+}
+
 /// `_plan_lattice`: ball grids' via sites (escape plan E7), or None. Planned
 /// before escapes, bypasses and critical routes can take the sites: escapes
 /// and bypasses plan with the lattice copper in their frame, critical routing
@@ -533,14 +578,26 @@ fn plan_lattice(
     on_progress: &mut Option<ProgressCallback<'_>>,
 ) -> Result<Option<Lattice>> {
     let Some(options) = escape_plan_options.filter(|options| options.via_lattice) else { return Ok(None) };
-    let frame = copper_drc::macros::materialize_hard_macros(copper_pcb::hard_macros::macro_source(board.clone())?)?;
-    let planned = crate::via_lattice::plan_via_lattices(&frame, surface_balls, 2, options.lattice_band_rings)?;
+    let (frame, planned) = plan_board_lattices(board, surface_balls, options.lattice_band_rings)?;
     emit(on_progress, "via_lattice", "finished", planned.report());
     if planned.vias.is_empty() && planned.lattices.is_empty() {
         return Ok(None);
     }
+    // Each ball's way to the field boundary per layer; pairs get planned paths (E14e, E15).
+    let channels = crate::field_channels::plan_field_channels(&planned)?;
+    emit(
+        on_progress,
+        "field_channels",
+        "finished",
+        vec![
+            ("units", int(channels.packages.iter().map(|package| package.units.len() as i64).sum())),
+            ("with_path", int(channels.packages.iter().map(|package| package.with_path() as i64).sum())),
+            ("pairs", int(channels.packages.iter().map(|package| package.pairs() as i64).sum())),
+            ("pairs_with_path", int(channels.packages.iter().map(|package| package.pairs_with_path() as i64).sum())),
+        ],
+    );
     let keepouts = copper_keepouts(board, &planned.tracks, &planned.vias, "lattice-reserve", Some(&frame));
-    Ok(Some(Lattice { tracks: planned.tracks, vias: planned.vias, keepouts, packages: planned.lattices }))
+    Ok(Some(Lattice { tracks: planned.tracks, vias: planned.vias, keepouts, packages: planned.lattices, channels }))
 }
 
 /// `_plan_array_escapes`: which ball-grid balls escape on the surface.
@@ -984,7 +1041,8 @@ fn route_critical_stage(
             vec![("nets", Value::Array(sorted.iter().map(|n| text(n)).collect()))],
         );
     }
-    let halos = macro_port_halos(board)?;
+    let mut halos = macro_port_halos(board)?;
+    halos.extend(crate::pair_vias::pair_field_halos(board, false)?);
     let mut reserved = match unified_fanout {
         Some(fanout) if unified_options.escapes_first => {
             let mut keepouts = halos.clone();
@@ -1135,8 +1193,22 @@ fn route_critical_stage(
     };
     // A keepout release re-proves held copper against these inputs.
     let retry_base = (reserved.is_some() && bypass_accesses.is_some()).then(|| source.clone());
+    emit(on_progress, "critical_pass", "started", Vec::new());
+    let first_pass = copper_drc::work_counters::Stopwatch::start();
     let mut critical =
         crate::critical::route_critical_nets(source, &placement.global_route, &options, reborrow(on_progress))?;
+    let first_pass_seconds = first_pass.seconds();
+    let first_connected = connected_critical_groups(&critical);
+    emit(
+        on_progress,
+        "critical_pass",
+        "finished",
+        vec![
+            ("groups", int(critical_groups(&critical).count() as i64)),
+            ("connected", int(first_connected.len() as i64)),
+            ("seconds", Value::Float(first_pass_seconds)),
+        ],
+    );
     if let Some(planned) = &reserved {
         observe_reserved_geometry(
             board,
@@ -1184,12 +1256,31 @@ fn route_critical_stage(
                 }
                 let retry_options =
                     crate::critical::CriticalOptions { reserved_accesses: retry_accesses.as_ref(), ..options };
+                emit(on_progress, "critical_retry", "started", Vec::new());
+                let retry_pass = copper_drc::work_counters::Stopwatch::start();
                 let retry = crate::critical::route_critical_nets(
                     retry_source,
                     &placement.global_route,
                     &retry_options,
                     reborrow(on_progress),
                 )?;
+                let retry_seconds = retry_pass.seconds();
+                let retry_connected = connected_critical_groups(&retry);
+                emit(
+                    on_progress,
+                    "critical_retry",
+                    "finished",
+                    vec![
+                        ("groups", int(critical_groups(&retry).count() as i64)),
+                        ("connected", int(retry_connected.len() as i64)),
+                        (
+                            "groups_connected_in_first_pass",
+                            int(critical_groups(&retry).filter(|group| first_connected.contains(*group)).count() as i64),
+                        ),
+                        ("seconds", Value::Float(retry_seconds)),
+                        ("first_pass_seconds", Value::Float(first_pass_seconds)),
+                    ],
+                );
                 let checked = adopt_critical_retry(
                     board,
                     &mut critical,
@@ -1236,6 +1327,21 @@ fn route_critical_stage(
     }
     let sites_as_copper = fixed_prefix.is_some();
     Ok((critical, reserved, held, held_as_copper, sites_as_copper, fixed_prefix))
+}
+
+/// The routed critical groups of a pass: its results less the `<...>` batch
+/// and reservation records.
+fn critical_group_results(result: &CriticalRoutingResult) -> impl Iterator<Item = &CriticalNetResult> {
+    result.nets.iter().filter(|item| !item.nets.iter().any(|net| net.starts_with('<')))
+}
+
+fn critical_groups(result: &CriticalRoutingResult) -> impl Iterator<Item = &Vec<String>> {
+    critical_group_results(result).map(|item| &item.nets)
+}
+
+/// The groups of a pass that connected.
+fn connected_critical_groups(result: &CriticalRoutingResult) -> IndexSet<Vec<String>> {
+    critical_group_results(result).filter(|item| item.connected).map(|item| item.nets.clone()).collect()
 }
 
 /// Ownership is the admitted ordered prefix, including duplicate occurrences.
@@ -1708,7 +1814,8 @@ fn complete_critical_stage(
     }
     if unified_options.bga_fanout {
         emit(on_progress, "bga_fanout", "started", Vec::new());
-        let bga = plan_bga_fanouts(&critical.board, 2, None, array_plans)?;
+        let claims = crate::via_lattice::site_claims();
+        let bga = crate::bga_fanout::plan_bga_fanouts_with(&critical.board, 2, None, array_plans, claims.as_deref())?;
         emit(on_progress, "bga_fanout", "finished", bga.report());
         if let Some(path) = unified_options.save_inputs_path.as_deref().filter(|path| !path.is_empty())
             && (!bga.tracks.is_empty() || !bga.vias.is_empty())
@@ -2257,6 +2364,17 @@ fn route_tail(
     on_progress: &mut Option<ProgressCallback<'_>>,
     on_stage: &mut Option<StageCallback<'_>>,
 ) -> Result<TailResult> {
+    // With a via lattice the pair plan (halos, holds and planned
+    // transitions) takes a planned package's pair sites from it (E14c).
+    let _lattice_pairs = crate::pair_vias::field_plan::use_lattice_pairs(
+        lattice.map(|plan| crate::pair_vias::field_plan::LatticePairs::new(&plan.packages).with_paths(&plan.channels)),
+    );
+    // One fan-out (E14d): inside a planned ball grid every fan-out allocator
+    // takes a ball's via site from the lattice, and no other net takes a
+    // site it holds.
+    let claims = lattice
+        .map(|plan| crate::via_lattice::SiteClaims::new(&placement.board, &plan.packages, &plan.tracks, &plan.vias));
+    let _site_claims = crate::via_lattice::use_site_claims(claims.clone());
     let mut retention_policy =
         retained_escape_policy(&placement.board, tail.unified_options.retain_escape_copper, lattice)?;
     if tail.unified_options.direct && retention_policy.active() {
@@ -2277,6 +2395,10 @@ fn route_tail(
             on_stage,
         )?
     };
+    // The critical stage has routed or given up its nets: their sites hold
+    // no longer. Without a critical stage (direct) they hold on.
+    let finished = critical.nets.iter().flat_map(|result| result.nets.iter());
+    let _site_claims = crate::via_lattice::use_site_claims(claims.map(|claims| claims.released(finished)));
     let (mut critical, mut plane_stitch) = complete_critical_stage(
         &placement.board,
         critical,
@@ -2584,6 +2706,7 @@ fn staged_lattice(board: &PhysicalBoard, plan: &Lattice) -> Result<Lattice> {
             .cloned()
             .collect(),
         packages,
+        channels: plan.channels.clone(),
     })
 }
 

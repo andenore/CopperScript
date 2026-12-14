@@ -17,6 +17,7 @@ pub mod emi_signals;
 pub mod erc;
 mod error;
 pub mod expression;
+pub mod fab;
 pub mod footprints;
 pub mod kicad_schematic;
 mod lexer;

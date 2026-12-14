@@ -27,8 +27,10 @@ compile ─► place ─► global guides ─► escapes and bypass ─► criti
 ```
 
 A run's progress phases follow that order: `placement_global` and
-`global_route`; `ordinary_escapes` and `bypass_reservation`; `critical_group`;
-`bga_fanout`; `ordinary_area` and the `unified_*` phases (setup, iterations,
+`global_route`; `ordinary_escapes` and `bypass_reservation`; `critical_pass`
+with its `critical_group` events, then `critical_retry` when released escape
+reservations route the critical groups again; `bga_fanout`; `ordinary_area`
+and the `unified_*` phases (setup, iterations,
 commit, pour re-check, congestion); `land_closure_native_drc`;
 `placement_feedback`; `final_contacts_native_drc`; `independent_kicad` (the
 plane check); `export`. `--stop-after placement` and `--checkpoint-dir` /
@@ -42,6 +44,49 @@ timings stay out of the report itself, whose digest is recorded in the summary.
 The unified router's `seconds` on its progress events is the time since its
 previous timed event. `copper bench` copies the timings into each board's
 `phases`.
+
+The sidecar's `counters` show where that time goes. Work counters count the
+whole-board operations routing repeats and add up their wall time:
+`clearance_index` (`RoutingClearanceIndex` builds), `physical_drc` (every
+`run_physical_drc`, routing trials included), `explicit_copper_connectivity`,
+`verified_bypass_links`, `materialize_hard_macros`, `board_digest`
+(`physical_board_digest`) and `board_copy` (whole-board copies at the trial
+sites: the `with_copper`/`board_with`/`with_tracks` helpers of decoupling,
+decoupling paths, pair vias, pair search, critical validation and the unified
+router, decoupling-placement trials and bypass reservations; other clones are
+not counted). `counters` has one entry per stage phase, with every
+placement-feedback trial, critical group and unified iteration of that phase
+summed (`unified_iteration` is all iterations), and the run's `total`. The
+shape, with made-up values:
+
+```json
+"counters": {
+  "critical_group": {
+    "board_copy": {"count": 12, "seconds": 0.08},
+    "clearance_index": {"count": 40, "seconds": 2.5},
+    "physical_drc": {"count": 9, "seconds": 1.2},
+    ...
+  },
+  "total": {...}
+}
+```
+
+Each entry has every counter's `count` and `seconds`. Counters are inclusive
+and overlap: a DRC that builds a connectivity graph counts in both, and a stage
+contains its nested stages, as in `timings`. A call made inside an open call of
+the same counter (a wrapper and what it wraps) counts once. Counters are
+per thread: placement seeds on worker threads are not in them. Every counted
+call costs one clock reading pair and the counters never feed a routing
+decision.
+
+Each `critical_group` `finished` (and `retry_finished`) event carries the
+group's wall `seconds` and the `counters` it added, so a group that reports no
+search states but takes minutes shows what it spent them on. A rip-up blocker
+re-routed for a group reports near zero: its work is in that group's entry.
+`critical_pass` and `critical_retry` `finished` events give the groups routed,
+how many connected and the pass's `seconds`; `critical_retry` adds
+`groups_connected_in_first_pass` (groups routed again although the first pass
+had connected them) and `first_pass_seconds`.
 
 - **Fixed copper first.** Hard macros (including library fanout macros),
   required via-in-pad arrays, user-locked copper and source keepouts are
@@ -169,7 +214,11 @@ rerouted; its fixed blocker never becomes a negotiation participant. This covers
 search-raster mismatches without changing the final exact commit or ownership
 checks. The `unified_negotiation` finish event reports the iteration count, the
 best iteration, and whether the run stopped at a stall, deadline, or another
-negotiation limit.
+negotiation limit, plus `failed_set_changed_iteration`, the last iteration
+whose set of failed nets differed from the one before, and
+`seconds_after_failed_set_changed`, the wall time spent after it. A large value
+with an unchanged failed set means the negotiation ran out its budget without
+connecting anything new.
 
 Its 79 options are listed with types and defaults by
 `copper route-board --list-unified-options` and set with

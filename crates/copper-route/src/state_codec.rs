@@ -336,6 +336,37 @@ pub fn physical_board(value: &StateValue) -> Result<PhysicalBoard> {
     Ok(board)
 }
 
+/// The placed board a checkpoint holds: a saved `PhysicalBoard` (a final
+/// board), a dataclass with a `board` field (a placement checkpoint, a
+/// detailed routing result) or a dict with a `board` key (saved critical or
+/// unified inputs). Decoded as `replay-critical` decodes it; any other value
+/// is a caught error.
+pub fn checkpoint_board(value: &StateValue) -> Result<PhysicalBoard> {
+    const BOARD: &str = "pcbir.physical:PhysicalBoard";
+    let is_board = |item: &StateValue| matches!(item, StateValue::Dataclass { name, .. } if name == BOARD);
+    let held = match value {
+        _ if is_board(value) => Some(value),
+        StateValue::Dataclass { fields, .. } | StateValue::Object(fields) => fields.get("board"),
+        StateValue::Map { entries, .. } => entries
+            .iter()
+            .rev()
+            .find(|(key, _)| matches!(key, StateValue::Str(key) if key == "board"))
+            .map(|(_, item)| item),
+        _ => None,
+    };
+    match held {
+        Some(board) if is_board(board) => Ok(copper_pcb::state_codec::board(board)?),
+        _ => {
+            let kind = match value {
+                StateValue::Dataclass { name, .. } => name.clone(),
+                StateValue::Map { .. } => "dict".to_owned(),
+                _ => "value of this kind".to_owned(),
+            };
+            fail(format!("a saved {kind} holds no placed board"))
+        }
+    }
+}
+
 /// The checks of `PhysicalBoard.__post_init__` and `_validate_references`
 /// that a saved board can fail; a board whose remaining checks Python would
 /// run (datum chains, attachment bindings, via-in-pad arrays) is handled by
@@ -528,7 +559,9 @@ fn validate_board(board: &PhysicalBoard) -> Result<()> {
             board.metadata.get("fabrication_profile"),
             board.stackup.copper_layers.len(),
         ) {
-            return fail("filled-capped via-in-pad requires the JLCPCB four-layer or six-layer profile");
+            return fail(
+                "filled-capped via-in-pad requires a fabrication profile that offers filled and capped vias \n                 (such as jlcpcb-four-layer or jlcpcb-six-layer)",
+            );
         }
         if !board
             .zones

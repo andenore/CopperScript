@@ -919,15 +919,22 @@ fn admit_reserved_accesses(
 }
 
 /// `on_progress(event, nets, result)` of `route_critical_nets`, forwarded as
-/// `critical_group` progress events (`progress.critical_progress`).
+/// `critical_group` progress events (`progress.critical_progress`). With the
+/// `since` mark of the group's start, a result event also carries the group's
+/// wall `seconds` and the work `counters` it added (telemetry only).
 pub(crate) fn critical_progress(
     on_progress: &mut Option<ProgressCallback<'_>>,
     event: &str,
     nets: &[String],
     result: Option<&CriticalNetResult>,
+    since: Option<&copper_drc::work_counters::Mark>,
 ) {
     let mut details: Vec<(&'static str, Value)> =
         vec![("nets", Value::Array(nets.iter().map(|net| Value::from(net.as_str())).collect()))];
+    if let (Some(mark), Some(_)) = (since, result) {
+        details.push(("seconds", Value::Float(mark.seconds())));
+        details.push(("counters", mark.tallies().to_value()));
+    }
     if let Some(result) = result {
         details.push(("connected", Value::Bool(result.connected)));
         details.push(("strategy", Value::from(result.strategy.as_str())));
@@ -1162,7 +1169,8 @@ pub fn route_critical_nets(
     let unified = options.unified_options.unwrap_or(&default_unified);
     let mut cohort_candidates: IndexMap<String, Proposal> = IndexMap::new();
     for (job_index, (rule, group)) in jobs.iter().enumerate() {
-        critical_progress(&mut on_progress, "started", group, None);
+        critical_progress(&mut on_progress, "started", group, None, None);
+        let group_mark = copper_drc::work_counters::Mark::now();
         if let Some(graph) = &owner_graph
             && stage_board.tracks.iter().any(|track| track.net == rule.net)
             && group.iter().all(|name| net_by_name.get(name.as_str()).is_some_and(|net| graph.net_connected(net)))
@@ -1190,7 +1198,7 @@ pub fn route_critical_nets(
             result.warnings = budget_warnings(rule, &owned_tracks);
             result_index.insert(group.clone(), results.len());
             results.push(result);
-            critical_progress(&mut on_progress, "finished", group, results.last());
+            critical_progress(&mut on_progress, "finished", group, results.last(), Some(&group_mark));
             continue;
         }
         let mut rerouted: Option<(Vec<String>, CriticalNetResult, Vec<TrackSegment>, Vec<Via>)> = None;
@@ -1210,7 +1218,7 @@ pub fn route_critical_nets(
                 );
                 result_index.insert(group.clone(), results.len());
                 results.push(result);
-                critical_progress(&mut on_progress, "finished", group, results.last());
+                critical_progress(&mut on_progress, "finished", group, results.last(), Some(&group_mark));
                 continue;
             }
             let partner_rule = rules[partner_name.as_str()];
@@ -1459,13 +1467,15 @@ pub fn route_critical_nets(
         tracks.extend(net_tracks.iter().cloned());
         vias.extend(net_vias.iter().cloned());
         committed.push((group.clone(), net_tracks, net_vias));
-        critical_progress(&mut on_progress, "finished", group, results.last());
+        critical_progress(&mut on_progress, "finished", group, results.last(), Some(&group_mark));
         if let Some((blocker, blocker_result, blocker_tracks, blocker_vias)) = &rerouted {
             committed.push((blocker.clone(), blocker_tracks.clone(), blocker_vias.clone()));
             tracks.extend(blocker_tracks.iter().cloned());
             vias.extend(blocker_vias.iter().cloned());
-            critical_progress(&mut on_progress, "started", blocker, None);
-            critical_progress(&mut on_progress, "finished", blocker, Some(blocker_result));
+            // The blocker's re-route ran inside this group's interval.
+            let blocker_mark = copper_drc::work_counters::Mark::now();
+            critical_progress(&mut on_progress, "started", blocker, None, None);
+            critical_progress(&mut on_progress, "finished", blocker, Some(blocker_result), Some(&blocker_mark));
             crate::critical_match::invalidate_rerouted_tuning(&[group.clone(), blocker.clone()], &mut tuning);
         }
         let match_group = group.iter().find_map(|net| match_of.get(net.as_str()).copied());
@@ -1535,7 +1545,8 @@ pub fn route_critical_nets(
             continue;
         }
         let group = group.clone();
-        critical_progress(&mut on_progress, "retry_started", &group, None);
+        critical_progress(&mut on_progress, "retry_started", &group, None, None);
+        let retry_mark = copper_drc::work_counters::Mark::now();
         let (mut candidate, extra_tracks, extra_vias) =
             route_single_exact(&stage_board, rule, global_route, &tracks, &vias, unified)?;
         if candidate.connected {
@@ -1547,7 +1558,7 @@ pub fn route_critical_nets(
         } else {
             retain_failed_exact_retry(&mut results[index], &candidate);
         }
-        critical_progress(&mut on_progress, "retry_finished", &group, Some(&candidate));
+        critical_progress(&mut on_progress, "retry_finished", &group, Some(&candidate), Some(&retry_mark));
     }
     let match_tuning = crate::critical_match::tune_match_groups(
         &stage_board,
@@ -1892,7 +1903,7 @@ fn dedupe(items: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 pub(crate) fn board_with(board: &PhysicalBoard, tracks: &[TrackSegment], vias: &[Via]) -> PhysicalBoard {
-    let mut copy = board.clone();
+    let mut copy = crate::counted_copy(board);
     copy.tracks = tracks.to_vec();
     copy.vias = vias.to_vec();
     copy
@@ -2502,18 +2513,21 @@ fn finish_pair(
         // from two arbitrary distant vias.
         let pitch = crate::pair_vias::transition_spacing(board, first, second) as f64;
         let distinct: IndexSet<&Via> = pair_vias.iter().collect();
-        let valid = via_pairs.iter().all(|(a, b)| {
-            a.net == first.net
+        let mut valid = distinct.len() == pair_vias.len();
+        for (a, b) in via_pairs {
+            let matched = a.net == first.net
                 && b.net == second.net
                 && (a.from_layer, a.to_layer, a.size_nm, a.drill_nm, &a.technology)
-                    == (b.from_layer, b.to_layer, b.size_nm, b.drill_nm, &b.technology)
-                && (copper_physical::pyfloat::hypot(
-                    (a.position.x_nm - b.position.x_nm) as f64,
-                    (a.position.y_nm - b.position.y_nm) as f64,
-                ) - pitch)
-                    .abs()
-                    <= 4.0
-        }) && distinct.len() == pair_vias.len();
+                    == (b.from_layer, b.to_layer, b.size_nm, b.drill_nm, &b.technology);
+            let spaced = (copper_physical::pyfloat::hypot(
+                (a.position.x_nm - b.position.x_nm) as f64,
+                (a.position.y_nm - b.position.y_nm) as f64,
+            ) - pitch)
+                .abs()
+                <= 4.0;
+            // Per-ball dogbones inside a ball grid are matched by construction.
+            valid = valid && matched && (spaced || crate::pair_vias::field_dogbone_pair(board, a, b)?);
+        }
         paired_transitions = if valid { via_pairs.len() as i64 } else { 0 };
         if !valid {
             diagnostics.push("explicit differential transition geometry is not paired".to_owned());
@@ -2664,7 +2678,10 @@ pub(crate) fn route_pair_group(
 ) -> Result<Routed> {
     let (first, second) = if rule.net <= partner_rule.net { (rule, partner_rule) } else { (partner_rule, rule) };
     let mut preparation = PairTerminalPreparation::not_started();
-    let held = board_with(board, tracks, vias);
+    let mut held = board_with(board, tracks, vias);
+    // The planned escapes of the field pairs not routed yet stay free meanwhile.
+    let pending = crate::pair_vias::pending_pair_holds(board, tracks, &first.net)?;
+    held.copper_keepouts.extend(pending.iter().cloned());
     let source_routes = routes;
     // A planned support defers its contacts to a completion of every
     // proposed escape and return; otherwise the terminals are prepared now.
@@ -2835,6 +2852,7 @@ pub(crate) fn route_pair_group(
         )?;
     if !within_budget(&result) && supported && (guided || !protected_ends || proved_ports) {
         let mut search_board = board_with(board, tracks, vias);
+        search_board.copper_keepouts.extend(pending.iter().cloned());
         search_board.tracks.extend(first_branches.iter().cloned());
         search_board.tracks.extend(second_branches.iter().cloned());
         search_board.vias.extend(branch_via_pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]));
@@ -4361,7 +4379,7 @@ mod unified_diagnostic_tests {
             assert_eq!(document.get("unified_search_budget_exhausted"), Some(&Value::Bool(exhausted)));
             assert!(result.diagnostics[0].contains(diagnostic));
             let mut capture = Capture::default();
-            critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result));
+            critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result), None);
             let event = &capture.0[0];
             assert_eq!(event.get("search_states"), Some(&Value::Null));
             assert_eq!(event.get("unified_search_budget_exhausted"), Some(&Value::Bool(exhausted)));
@@ -4407,7 +4425,7 @@ mod unified_diagnostic_tests {
         result.pair_state_limit = Some(42);
         result.pair_budget_exhausted = true;
         let mut capture = Capture::default();
-        critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result));
+        critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result), None);
         let event = &capture.0[0];
         assert_eq!(event.get("search_states"), Some(&Value::from(42i64)));
         assert_eq!(event.get("pair_budget_exhausted"), Some(&Value::Bool(true)));
@@ -4419,5 +4437,35 @@ mod unified_diagnostic_tests {
         assert!(records.iter().all(|record| record.as_str().unwrap().len() == 1024));
         result.search_states = 0;
         assert_eq!(critical_net_document(&result).get("search_states"), Some(&Value::from(0i64)));
+    }
+
+    #[test]
+    fn group_events_report_their_seconds_and_counted_work() {
+        use copper_drc::work_counters::{Counter, Mark, time};
+        let result = CriticalNetResult::new(vec!["A".to_owned()], false, 0, 0, vec![], 0, vec!["blocked".to_owned()]);
+        let mut capture = Capture::default();
+        let mark = Mark::now();
+        critical_progress(&mut Some(&mut capture), "started", &result.nets, None, None);
+        for _ in 0..2 {
+            time(Counter::ClearanceIndex, || ());
+        }
+        time(Counter::PhysicalDrc, || ());
+        critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result), Some(&mark));
+        // A started event and an unmarked result carry no telemetry.
+        critical_progress(&mut Some(&mut capture), "finished", &result.nets, Some(&result), None);
+        assert_eq!(capture.0[0].get("seconds"), None);
+        assert_eq!(capture.0[2].get("counters"), None);
+        let event = &capture.0[1];
+        assert!(matches!(event.get("seconds"), Some(Value::Float(seconds)) if *seconds >= 0.0));
+        let counters = event.get("counters").and_then(Value::as_object).expect("counters");
+        assert_eq!(counters.len(), Counter::ALL.len());
+        let count = |name: &str| counters[name].get("count").cloned();
+        assert_eq!(count("clearance_index"), Some(Value::from(2i64)));
+        assert_eq!(count("physical_drc"), Some(Value::from(1i64)));
+        assert_eq!(count("board_copy"), Some(Value::from(0i64)));
+        assert!(matches!(counters["physical_drc"].get("seconds"), Some(Value::Float(seconds)) if *seconds >= 0.0));
+        // The existing group fields are unchanged.
+        assert_eq!(event.get("connected"), Some(&Value::Bool(false)));
+        assert!(event.get("failure_diagnostics").is_some());
     }
 }

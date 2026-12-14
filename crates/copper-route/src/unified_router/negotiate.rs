@@ -222,6 +222,10 @@ impl Router<'_, '_> {
         let mut retried = false;
         let mut next_iteration = 1;
         let mut termination = "iteration_limit";
+        // Telemetry: the iteration after which the failed set stayed the same.
+        let mut previous_failed: Option<IndexSet<String>> = None;
+        let mut failed_set_changed_iteration = 0;
+        let mut failed_set_changed = copper_drc::work_counters::Stopwatch::start();
         while next_iteration <= options.maximum_iterations {
             if self.expired() {
                 termination = "deadline";
@@ -263,6 +267,11 @@ impl Router<'_, '_> {
                 self.conflict_age.insert(name.clone(), age);
             }
             failed = names.iter().filter(|name| self.routes.get(*name).is_none_or(|r| !r.connected)).cloned().collect();
+            if previous_failed.as_ref() != Some(&failed) {
+                failed_set_changed_iteration = iteration;
+                failed_set_changed = copper_drc::work_counters::Stopwatch::start();
+                previous_failed = Some(failed.clone());
+            }
             // An ordinary path joins one terminal group. Prefer more joins in
             // a partial forest before its copper length; otherwise an empty
             // failed net can displace a useful, longer partial incumbent.
@@ -351,6 +360,8 @@ impl Router<'_, '_> {
                 ("best_iteration", int(best_iteration)),
                 ("iterations_without_improvement", int(iteration - best_iteration)),
                 ("reason", Value::Str(termination.to_owned())),
+                ("failed_set_changed_iteration", int(failed_set_changed_iteration)),
+                ("seconds_after_failed_set_changed", Value::Float(failed_set_changed.seconds())),
             ],
         ));
         let (snapshot, conflicts) = match best_snapshot {

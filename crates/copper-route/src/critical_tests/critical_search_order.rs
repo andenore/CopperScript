@@ -114,7 +114,7 @@ fn ordering_is_in_report_and_progress_telemetry() {
     assert_eq!(first["pair_search_order"], copper_json::Value::from("via_first_internal_lands"));
     assert_eq!(first["pair_state_limit"], copper_json::Value::from(6000i64));
     let mut events = Events(Vec::new());
-    critical_progress(&mut Some(&mut events), "finished", &net.nets, Some(&net));
+    critical_progress(&mut Some(&mut events), "finished", &net.nets, Some(&net), None);
     let details = &events.0[0].2;
     assert!(details.contains(&("pair_search_order", copper_json::Value::from("via_first_internal_lands"))));
     assert!(details.contains(&("pair_state_limit", copper_json::Value::from(6000i64))));

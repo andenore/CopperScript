@@ -45,11 +45,8 @@ pub const COMMANDS: &[Command] = &[
                 flag: "--allow-proxy-footprints",
                 help: "use generated proxy pads instead of resolving footprints (for backend development)",
             },
-            Opt { flag: "--layers {2,4,6}", help: "copper layer count (default: 2)" },
-            Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication rule profile (default: generic)",
-            },
+            Opt { flag: "--layers COUNT", help: "copper layer count (default: 2)" },
+            Opt { flag: "--fab-profile PROFILE", help: "fabrication rule profile (default: generic)" },
             Opt {
                 flag: "--width-mm WIDTH_MM",
                 help: "width of the rectangular outline used when the source has no mechanical block (default: 100.0)",

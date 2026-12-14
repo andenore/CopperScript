@@ -629,6 +629,11 @@ fixed macro/array validation. It does not remove source associations or waive
 package access, source distance, routing, DRC or native-fill checks. The budget
 is part of placement-checkpoint identity and appears in routing work limits.
 
+On a board with ball grids the pass ranks poses first by the ball-grid via
+sites they would make illegal, planned with the movable capacitors left out,
+and adds poses on the grid's ball positions and cell centres for a capacitor
+that refuses one; see [sites before decoupling parts](escape-planning.md#sites-before-decoupling-parts-e14b).
+
 `--placement-refinement-passes` and `--escape-spacing-passes` expose the existing
 optional improvement passes (both default to 2). Zero retains the legalized
 poses without those optimization passes. An explicit seed budget of one with

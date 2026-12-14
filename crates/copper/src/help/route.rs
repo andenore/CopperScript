@@ -11,12 +11,12 @@ const EDIT_MECHANICAL: &[Opt] = &[
     Opt { flag: "--offline", help: "reject remote package cache misses" },
     Opt { flag: "--footprint-root FOOTPRINT_ROOT", help: "extra footprint root for the physical build; may repeat" },
     Opt {
-        flag: "--layers {2,4,6}",
+        flag: "--layers COUNT",
         help: "copper-layer count; default derives from source requirements; must match a declared stackup",
     },
     Opt {
-        flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-        help: "fabrication-rule profile of the physical build (default: fab_profile of the board's build \
+        flag: "--fab-profile PROFILE",
+        help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer of the physical build (default: fab_profile of the board's build \
                block, else generic)",
     },
     Opt { flag: "--placement-templates PLACEMENT_TEMPLATES", help: "apply a placement-template JSON scene" },
@@ -64,12 +64,12 @@ pub const COMMANDS: &[Command] = &[
             },
             // Board and stack-up.
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: fab_profile of the board's build block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: fab_profile of the board's build block, else generic)",
             },
             Opt {
                 flag: "--width-mm MM",
@@ -363,12 +363,12 @@ pub const COMMANDS: &[Command] = &[
                 help: "use generated inspection-only proxy footprints instead of resolving real ones",
             },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: fab_profile of the board's build block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: fab_profile of the board's build block, else generic)",
             },
             Opt { flag: "--candidates CANDIDATES", help: "placement candidates to generate (default: 3)" },
             Opt {
@@ -461,12 +461,12 @@ pub const COMMANDS: &[Command] = &[
                 help: "use generated inspection-only proxy footprints instead of resolving real ones",
             },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: generic)",
             },
             Opt { flag: "--candidates CANDIDATES", help: "placement candidates to generate (default: 3)" },
             Opt {
@@ -593,12 +593,12 @@ pub const COMMANDS: &[Command] = &[
                 help: "extra footprint root for the physical build; may repeat",
             },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile of the physical build (default: fab_profile of the board's build                        block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer of the physical build (default: fab_profile of the board's build                        block, else generic)",
             },
             Opt { flag: "--allow-proxy-footprints", help: "explicit inspection-only proxy geometry" },
         ],
@@ -625,12 +625,12 @@ pub const COMMANDS: &[Command] = &[
             Opt { flag: "--locked", help: "require copper.lock to match every package byte" },
             Opt { flag: "--offline", help: "reject remote package cache misses" },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: fab_profile of the board's build block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: fab_profile of the board's build block, else generic)",
             },
             Opt {
                 flag: "--footprint-root FOOTPRINT_ROOT",
@@ -646,17 +646,17 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "si-check",
         group: Group::Layout,
-        summary: "screen impedance, reference planes, layer groups and length-match groups before routing",
+        summary: "screen impedance, reference planes, layer groups, length-match groups and ball-grid escape before routing",
         options: &[
             Opt { flag: "--locked", help: "require copper.lock to match every package byte" },
             Opt { flag: "--offline", help: "reject remote package cache misses" },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: fab_profile of the board's build block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: fab_profile of the board's build block, else generic)",
             },
             Opt {
                 flag: "--footprint-root FOOTPRINT_ROOT",
@@ -678,12 +678,12 @@ pub const COMMANDS: &[Command] = &[
             Opt { flag: "--locked", help: "require copper.lock to match every package byte" },
             Opt { flag: "--offline", help: "reject remote package cache misses" },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: generic)",
             },
             Opt {
                 flag: "--footprint-root FOOTPRINT_ROOT",
@@ -849,12 +849,12 @@ pub const COMMANDS: &[Command] = &[
             Opt { flag: "--locked", help: "require copper.lock to match every package byte" },
             Opt { flag: "--offline", help: "reject remote package cache misses" },
             Opt {
-                flag: "--layers {2,4,6}",
+                flag: "--layers COUNT",
                 help: "copper-layer count; default derives from source requirements; must match a declared stackup",
             },
             Opt {
-                flag: "--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}",
-                help: "fabrication-rule profile (default: fab_profile of the board's build block, else generic)",
+                flag: "--fab-profile PROFILE",
+                help: "fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer (default: fab_profile of the board's build block, else generic)",
             },
             Opt {
                 flag: "--footprint-root FOOTPRINT_ROOT",

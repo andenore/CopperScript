@@ -805,6 +805,164 @@ mod decoupling_cell_maze {
     }
 }
 
+/// Bypass via sites of a ball-grid land stay on the grid's cell centres
+/// inside the field; other packages keep every site.
+mod decoupling_field_sites {
+    use super::support_planes::decoupling::crosslayer;
+    use super::support_planes::*;
+    use crate::decoupling_paths::{
+        ConnectionWork, ProposalBounds, connections, field_sites, land, propose_crosslayer_decoupling,
+    };
+    use crate::fanout::{FanoutOptions, package_candidates};
+    use crate::package_patterns::ball_grid;
+    use copper_pcb::board::{DecouplingLink, PhysicalBoard, Via};
+    use copper_physical::Point;
+    use copper_physical::footprint::PadShape;
+    use std::ops::ControlFlow;
+
+    /// The `crosslayer` fixture with the chip a 4 x 4 grid of 0.35 mm balls
+    /// at 0.8 mm pitch (S at local (0.4, 0.4), G at (-0.4, -0.4), the others
+    /// on the return net). The capacitor lies beyond S along +x, so a short
+    /// launch along S's ball row ties the cell-centre dogbone on detour and
+    /// wins on length.
+    fn field() -> (PhysicalBoard, DecouplingLink) {
+        let (mut board, link) = crosslayer(false, true);
+        let mut lands = Vec::new();
+        for x in 0..4 {
+            for y in 0..4 {
+                let name = match (x, y) {
+                    (2, 2) => "S".to_owned(),
+                    (1, 1) => "G".to_owned(),
+                    _ => format!("{x}:{y}"),
+                };
+                let at = Point::new(x * 800_000 - 1_200_000, y * 800_000 - 1_200_000);
+                let mut land = pad(&name, at, size(0.35, 0.35));
+                land.shape = PadShape::Circle;
+                lands.push(land);
+            }
+        }
+        let extra: Vec<String> = lands.iter().map(|p| p.number.clone()).filter(|n| n != "S" && n != "G").collect();
+        add_footprint(&mut board, footprint("chip", lands, size(4.0, 4.0)));
+        let target = link.target.component.clone();
+        for net in board.nets.iter_mut().filter(|n| n.name == link.return_net) {
+            net.pads.extend(extra.iter().map(|n| pad_ref(&target, n)));
+        }
+        (board, link)
+    }
+
+    fn admitted(board: &PhysicalBoard, vias: &[Via]) -> bool {
+        let grid = ball_grid(board, "U").unwrap().expect("a ball grid");
+        let pose = board.placements.iter().find(|p| p.reference == "U").unwrap();
+        vias.iter().all(|via| grid.admits_via_site(pose, via.position))
+    }
+
+    #[test]
+    fn grid_admits_cell_centres_near_the_field_and_any_site_beyond() {
+        let (mut board, _) = field();
+        for degrees in [0, 90] {
+            board.placements[0] = place_rotated("U", "chip", mm(8.0, 8.0), degrees);
+            let grid = ball_grid(&board, "U").unwrap().expect("a ball grid");
+            let pose = &board.placements[0];
+            for (x, y, expected) in [
+                (8.8, 8.8, true),  // cell centre
+                (8.0, 8.0, true),  // the middle cell centre
+                (8.5, 8.4, false), // on S's ball row
+                (8.7, 8.7, false), // a short diagonal dogbone
+                (9.2, 8.8, false), // on the outermost ball column
+                (9.4, 8.5, false), // within a pitch outside the outermost column, off the lattice
+                (9.6, 8.8, true),  // the lattice's next centre outside that column
+                (10.5, 8.5, true), // more than a pitch outside
+                (8.5, 5.5, true),  // more than a pitch outside the outermost row
+            ] {
+                assert_eq!(grid.admits_via_site(pose, mm(x, y)), expected, "{degrees} ({x}, {y})");
+            }
+        }
+    }
+
+    #[test]
+    fn ball_grid_launches_use_cell_centres_inside_the_field() {
+        let (board, link) = field();
+        let mut candidates = Vec::new();
+        let work = ConnectionWork::default();
+        let options = FanoutOptions::default();
+        let _ = connections(&board, &link.target, &link.capacitor, &link.net, &options, 8, 64, &work, &mut |board| {
+            candidates.push(board);
+            Ok(if candidates.len() >= 16 { ControlFlow::Break(()) } else { ControlFlow::Continue(()) })
+        })
+        .unwrap();
+        assert!(!candidates.is_empty());
+        for candidate in &candidates {
+            assert!(admitted(&board, &candidate.vias), "{:?}", candidate.vias);
+        }
+        let proposed =
+            propose_crosslayer_decoupling(&board, &link, None, &ProposalBounds::default(), &[], None).unwrap();
+        assert!(proposed.witness.is_some(), "{}", proposed.reason);
+        assert!(!proposed.created_vias.is_empty());
+        assert!(admitted(&board, &proposed.created_vias), "{:?}", proposed.created_vias);
+    }
+
+    /// One fan-out (escape plan E14d): with the lattice's sites in use, the
+    /// capacitor's supply join launches from its ball at the ball's lattice
+    /// site, and no via of the proposal stands on a site another net holds.
+    /// The capacitor is turned so its supply pad (at (12.5, 8.0) mm) faces
+    /// the field: along S's ball row the nearest cell is (8.8, 8.0) mm, the
+    /// lattice gives S the outward diagonal (8.8, 8.8) mm.
+    #[test]
+    fn a_decouplers_cross_layer_join_uses_its_balls_lattice_site() {
+        use crate::via_lattice::{SiteClaims, plan_via_lattices, use_site_claims};
+        let (mut board, link) = field();
+        let capacitor = board.placements.iter_mut().find(|pose| pose.reference == link.capacitor.component).unwrap();
+        capacitor.position = mm(13.0, 8.0);
+        capacitor.rotation_degrees = copper_units::Decimal::from_i64(180);
+        // Every return ball takes a lattice via, so no via budget.
+        for rule in &mut board.net_routing_rules {
+            rule.max_vias = None;
+        }
+        let planned = plan_via_lattices(&board, None, 2, 1).unwrap();
+        let claims = SiteClaims::new(&board, &planned.lattices, &planned.tracks, &planned.vias);
+        let own = claims.site_of(&link.target).expect("the supply ball has a site").via.position;
+        let free = propose_crosslayer_decoupling(&board, &link, None, &ProposalBounds::default(), &[], None).unwrap();
+        assert!(free.witness.is_some(), "{}", free.reason);
+        let supply = |vias: &[Via]| -> Vec<Point> {
+            vias.iter().filter(|via| via.net == link.net).map(|via| via.position).collect()
+        };
+        assert!(!supply(&free.created_vias).contains(&own), "{:?}", free.created_vias);
+        let proposed = {
+            let _claims = use_site_claims(Some(claims.clone()));
+            propose_crosslayer_decoupling(&board, &link, None, &ProposalBounds::default(), &[], None).unwrap()
+        };
+        assert!(proposed.witness.is_some(), "{}", proposed.reason);
+        assert_eq!(supply(&proposed.created_vias), [own]);
+        for via in &proposed.created_vias {
+            assert!(claims.admits_via(None, &via.net, via.position, via.size_nm, via.drill_nm), "{via:?}");
+        }
+        // With the lattice copper on the board the join reuses that via, not
+        // another supply via nearer the capacitor.
+        let mut joined_board = planned.board.clone();
+        let mut nearer = planned.vias.iter().find(|via| via.position == own).unwrap().clone();
+        nearer.position = mm(10.4, 8.0);
+        joined_board.vias.push(nearer.clone());
+        let joined = {
+            let _claims = use_site_claims(Some(claims.clone()));
+            propose_crosslayer_decoupling(&joined_board, &link, None, &ProposalBounds::default(), &[], None).unwrap()
+        };
+        assert!(joined.witness.is_some(), "{}", joined.reason);
+        assert!(supply(&joined.created_vias).is_empty(), "{:?}", joined.created_vias);
+        let touches =
+            |at: Point| joined.created_tracks.iter().any(|t| t.net == link.net && (t.start == at || t.end == at));
+        assert!(touches(own) && !touches(nearer.position), "{:?}", joined.created_tracks);
+    }
+
+    #[test]
+    fn a_board_without_ball_grids_keeps_every_site() {
+        let (board, link) = crosslayer(false, true);
+        let (placement, pad, _) = land(&board, &link.target).expect("target land");
+        let sites = package_candidates(&board, placement, pad, &FanoutOptions::default());
+        assert!(!sites.is_empty());
+        assert_eq!(field_sites(&board, sites.clone()), sites);
+    }
+}
+
 /// `tests/test_via_layer_contacts.py`: a redundant route must not hide a lost
 /// electrical contact on one via layer.
 mod via_layer_contacts {

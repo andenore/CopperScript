@@ -964,10 +964,18 @@ pub struct PhysicalBoard {
 }
 
 /// Whether a declared `via_in_pad` permission (filled and capped through vias in a GND land) can be ordered on
-/// this board: JLCPCB's six-layer process includes it, and its four-layer process sells it as an option.
+/// this board: its fabrication profile's process includes them or sells them as an option (JLCPCB's six-layer
+/// process includes them, its four-layer process sells them).
 pub fn filled_capped_profile(profile: Option<&String>, copper_layers: usize) -> bool {
-    matches!(
-        (profile.map(String::as_str), copper_layers),
-        (Some("jlcpcb-six-layer"), 6) | (Some("jlcpcb-four-layer"), 4)
-    )
+    profile.and_then(|name| copper_lang::fab::profile(name)).is_some_and(|profile| {
+        let process = profile.process();
+        process.filled_capped_vias.is_some() && process.layers == copper_layers as i64
+    })
+}
+
+/// Whether filled and capped through vias are part of this board's process at no extra step.
+pub fn filled_capped_included(profile: Option<&String>, copper_layers: usize) -> bool {
+    profile.and_then(|name| copper_lang::fab::profile(name)).is_some_and(|profile| {
+        profile.includes_filled_capped_vias() && profile.process().layers == copper_layers as i64
+    })
 }

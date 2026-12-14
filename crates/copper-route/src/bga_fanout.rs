@@ -21,6 +21,7 @@ use crate::package_patterns::ball_grid;
 use crate::pair_terminals::macro_owned_pads;
 use crate::pin_escape::checked_access_path;
 use crate::routing_clearance::RoutingClearanceIndex;
+use crate::via_lattice::SiteClaims;
 
 /// `BgaFanoutResult`.
 #[derive(Clone, Debug)]
@@ -32,20 +33,26 @@ pub struct BgaFanoutResult {
     pub fanned: Vec<PadReference>,
     pub blocked: Vec<PadReference>,
     pub surface: Vec<PadReference>,
+    /// Balls whose lattice site another router owns (a pair's): left alone.
+    pub held: Vec<PadReference>,
 }
 
 impl BgaFanoutResult {
     /// `report()`, in keyword order.
     pub fn report(&self) -> Vec<(&'static str, Value)> {
         let count = |n: usize| Value::from(n as i64);
-        vec![
+        let mut fields = vec![
             ("packages", Value::Array(self.packages.iter().map(|p| Value::from(p.as_str())).collect())),
             ("fanned", count(self.fanned.len())),
             ("surface", count(self.surface.len())),
             ("blocked", Value::Array(self.blocked.iter().map(|p| Value::from(p.to_string())).collect())),
             ("new_vias", count(self.vias.len())),
             ("new_tracks", count(self.tracks.len())),
-        ]
+        ];
+        if !self.held.is_empty() {
+            fields.push(("lattice_held", count(self.held.len())));
+        }
+        fields
     }
 
     pub fn report_object(&self) -> Object {
@@ -59,6 +66,22 @@ pub fn plan_bga_fanouts(
     surface_rings: i64,
     stub_width_nm: Option<i64>,
     array_plans: Option<&IndexMap<String, ArrayEscape>>,
+) -> Result<BgaFanoutResult> {
+    plan_bga_fanouts_with(board, surface_rings, stub_width_nm, array_plans, None)
+}
+
+/// `plan_bga_fanouts` inside the via sites of a lattice plan (escape plan
+/// E14d). A ball the lattice gave a site fans out to that site only (its
+/// dogbone, checked again here) and a ball of a pair is the pair router's;
+/// any other ball takes a cell only where `claims` admits a via of its net,
+/// so no via lands on a site the lattice gave another ball or still holds
+/// for a pair. A ball that finds none is reported blocked, as before.
+pub(crate) fn plan_bga_fanouts_with(
+    board: &PhysicalBoard,
+    surface_rings: i64,
+    stub_width_nm: Option<i64>,
+    array_plans: Option<&IndexMap<String, ArrayEscape>>,
+    claims: Option<&SiteClaims>,
 ) -> Result<BgaFanoutResult> {
     let rules: IndexMap<&str, _> = board.net_routing_rules.iter().map(|rule| (rule.net.as_str(), rule)).collect();
     let mut net_of: IndexMap<PadReference, &str> = IndexMap::new();
@@ -83,6 +106,7 @@ pub fn plan_bga_fanouts(
     let mut taken: IndexSet<Point> = board.vias.iter().map(|via| via.position).collect();
     let mut vias: Vec<Via> = Vec::new();
     let (mut packages, mut fanned, mut blocked, mut surface) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut held = Vec::new();
     let mut poses: Vec<_> = board.placements.iter().collect();
     poses.sort_by(|a, b| a.reference.cmp(&b.reference));
     for pose in poses {
@@ -125,6 +149,50 @@ pub fn plan_bga_fanouts(
             if !allowed.iter().any(|layer| *layer != side) && !plane_nets.contains(net) {
                 continue;
             }
+            let launched = connectivity
+                .pad_nodes
+                .get(&reference)
+                .is_some_and(|nodes| nodes.iter().any(|node| copper_roots.contains(&connectivity.roots[node])));
+            if let Some(own) = claims.and_then(|claims| claims.site_of(&reference)) {
+                // The lattice's site and no other (E14d).
+                if launched {
+                    continue;
+                }
+                if own.pair || own.net != net {
+                    held.push(reference);
+                    continue;
+                }
+                let via = &own.via;
+                let mut legal = !taken.contains(&via.position)
+                    && index.can_via(
+                        net,
+                        via.position,
+                        via.size_nm,
+                        via.from_layer,
+                        via.to_layer,
+                        Some(via.drill_nm),
+                        false,
+                        None,
+                    )?;
+                for stub in &own.stubs {
+                    if legal {
+                        legal = index.can_track(net, stub.start, stub.end, stub.width_nm, stub.layer)?;
+                    }
+                }
+                if !legal {
+                    blocked.push(reference);
+                    continue;
+                }
+                for stub in &own.stubs {
+                    index.add_track(stub.clone(), false, None)?;
+                    tracks.push(stub.clone());
+                }
+                index.add_via(via.clone(), false, None)?;
+                taken.insert(via.position);
+                vias.push(via.clone());
+                fanned.push(reference);
+                continue;
+            }
             let ring = depth(land.position);
             let keeps_surface =
                 if plan.is_some() { planned_surface.contains(&reference) } else { ring < surface_rings };
@@ -132,10 +200,6 @@ pub fn plan_bga_fanouts(
                 surface.push(reference);
                 continue;
             }
-            let launched = connectivity
-                .pad_nodes
-                .get(&reference)
-                .is_some_and(|nodes| nodes.iter().any(|node| copper_roots.contains(&connectivity.roots[node])));
             if launched {
                 continue; // Already has a launch (critical route, macro, earlier fanout).
             }
@@ -177,6 +241,7 @@ pub fn plan_bga_fanouts(
                     finish: "standard".to_owned(),
                 };
                 if taken.contains(&site)
+                    || claims.is_some_and(|claims| !claims.admits_via(None, net, site, via_size, via_drill))
                     || !index.can_via(
                         net,
                         site,
@@ -201,6 +266,9 @@ pub fn plan_bga_fanouts(
                         .filter(|path| !path.is_empty())
                 };
                 let Some(stubs) = stubs.filter(|stubs| !stubs.is_empty()) else { continue };
+                if claims.is_some_and(|claims| !claims.admits_path(&stubs)) {
+                    continue;
+                }
                 for stub in stubs {
                     index.add_track(stub.clone(), false, None)?;
                     tracks.push(stub);
@@ -227,10 +295,11 @@ pub fn plan_bga_fanouts(
             fanned: Vec::new(),
             blocked,
             surface,
+            held,
         });
     }
     let mut result = board.clone();
     result.tracks.extend(tracks.iter().cloned());
     result.vias.extend(vias.iter().cloned());
-    Ok(BgaFanoutResult { board: result, tracks, vias, packages, fanned, blocked, surface })
+    Ok(BgaFanoutResult { board: result, tracks, vias, packages, fanned, blocked, surface, held })
 }

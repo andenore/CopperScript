@@ -124,10 +124,8 @@ fn mechanical_item(item: &MechanicalItem) -> StateValue {
                 ("bindings", map(&item.bindings, scalar)),
             ],
         ),
-        MechanicalItem::Stackup(stackup) => class(
-            "mechanical_stackup",
-            "StackupDecl",
-            vec![
+        MechanicalItem::Stackup(stackup) => {
+            let mut fields = vec![
                 ("location", location(&stackup.location)),
                 (
                     "layers",
@@ -150,8 +148,13 @@ fn mechanical_item(item: &MechanicalItem) -> StateValue {
                             .collect(),
                     ),
                 ),
-            ],
-        ),
+            ];
+            // Only a named stack-up carries the field, so a written one keeps its state.
+            if let Some(preset) = &stackup.preset {
+                fields.push(("preset", text(preset)));
+            }
+            class("mechanical_stackup", "StackupDecl", fields)
+        }
     }
 }
 

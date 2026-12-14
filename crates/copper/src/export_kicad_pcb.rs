@@ -1,5 +1,5 @@
 //! `copper export-kicad-pcb BOARD [--locked] [--offline] [-o OUTPUT] [--no-check]
-//! [--footprint-root DIR]... [--allow-proxy-footprints] [--layers {2,4,6}]
+//! [--footprint-root DIR]... [--allow-proxy-footprints] [--layers COUNT]
 //! [--fab-profile PROFILE] [--width-mm MM] [--height-mm MM] [--hard-macro SCENE]...
 //! [--placement-templates SCENE]`.
 
@@ -18,8 +18,8 @@ use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::pypath;
 
 const USAGE: &str = "usage: copper export-kicad-pcb [-h] [--locked] [--offline] [-o OUTPUT] [--no-check] \
-[--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers {2,4,6}] \
-[--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--width-mm WIDTH_MM] [--height-mm HEIGHT_MM] \
+[--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers COUNT] \
+[--fab-profile PROFILE] [--width-mm WIDTH_MM] [--height-mm HEIGHT_MM] \
 [--hard-macro HARD_MACRO] [--placement-templates PLACEMENT_TEMPLATES] board";
 
 const FLAGS: [&str; 5] = ["--help", "--locked", "--offline", "--no-check", "--allow-proxy-footprints"];
@@ -93,19 +93,23 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.layers.as_deref().map(str::trim) {
         None => None,
         Some(text) => match text.parse::<i64>() {
-            Ok(value) if [2, 4, 6].contains(&value) => Some(value),
+            Ok(value) if copper_pcb::configuration::supported_layer_count(value) => Some(value),
             Ok(value) => {
-                return usage_error(err, &format!("argument --layers: invalid choice: {value} (choose from 2, 4, 6)"));
+                return usage_error(
+                    err,
+                    &format!("argument --layers: invalid choice: {value} (choose an even count from 2 to 32)"),
+                );
             }
             Err(_) => return usage_error(err, &format!("argument --layers: invalid int value: '{text}'")),
         },
     };
     let profile = parsed.fab_profile.clone().unwrap_or_else(|| "generic".to_owned());
-    if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&profile.as_str()) {
+    if !copper_lang::fab::is_profile(&profile) {
         return usage_error(
             err,
             &format!(
-                "argument --fab-profile: invalid choice: '{profile}' (choose from generic, jlcpcb-four-layer, jlcpcb-six-layer)"
+                "argument --fab-profile: invalid choice: '{profile}' (choose from {})",
+                copper_lang::fab::profiles().join(", ")
             ),
         );
     }

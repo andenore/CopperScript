@@ -48,6 +48,7 @@ pub fn materialize_via_in_pad_arrays(board: PhysicalBoard) -> Result<PhysicalBoa
 /// unchanged. Required via-in-pad arrays join this immutable prefix after
 /// macro copper.
 pub fn materialize_hard_macros(board: PhysicalBoard) -> Result<PhysicalBoard> {
+    let _counted = crate::work_counters::timed(crate::work_counters::Counter::HardMacros);
     match try_materialize_hard_macros(board)? {
         MacroMaterialization::Accepted(board) => Ok(board),
         MacroMaterialization::Rejected(rejection) => fail(rejection.message()),

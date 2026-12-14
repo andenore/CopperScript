@@ -59,8 +59,10 @@ fn contribution() -> (Vec<PackageLattice>, Vec<TrackSegment>, Vec<Via>) {
             track_range: 0..1,
             via_occurrence: 0,
         }],
+        pair_sites: Vec::new(),
         unsited: vec![(pad_ref("U", "9"), "no legal site".to_owned())],
         coverage: Vec::new(),
+        site_blockers: Vec::new(),
     };
     let stub = track("P", mm(3.25, 3.25), position, 200_000, CopperLayer::Front);
     let via = Via {

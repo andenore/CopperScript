@@ -264,7 +264,7 @@ fn removed_options_are_not_documented() {
 fn option_names_parse_from_flag_spellings() {
     assert_eq!(names("-o, --output OUTPUT"), ["-o", "--output"]);
     assert_eq!(names("--fanout, --no-fanout"), ["--fanout", "--no-fanout"]);
-    assert_eq!(names("--layers {2,4,6}"), ["--layers"]);
+    assert_eq!(names("--layers COUNT"), ["--layers"]);
     assert_eq!(names("--unified-set KEY=VALUE"), ["--unified-set"]);
 }
 

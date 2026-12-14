@@ -18,12 +18,11 @@ use crate::pypath;
 
 const USAGE: &str = "usage: copper place [-h] --operations OPERATIONS [--write] [--json]
                     [--locked] [--offline] [--footprint-root FOOTPRINT_ROOT]
-                    [--layers {2,4,6}]
-                    [--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}]
+                    [--layers COUNT]
+                    [--fab-profile PROFILE]
                     [--allow-proxy-footprints]
                     board";
 
-const PROFILES: [&str; 3] = ["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"];
 pub const SCHEMA: &str = "copperscript.place/v1";
 
 fn object(entries: Vec<(&str, Value)>) -> Value {
@@ -213,12 +212,12 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers") {
         None => None,
         Some(value) => match python_int(value) {
-            Some(count) if [2, 4, 6].contains(&count) => Some(count),
+            Some(count) if copper_pcb::configuration::supported_layer_count(count) => Some(count),
             _ => return usage_error(err, &format!("argument --layers: invalid choice: '{value}'")),
         },
     };
     let profile = parsed.value("--fab-profile").unwrap_or("generic").to_owned();
-    if !PROFILES.contains(&profile.as_str()) {
+    if !copper_lang::fab::is_profile(&profile) {
         return usage_error(err, &format!("argument --fab-profile: invalid choice: '{profile}'"));
     }
     let board = match parsed.positionals.as_slice() {

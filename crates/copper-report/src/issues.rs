@@ -1890,6 +1890,157 @@ fn escape_issues(report: &Value, scene: Option<&Scene>, unrouted: &[Value]) -> P
                 .points(points),
         );
     }
+    // Ball grids whose via balls need more layers than their nets may use (the through-via estimate).
+    for cluster in list_items(get(escape, "clusters")?) {
+        let Some(estimate) = (match cluster {
+            Value::Object(object) => object.get("via_escape"),
+            _ => None,
+        }) else {
+            continue;
+        };
+        if !truthy(get(estimate, "shortfall")?) {
+            continue;
+        }
+        let component = py::text(get(cluster, "component")?);
+        let mm = |key: &str| -> Py<String> {
+            Ok(format!("{:.3}", py::text(py::item(estimate, key)?).parse::<f64>().unwrap_or(0.0) / 1e6))
+        };
+        let needed = py::item(estimate, "via_layers_needed")?;
+        let title = format!(
+            "{component}: {} signal ball(s) need a via; {} track(s) pass between two vias ({} mm free at {} mm pitch); estimate {} layer(s) besides the mounting layer, the nets allow {}",
+            py::text(py::item(estimate, "via_balls")?),
+            py::text(py::item(estimate, "tracks_between_vias")?),
+            mm("via_channel_nm")?,
+            mm("pitch_nm")?,
+            py::text(needed),
+            list_items(py::item(estimate, "via_layers")?).len()
+        );
+        let points: Vec<Point> = scene
+            .map(|scene| scene.pads.iter().filter(|pad| pad.reference == component).map(|pad| pad.center).collect())
+            .unwrap_or_default();
+        issues.push(
+            RunIssue::new(format!("X{}", issues.len() + 1), "escape", "ESCAPE-LAYER-ESTIMATE", title)
+                .count(int_of(py::item(estimate, "shortfall")?)?)
+                .objects(vec![component])
+                .points(points),
+        );
+    }
+    issues.extend(site_blocked_issues(report, scene, issues.len())?);
+    issues.extend(path_blocked_issues(report, scene, issues.len())?);
+    Ok(issues)
+}
+
+/// Ball grids whose via lattice (`route-board --via-lattice`) left balls
+/// without a site after refusing their candidate cells, with the objects that
+/// refused them. No `via_lattice` section, no issue.
+fn site_blocked_issues(report: &Value, scene: Option<&Scene>, before: usize) -> Py<Vec<RunIssue>> {
+    const NAMED: usize = 6;
+    let lattice = section(report, "via_lattice")?;
+    let mut issues: Vec<RunIssue> = Vec::new();
+    for package in list_items(get(lattice, "packages")?) {
+        if !matches!(package, Value::Object(_)) {
+            continue;
+        }
+        let mut pads: Vec<String> = Vec::new();
+        let mut nets: Vec<String> = Vec::new();
+        for ball in list_items(get(package, "coverage")?) {
+            if !matches!(ball, Value::Object(_))
+                || !py::eq_str(get(ball, "status")?, "pending")
+                || list_items(get(ball, "rejections")?).is_empty()
+            {
+                continue;
+            }
+            pads.push(py::text(get(ball, "pad")?));
+            let net = py::text(get(ball, "net")?);
+            if !nets.contains(&net) {
+                nets.push(net);
+            }
+        }
+        if pads.is_empty() {
+            continue;
+        }
+        nets.sort();
+        let mut lost: Vec<String> = Vec::new();
+        for blocker in list_items(get(package, "site_blockers")?) {
+            if matches!(blocker, Value::Object(_)) && !py::eq_str(get(blocker, "kind")?, "ball") {
+                lost.push(format!("{} ({})", py::text(get(blocker, "name")?), py::text(get(blocker, "cells")?)));
+            }
+        }
+        let cause = if lost.is_empty() {
+            "the cells are held by other balls of the package".to_owned()
+        } else {
+            let more = if lost.len() > NAMED { ", ..." } else { "" };
+            format!("sites lost to {}{more}", lost.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", "))
+        };
+        let title =
+            format!("{}: {} ball(s) without a via site; {cause}", py::text(get(package, "component")?), pads.len());
+        let points: Vec<Point> = pads.iter().flat_map(|pad| pad_points(scene, pad)).collect();
+        issues.push(
+            RunIssue::new(format!("X{}", before + issues.len() + 1), "escape", "ESCAPE-SITE-BLOCKED", title)
+                .count(pads.len() as u64)
+                .nets(nets.into_iter().map(Value::from).collect())
+                .objects(pads)
+                .points(points),
+        );
+    }
+    Ok(issues)
+}
+
+/// Ball grids whose field channel assignment (`via_lattice.channels`, E15)
+/// left balls or pairs without a path to the field edge, with the units that
+/// hold the channels closing them in. No channel plan, no issue.
+fn path_blocked_issues(report: &Value, scene: Option<&Scene>, before: usize) -> Py<Vec<RunIssue>> {
+    const NAMED: usize = 6;
+    let channels = section(section(report, "via_lattice")?, "channels")?;
+    let mut issues: Vec<RunIssue> = Vec::new();
+    for package in list_items(get(channels, "packages")?) {
+        if !matches!(package, Value::Object(_)) {
+            continue;
+        }
+        let (mut pads, mut nets, mut holders, mut pairs) = (Vec::new(), Vec::new(), Vec::new(), 0);
+        for unit in list_items(get(package, "without_path")?) {
+            if !matches!(unit, Value::Object(_)) {
+                continue;
+            }
+            pairs += usize::from(py::eq_str(get(unit, "kind")?, "pair"));
+            pads.extend(texts(get(unit, "pads")?));
+            for net in texts(get(unit, "nets")?) {
+                if !nets.contains(&net) {
+                    nets.push(net);
+                }
+            }
+            for channel in list_items(get(unit, "full_channels")?) {
+                for holder in texts(get(channel, "held_by")?) {
+                    if !holders.contains(&holder) {
+                        holders.push(holder);
+                    }
+                }
+            }
+        }
+        if pads.is_empty() {
+            continue;
+        }
+        nets.sort();
+        let cause = if holders.is_empty() {
+            "no free channel or an exact check failed".to_owned()
+        } else {
+            let more = if holders.len() > NAMED { ", ..." } else { "" };
+            format!("channels held by {}{more}", holders.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", "))
+        };
+        let title = format!(
+            "{}: {} ball(s) without a path to the field edge ({pairs} pair(s)); {cause}",
+            py::text(get(package, "component")?),
+            pads.len()
+        );
+        let points: Vec<Point> = pads.iter().flat_map(|pad| pad_points(scene, pad)).collect();
+        issues.push(
+            RunIssue::new(format!("X{}", before + issues.len() + 1), "escape", "ESCAPE-PATH-BLOCKED", title)
+                .count(pads.len() as u64)
+                .nets(nets.into_iter().map(Value::from).collect())
+                .objects(pads)
+                .points(points),
+        );
+    }
     Ok(issues)
 }
 
@@ -3234,5 +3385,69 @@ mod tests {
         let groups = clusters(&items, |p| Ok(if p.0.is_nan() { vec![] } else { vec![*p] }), 3.0).unwrap();
         assert_eq!(groups.len(), 3);
         assert_eq!(groups[0].len(), 2);
+    }
+
+    #[test]
+    fn unsited_lattice_balls_give_one_site_blocked_issue_per_package_naming_what_took_the_sites() {
+        let report = copper_json::parse(
+            r#"{"escape":{"clusters":[],"pairs":[]},"via_lattice":{"packages":[
+              {"component":"CORE/U_FPGA","coverage":[
+                {"pad":"CORE/U_FPGA.J3","net":"GND","status":"pending","reason":"sites taken","rejections":[
+                  {"cell":[1,7],"site_nm":[0,0],"reason":"via_blocked","blockers":[{"kind":"pad","name":"C_FP_12.1"}]},
+                  {"cell":[2,7],"site_nm":[0,0],"reason":"site_taken","blockers":[{"kind":"ball","name":"CORE/U_FPGA.J4"}]}]},
+                {"pad":"CORE/U_FPGA.K3","net":"V1P1","status":"pending","reason":"no legal site","rejections":[
+                  {"cell":[1,8],"site_nm":[0,0],"reason":"via_blocked","blockers":[{"kind":"keepout","name":"lvds"}]}]},
+                {"pad":"CORE/U_FPGA.A1","net":"N","status":"pending","reason":"coupled launch qualification unsupported",
+                 "rejections":[]},
+                {"pad":"CORE/U_FPGA.B2","net":"GND","status":"allocated","reason":null,"rejections":[]}],
+               "site_blockers":[
+                {"name":"balls of CORE/U_FPGA","kind":"ball","cells":5,"balls":2},
+                {"name":"C_FP_12","kind":"component","footprint":"C_0402","cells":4,"balls":1},
+                {"name":"keep-out lvds","kind":"keepout","cells":2,"balls":1}]},
+              {"component":"U2","coverage":[{"pad":"U2.A1","net":"X","status":"allocated","rejections":[]}],
+               "site_blockers":[]}]}}"#,
+        )
+        .unwrap();
+        let issues = escape_issues(&report, None, &[]).unwrap();
+        assert_eq!(issues.len(), 1);
+        let issue = &issues[0];
+        assert_eq!((issue.id.as_str(), issue.stage), ("X1", "escape"));
+        assert_eq!(issue.code, Value::from("ESCAPE-SITE-BLOCKED"));
+        assert_eq!(
+            issue.title,
+            Value::from("CORE/U_FPGA: 2 ball(s) without a via site; sites lost to C_FP_12 (4), keep-out lvds (2)")
+        );
+        assert_eq!(issue.count, Value::from(2i64));
+        assert_eq!(issue.objects, ["CORE/U_FPGA.J3", "CORE/U_FPGA.K3"]);
+        assert_eq!(issue.nets, [Value::from("GND"), Value::from("V1P1")]);
+        let off = copper_json::parse(r#"{"escape":{"clusters":[],"pairs":[]}}"#).unwrap();
+        assert!(escape_issues(&off, None, &[]).unwrap().is_empty(), "no lattice section, no issue");
+    }
+
+    #[test]
+    fn units_without_a_field_path_give_one_path_blocked_issue_per_package() {
+        let report = copper_json::parse(
+            r#"{"escape":{"clusters":[],"pairs":[]},"via_lattice":{"packages":[],"channels":{"packages":[
+              {"component":"CORE/U_RF","without_path":[
+                {"pads":["CORE/U_RF.H11","CORE/U_RF.G11"],"nets":["CLK_N","CLK_P"],"kind":"pair",
+                 "reason":"no disjoint ways to two neighbouring boundary gaps",
+                 "full_channels":[{"layer":"B.Cu","at_nm":[0,0],"tracks":1,"held_by":["CORE/U_RF.K8/CORE/U_RF.J9"],"closed":null}]},
+                {"pads":["CORE/U_RF.G6"],"nets":["ENABLE"],"kind":"single","reason":"exact check failed: copper_clearance"}]},
+              {"component":"U2","without_path":[]}]}}}"#,
+        )
+        .unwrap();
+        let issues = escape_issues(&report, None, &[]).unwrap();
+        assert_eq!(issues.len(), 1);
+        let issue = &issues[0];
+        assert_eq!(issue.code, Value::from("ESCAPE-PATH-BLOCKED"));
+        assert_eq!(
+            issue.title,
+            Value::from(
+                "CORE/U_RF: 3 ball(s) without a path to the field edge (1 pair(s)); channels held by CORE/U_RF.K8/CORE/U_RF.J9"
+            )
+        );
+        assert_eq!(issue.count, Value::from(3i64));
+        assert_eq!(issue.objects, ["CORE/U_RF.H11", "CORE/U_RF.G11", "CORE/U_RF.G6"]);
+        assert_eq!(issue.nets, [Value::from("CLK_N"), Value::from("CLK_P"), Value::from("ENABLE")]);
     }
 }

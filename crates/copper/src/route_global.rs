@@ -1,6 +1,6 @@
 //! `copper route-global BOARD [--locked] [--offline] [-o OUTPUT] [--pcb-output PCB]
 //! [--no-check] [--footprint-root DIR]... [--allow-proxy-footprints]
-//! [--layers {2,4,6}] [--fab-profile PROFILE] [--candidates N] [--tile-size-mm MM]
+//! [--layers COUNT] [--fab-profile PROFILE] [--candidates N] [--tile-size-mm MM]
 //! [--router-iterations N] [--feedback-iterations N] [--feedback-trials N]
 //! [placement options as plan-layout] [--width-mm MM] [--height-mm MM]
 //! [--hard-macro SCENE]... [--placement-templates SCENE]
@@ -25,8 +25,8 @@ use crate::plan_layout::{OptionsError, parse_options, planner_arguments, planner
 use crate::pypath;
 
 const USAGE: &str = "usage: copper route-global [-h] [--locked] [--offline] [-o OUTPUT] [--pcb-output PCB_OUTPUT] \
-[--no-check] [--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers {2,4,6}] \
-[--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--candidates CANDIDATES] \
+[--no-check] [--footprint-root FOOTPRINT_ROOT] [--allow-proxy-footprints] [--layers COUNT] \
+[--fab-profile PROFILE] [--candidates CANDIDATES] \
 [--tile-size-mm TILE_SIZE_MM] [--router-iterations ROUTER_ITERATIONS] \
 [--feedback-iterations FEEDBACK_ITERATIONS] [--feedback-trials FEEDBACK_TRIALS] \
 [--placement-grid-mm PLACEMENT_GRID_MM] [--escape-margin-mm ESCAPE_MARGIN_MM] \
@@ -116,19 +116,23 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers") {
         None => None,
         Some(text) => match python_int(text) {
-            Some(value) if [2, 4, 6].contains(&value) => Some(value),
+            Some(value) if copper_pcb::configuration::supported_layer_count(value) => Some(value),
             Some(value) => {
-                return usage_error(err, &format!("argument --layers: invalid choice: {value} (choose from 2, 4, 6)"));
+                return usage_error(
+                    err,
+                    &format!("argument --layers: invalid choice: {value} (choose an even count from 2 to 32)"),
+                );
             }
             None => return usage_error(err, &format!("argument --layers: invalid int value: '{text}'")),
         },
     };
     let profile = parsed.value("--fab-profile").map(str::to_owned).unwrap_or_else(|| "generic".to_owned());
-    if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&profile.as_str()) {
+    if !copper_lang::fab::is_profile(&profile) {
         return usage_error(
             err,
             &format!(
-                "argument --fab-profile: invalid choice: '{profile}' (choose from generic, jlcpcb-four-layer, jlcpcb-six-layer)"
+                "argument --fab-profile: invalid choice: '{profile}' (choose from {})",
+                copper_lang::fab::profiles().join(", ")
             ),
         );
     }

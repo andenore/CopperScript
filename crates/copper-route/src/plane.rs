@@ -538,6 +538,37 @@ impl LandSearch<'_> {
         )
     }
 
+    /// The plane contact of a ball the lattice gave a site (E14d): its
+    /// lattice via, already on the board or placed there now, and the
+    /// surface path to it; None when that site does not serve (no other).
+    fn lattice_contact(&self, clearance: &RoutingClearanceIndex<'_>, lattice: &Via) -> Result<Option<Contact>> {
+        let site = lattice.position;
+        if !self.zones.iter().any(|zone| point_in_zone(site, zone)) {
+            return Ok(None);
+        }
+        let present = self.committed_vias.iter().any(|via| via.net == self.net && via.position == site);
+        let via = if present {
+            None
+        } else if self.committed_vias.iter().any(|via| via.position == site)
+            || !via_inside_board(self.board, site, lattice.size_nm)?
+            || !clearance.can_via(
+                self.net,
+                site,
+                lattice.size_nm,
+                lattice.from_layer,
+                lattice.to_layer,
+                Some(lattice.drill_nm),
+                false,
+                None,
+            )?
+        {
+            return Ok(None);
+        } else {
+            Some(lattice.clone())
+        };
+        Ok(self.path(clearance, self.position, site, self.side, self.committed_tracks)?.map(|path| (path, via)))
+    }
+
     /// `_existing_via_zone_tail`: retain an existing escape and contact a nearby zone.
     fn existing_via_zone_tail(&self, clearance: &RoutingClearanceIndex<'_>) -> Result<Option<Contact>> {
         let radius_squared = i128::from(self.options.maximum_radius_nm) * i128::from(self.options.maximum_radius_nm);
@@ -598,6 +629,19 @@ impl LandSearch<'_> {
         signal_access: &mut SignalAccess<'_>,
     ) -> Result<(Option<Contact>, bool)> {
         let (net, position, side, options) = (self.net, self.position, self.side, self.options);
+        // Inside a planned ball grid a ball's plane contact is its lattice
+        // via; no other contact takes a site held for another net (E14d).
+        let claims = crate::via_lattice::site_claims();
+        if let Some(own) = claims.as_ref().and_then(|claims| claims.site_of_land(position)).filter(|own| own.net == net)
+        {
+            return Ok((self.lattice_contact(clearance, &own.via)?, false));
+        }
+        let admitted = |path: &[TrackSegment], via: Option<&Via>| {
+            claims.as_ref().is_none_or(|claims| {
+                claims.admits_path(path)
+                    && via.is_none_or(|via| claims.admits_via(None, net, via.position, via.size_nm, via.drill_nm))
+            })
+        };
         let mut exits =
             signal_access.preference(position, options.maximum_radius_nm + options.maximum_detour_nm + self.via_size);
         let reference = PadReference { component: self.placement.reference.clone(), pad: self.pad.number.clone() };
@@ -681,7 +725,7 @@ impl LandSearch<'_> {
         reusable.sort_by_key(|via| (squared(via.position, position), via.position.x_nm, via.position.y_nm));
         for existing in reusable {
             let path = self.path(clearance, position, existing.position, side, self.committed_tracks)?;
-            match path {
+            match path.filter(|path| admitted(path, None)) {
                 Some(path) if path.is_empty() => return Ok((Some((path, None)), false)),
                 Some(path) => {
                     let losses = exits.losses(clearance, &path, None)?;
@@ -698,7 +742,9 @@ impl LandSearch<'_> {
             }
         }
         let reserved_region = self.zones.iter().any(|zone| zone.reserve_routing);
-        if reserved_region && let Some(tail) = self.existing_via_zone_tail(clearance)? {
+        if reserved_region
+            && let Some(tail) = self.existing_via_zone_tail(clearance)?.filter(|tail| admitted(&tail.0, None))
+        {
             let losses = exits.losses(clearance, &tail.0, tail.1.as_ref())?;
             if losses == 0 {
                 return Ok((Some(tail), false));
@@ -737,8 +783,13 @@ impl LandSearch<'_> {
             .map(|p| (*p, false))
             .chain(candidate_points(position, options).into_iter().map(|p| (p, true)));
         let via_radius = self.via_size.div_euclid(2);
+        // A contact via in or just beside a ball grid stands on a cell centre, so the ball lines stay open.
+        let grids = crate::package_patterns::placed_ball_grids(self.board);
         for (candidate, radial) in sequence {
             if !seen.insert(candidate) {
+                continue;
+            }
+            if grids.iter().any(|(pose, grid)| !grid.admits_via_site(pose, candidate)) {
                 continue;
             }
             let distance_x = (candidate.x_nm - position.x_nm).abs();
@@ -771,6 +822,9 @@ impl LandSearch<'_> {
                 continue;
             }
             let via = if existing.is_some() { None } else { Some(self.via(candidate)) };
+            if !admitted(&[], via.as_ref()) {
+                continue;
+            }
             if existing.is_none() {
                 if !via_inside_board(self.board, candidate, self.via_size)? {
                     continue;
@@ -789,7 +843,10 @@ impl LandSearch<'_> {
                 }
                 legal_via_targets.push(candidate);
             }
-            if let Some(path) = self.path(clearance, position, candidate, side, self.committed_tracks)? {
+            if let Some(path) = self
+                .path(clearance, position, candidate, side, self.committed_tracks)?
+                .filter(|path| admitted(path, None))
+            {
                 let losses = exits.losses(clearance, &path, via.as_ref())?;
                 if !preferred {
                     if losses == 0 {
@@ -815,6 +872,7 @@ impl LandSearch<'_> {
         let occupied: IndexSet<Point> = self.committed_vias.iter().map(|via| via.position).collect();
         let accept = |candidate: Point| -> bool {
             !occupied.contains(&candidate)
+                && admitted(&[], Some(&self.via(candidate)))
                 && self.zones.iter().any(|zone| point_in_zone(candidate, zone))
                 && RoundedConvexShape::new(vec![candidate], via_radius)
                     .is_ok_and(|shape| shapes_clear(&shape, &pad_shape, 1))
@@ -831,6 +889,7 @@ impl LandSearch<'_> {
         };
         if let Some((tracks, candidate)) =
             surface_path_to_via(self.board, clearance, net, position, self.width, side, &search)?
+            && admitted(&tracks, None)
         {
             return Ok((Some((tracks, Some(self.via(candidate)))), false));
         }
@@ -840,6 +899,7 @@ impl LandSearch<'_> {
                 && self.zones.iter().any(|zone| point_in_zone(position, zone))
                 && via_inside_board(self.board, position, size)?
                 && !self.committed_vias.iter().any(|via| via.position == position)
+                && admitted(&[], Some(&Via { size_nm: size, drill_nm: drill, ..self.via(position) }))
                 && clearance.can_via(
                     net,
                     position,
@@ -857,7 +917,7 @@ impl LandSearch<'_> {
             }
         }
         let tail = if reserved_region { None } else { self.existing_via_zone_tail(clearance)? };
-        Ok((tail, false))
+        Ok((tail.filter(|tail| admitted(&tail.0, None)), false))
     }
 }
 
@@ -875,9 +935,17 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
             Some(board.nets.iter().filter(|net| net.name == "GND").flat_map(|net| net.pads.iter().cloned()).collect());
     }
     if options.ground_via_in_pad
-        && board.metadata.get("fabrication_profile").map(String::as_str) != Some("jlcpcb-six-layer")
+        && !board
+            .metadata
+            .get("fabrication_profile")
+            .and_then(|name| copper_lang::fab::profile(name))
+            .is_some_and(|profile| profile.includes_filled_capped_vias())
     {
-        return Err(Error::Value("filled/capped ground via-in-pad requires the JLCPCB six-layer profile".to_owned()));
+        return Err(Error::Value(
+            "filled/capped ground via-in-pad requires a fabrication profile that includes filled and capped vias \
+             (such as jlcpcb-six-layer)"
+                .to_owned(),
+        ));
     }
     if options
         .escape_width_nm
@@ -1239,6 +1307,9 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
     // A blocked land may still reach the plane through an already escaped
     // same-net land. Retry until no further local chain can be proven.
     let mut unresolved = pending_lands;
+    // The radius search adds surface tracks only (no via); inside a planned
+    // ball grid they keep clear of the sites held for other nets (E14d).
+    let claims = crate::via_lattice::site_claims();
     while !unresolved.is_empty() && options.maximum_contact_radius_nm != 0 {
         let limit = i128::from(options.maximum_contact_radius_nm) * i128::from(options.maximum_contact_radius_nm);
         let mut remaining = Vec::new();
@@ -1270,7 +1341,9 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
                     &committed_tracks,
                     options.maximum_detour_nm,
                     500_000,
-                )? {
+                )?
+                .filter(|path| claims.as_ref().is_none_or(|claims| claims.admits_path(path)))
+                {
                     let losses = exits.losses(&clearance, &path, None)?;
                     if selected.as_ref().is_none_or(|(previous, _, _)| losses < *previous) {
                         selected = Some((losses, path, anchor));

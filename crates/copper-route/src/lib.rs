@@ -57,6 +57,7 @@ pub mod escape_assignment;
 pub mod escape_plan;
 pub mod escape_promises;
 pub mod fanout;
+pub mod field_channels;
 pub mod fill_linework;
 pub mod filled_connectivity;
 pub mod filled_feedback;
@@ -144,6 +145,11 @@ pub use progress::{Progress, emit};
 pub use pypath::display as pypath_display;
 pub use routing::{GlobalRouterOptions, GlobalRoutingResult, GlobalRoutingStatus, route_global};
 pub use routing_clearance::RoutingClearanceIndex;
+
+/// A whole-board copy at a counted trial site (`board_copy` work counter).
+pub(crate) fn counted_copy(board: &copper_pcb::board::PhysicalBoard) -> copper_pcb::board::PhysicalBoard {
+    copper_drc::work_counters::time(copper_drc::work_counters::Counter::BoardCopy, || board.clone())
+}
 
 /// `nm_from_mm` for an integer millimetre count.
 pub const fn nm_from_mm(mm: i64) -> i64 {

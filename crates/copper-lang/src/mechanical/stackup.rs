@@ -35,7 +35,7 @@ fn error<T>(message: String, location: &Location) -> Result<T> {
 }
 
 /// `_length_nm`: a positive exact length, or the reason it is not.
-fn length_nm(value: &Scalar) -> std::result::Result<i64, String> {
+pub(crate) fn length_nm(value: &Scalar) -> std::result::Result<i64, String> {
     let Scalar::Quantity { value, unit } = value else { return Err("must be a typed length".to_owned()) };
     let number = Decimal::parse(value).map_err(|failure| failure.to_string())?;
     let quantity =
@@ -68,6 +68,14 @@ fn positive_number(value: &Scalar, name: &str, item: &StackupLayerDecl) -> Resul
 
 /// `lower_stackup`: validate one `stackup` block.
 pub fn lower_stackup(declaration: &StackupDecl) -> Result<MechanicalStackup> {
+    if let Some(reference) = &declaration.preset {
+        // A fabricator's stack-up by name; a project's own fab files count.
+        crate::fab::load_project_of(&declaration.location.filename);
+        return match crate::fab::named_stackup(reference) {
+            Ok(named) => Ok(MechanicalStackup { layers: named.layers, location: declaration.location.clone() }),
+            Err(reason) => error(reason, &declaration.location),
+        };
+    }
     if declaration.layers.is_empty() {
         return error("stackup requires at least F.Cu and B.Cu copper layers".to_owned(), &declaration.location);
     }

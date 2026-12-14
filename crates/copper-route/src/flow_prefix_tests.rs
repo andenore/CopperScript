@@ -470,6 +470,7 @@ fn retained_frame_checks_occurrences_and_rejects_a_real_cross_net_collision() {
         vias: Vec::new(),
         keepouts: Vec::new(),
         packages: Vec::new(),
+        channels: Default::default(),
     };
     assert!(retained_critical_inputs(&source, Some(&reserved), Some(&lattice), None).is_err());
 }
@@ -482,6 +483,7 @@ fn raw_held_provenance_keeps_lattice_and_producer_halo_when_legacy_refresh_loses
         vias: std::mem::take(&mut source.vias),
         keepouts: Vec::new(),
         packages: Vec::new(),
+        channels: Default::default(),
     };
     source.nets.push(PhysicalNet { name: "ORDINARY".to_owned(), pads: Vec::new() });
     let ordinary_track = routers::track("ORDINARY", (2.0, 2.0), (3.0, 2.0), 0.15, CopperLayer::Front);
@@ -833,8 +835,13 @@ fn physical_prefix_before_decouplers_preserves_an_unmasked_ordinary_stem_and_exa
     source.nets.push(PhysicalNet { name: "S".to_owned(), pads: Vec::new() });
     source.nets.push(PhysicalNet { name: "LATTICE".to_owned(), pads: Vec::new() });
     let lattice_via = routers::via("LATTICE", (2.0, 17.0), 0.45, 0.2, CopperLayer::Front, CopperLayer::Back);
-    let lattice =
-        Lattice { tracks: Vec::new(), vias: vec![lattice_via.clone()], keepouts: Vec::new(), packages: Vec::new() };
+    let lattice = Lattice {
+        tracks: Vec::new(),
+        vias: vec![lattice_via.clone()],
+        keepouts: Vec::new(),
+        packages: Vec::new(),
+        channels: Default::default(),
+    };
     let mut baseline = source.clone();
     baseline.vias.push(lattice_via.clone());
     let unreserved = crate::decoupling::route_decouplers(&baseline, None, None, None, None).expect("unreserved bypass");
@@ -970,6 +977,7 @@ fn physical_prefix_before_decouplers_preserves_an_unmasked_ordinary_stem_and_exa
         vias: lattice.vias.clone(),
         keepouts: lattice.keepouts.clone(),
         packages: Vec::new(),
+        channels: Default::default(),
     };
     bad_lattice.vias[0].position = taken_site.position;
     let mut failed_events = BypassEvents::default();
@@ -1125,7 +1133,13 @@ fn accepted_decoupler_swap_replans_escapes_beside_the_original_lattice() {
     assert!(reason.is_none(), "fixture requires a valid original witness: {reason:?}");
     assert!(!reserved.2.is_empty() && !held.witnesses.is_empty());
     let original_held = format!("{held:?}");
-    let lattice = Lattice { tracks: Vec::new(), vias: vec![lattice], keepouts: Vec::new(), packages: Vec::new() };
+    let lattice = Lattice {
+        tracks: Vec::new(),
+        vias: vec![lattice],
+        keepouts: Vec::new(),
+        packages: Vec::new(),
+        channels: Default::default(),
+    };
     let mut repeated = reserved.clone();
     let duplicate = repeated.0.first().expect("real ordinary launch track").clone();
     repeated.0.push(duplicate.clone());

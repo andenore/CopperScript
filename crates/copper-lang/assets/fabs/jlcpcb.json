@@ -1,0 +1,157 @@
+{
+  "schema": "copperscript-fab/v1",
+  "name": "jlcpcb",
+  "title": "JLCPCB",
+  "sources": {
+    "capabilities": {
+      "url": "https://jlcpcb.com/capabilities/pcb-capabilities",
+      "note": "Rule values are the ones the compiler's earlier built-in JLCPCB profiles used."
+    },
+    "impedance": {
+      "url": "https://jlcpcb.com/impedance",
+      "read": "2026-12-04"
+    },
+    "calculator": {
+      "url": "https://jlcpcb.com/pcb-impedance-calculator",
+      "read": "2026-12-04"
+    }
+  },
+  "processes": {
+    "four-layer": {
+      "layers": 4,
+      "source": "capabilities",
+      "rules": {
+        "minimum_clearance": "0.09mm",
+        "minimum_track_width": "0.09mm",
+        "default_track_width": "0.2mm",
+        "minimum_via_size": "0.45mm",
+        "minimum_via_drill": "0.2mm"
+      },
+      "filled_capped_vias": "option"
+    },
+    "six-layer": {
+      "layers": 6,
+      "source": "capabilities",
+      "rules": {
+        "minimum_clearance": "0.09mm",
+        "minimum_track_width": "0.09mm",
+        "default_track_width": "0.2mm",
+        "minimum_via_size": "0.45mm",
+        "minimum_via_drill": "0.2mm"
+      },
+      "filled_capped_vias": "included"
+    },
+    "eight-layer": {
+      "layers": 8,
+      "source": "capabilities",
+      "rules": {
+        "minimum_clearance": "0.09mm",
+        "minimum_track_width": "0.09mm",
+        "default_track_width": "0.2mm",
+        "minimum_via_size": "0.45mm",
+        "minimum_via_drill": "0.2mm"
+      },
+      "filled_capped_vias": "included"
+    }
+  },
+  "stackups": {
+    "JLC04161H-7628": {
+      "source": "impedance",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.2104mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "1.065mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.2104mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    },
+    "JLC04161H-3313": {
+      "source": "impedance",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.0994mm", "er": 4.1, "material": "3313", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "1.265mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.0994mm", "er": 4.1, "material": "3313", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    },
+    "JLC06161H-3313": {
+      "source": "impedance",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.0994mm", "er": 4.1, "material": "3313", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "0.55mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.1088mm", "er": 4.16, "material": "2116", "type": "prepreg" },
+        { "copper": "In3.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE2", "thickness": "0.55mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In4.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP3", "thickness": "0.0994mm", "er": 4.1, "material": "3313", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    },
+    "JLC06161H-7628": {
+      "source": "impedance",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.2104mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "0.4mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.2028mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "In3.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE2", "thickness": "0.4mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In4.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP3", "thickness": "0.2104mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    },
+    "JLC06161H-1080": {
+      "source": "impedance",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.0764mm", "er": 3.91, "material": "1080", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "0.55mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.2104mm", "er": 4.4, "material": "7628", "type": "prepreg" },
+        { "copper": "In3.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE2", "thickness": "0.55mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In4.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP3", "thickness": "0.0764mm", "er": 3.91, "material": "1080", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    },
+    "JLC08161H-2116": {
+      "source": "calculator",
+      "thickness": "1.6mm",
+      "layers": [
+        { "copper": "F.Cu", "thickness": "0.035mm" },
+        { "dielectric": "PP1", "thickness": "0.1164mm", "er": 4.16, "material": "2116", "type": "prepreg" },
+        { "copper": "In1.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE1", "thickness": "0.3mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In2.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP2", "thickness": "0.1528mm", "er": 3.91, "material": "1080 x2", "type": "prepreg" },
+        { "copper": "In3.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE2", "thickness": "0.3mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In4.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP3", "thickness": "0.1528mm", "er": 3.91, "material": "1080 x2", "type": "prepreg" },
+        { "copper": "In5.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "CORE3", "thickness": "0.3mm", "er": 4.6, "material": "FR-4 core", "type": "core" },
+        { "copper": "In6.Cu", "thickness": "0.0152mm" },
+        { "dielectric": "PP4", "thickness": "0.1164mm", "er": 4.16, "material": "2116", "type": "prepreg" },
+        { "copper": "B.Cu", "thickness": "0.035mm" }
+      ]
+    }
+  }
+}

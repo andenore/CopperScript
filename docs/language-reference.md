@@ -105,7 +105,7 @@ Top level:
 
 | Key | Type | Default | Option |
 |---|---|---|---|
-| `fab_profile` | `generic`, `jlcpcb-four-layer` or `jlcpcb-six-layer` | `generic` | `--fab-profile` |
+| `fab_profile` | `generic` or a [fabricator file](fab-profiles.md) process, `<fab>-<process>`: `jlcpcb-four-layer`, `jlcpcb-six-layer`, `jlcpcb-eight-layer` | `generic` | `--fab-profile` |
 
 `placement`:
 
@@ -197,7 +197,15 @@ stackup {
 }
 ```
 
-It lowers to `Stackup.physical_layers` and selects the copper layer count
+A fabricator's stack-up can be taken by name instead of written out:
+
+```copper
+stackup "jlcpcb/JLC06161H-3313";
+```
+
+The names come from the [fabricator files](fab-profiles.md).
+
+Either form lowers to `Stackup.physical_layers` and selects the copper layer count
 automatically. An explicit `--layers` must match the declared copper layers.
 Without a declared stack-up or explicit count, physical commands select the
 smallest supported stack accommodating source layer requirements and the
@@ -5062,7 +5070,8 @@ geometry_properties = "{", (name, "=", (scalar | coordinate | coordinates), ";")
 coordinate    = "(", scalar, ",", scalar, ")" ;
 coordinates   = "[", coordinate, (",", coordinate)*, "]" ;
 mechanical     = "mechanical", "{", (mechanical_item | stackup)*, "}" ;
-stackup        = "stackup", "{", stackup_layer*, "}" ;   (* board mechanical only *)
+stackup        = "stackup", ("{", stackup_layer*, "}" | string, ";") ;   (* board mechanical only;
+                                                           a string names a fabricator stack-up, "<fab>/<name>" *)
 stackup_layer  = ("copper" | "dielectric"), qualified_name, properties ;
 profile_use    = "use", qualified_name, ["as", name], properties ;
 (* board_profile bodies permit imports and mechanical items, including

@@ -1116,11 +1116,15 @@ fn validate_macro_via_permissions(board: &PhysicalBoard, hard: &PhysicalHardMacr
     let mut lands: Option<Vec<(PadReference, RoundedConvexShape)>> = None;
     for via in vias.iter().filter(|v| v.finish == "filled-capped") {
         if via.net != "GND"
-            || board.metadata.get("fabrication_profile").map(String::as_str) != Some("jlcpcb-six-layer")
-            || board.stackup.copper_layers.len() != 6
+            || !crate::board::filled_capped_included(
+                board.metadata.get("fabrication_profile"),
+                board.stackup.copper_layers.len(),
+            )
             || (via.from_layer, via.to_layer) != (CopperLayer::Front, CopperLayer::Back)
         {
-            return fail("macro filled-capped vias require the six-layer GND through-via process");
+            return fail(
+                "macro filled-capped vias require a GND through via on a process that includes filled and capped vias",
+            );
         }
         let annulus = disk(via.position, via.size_nm)?;
         let lands = lands.get_or_insert_with(|| {
@@ -1751,9 +1755,11 @@ mod tests {
         let unbound = PhysicalHardMacro { pad_bindings: Vec::new(), ..hard.clone() };
         assert!(message(validate_macro_via_permissions(&board, &unbound, one)).contains("explicit permission"));
         let no_profile = PhysicalBoard { metadata: IndexMap::new(), ..board.clone() };
-        assert!(message(validate_macro_via_permissions(&no_profile, &hard, one)).contains("six-layer"));
+        assert!(
+            message(validate_macro_via_permissions(&no_profile, &hard, one)).contains("includes filled and capped")
+        );
         let other = Via { net: "X".to_owned(), ..via.clone() };
-        assert!(message(validate_macro_via_permissions(&board, &hard, &[other])).contains("six-layer"));
+        assert!(message(validate_macro_via_permissions(&board, &hard, &[other])).contains("GND through via"));
         let off = Via { position: Point::new(mm(10.45), mm(10.0)), ..via.clone() };
         assert!(message(validate_macro_via_permissions(&board, &hard, &[off])).contains("contained"));
     }

@@ -50,6 +50,67 @@ independently. The sequence is:
    returns, native contacts, every physical via layer, original budgets and
    prior reservations atomically before accepting any copper.
 
+A pair whose two lands lie inside a ball grid has one more transition family,
+tried when the collars above give no transition: per-ball dogbones. Each member
+takes a straight stub to a through via at the centre of one of its own
+neighbouring cells, as a single net's fan-out does, and the pair tapers to its
+trace pitch on the other layer from those two vias. Matched vias at the via
+pitch do not fit between the balls of a 0.8 mm array, and lands several rings
+deep (the AD9364 LVDS port, whose P and N balls are diagonal neighbours) have no
+surface path to a site outside it. The two vias are at most diagonal neighbours
+on the cell-centre lattice, nearest sites first and then those further from the
+package centre, at most eight collars per terminal pair. Validation accepts such
+a pair of vias as a matched transition although they are not at the via pitch.
+
+Bypass feeds and ordinary escapes are planned before the pairs, so each such
+pair's via sites are held free for it meanwhile: a via-sized keepout for tracks
+and vias on every layer, and for pads on the layers the package is not mounted
+on while capacitor poses are improved, so a back-side bypass capacitor does not
+seal the pair in. The pair router does not see its own keepouts.
+The stubs and the run from the vias to the taper are uncoupled length.
+
+Between the through vias of a populated grid there is room for one track, not
+for a coupled pair. On the other layer each member therefore runs alone along a
+ball line (the channel between two via rows), the two in neighbouring channels,
+and they taper to the pair pitch one pitch beyond the outermost ball line
+(`field_lane_ports`; headings out of the package first). The report's stage
+counters `field_lane_collars` and `field_lane_rejected_*` say how many lanes a
+pair was offered and why the others failed.
+
+Two rules keep those ball lines open for copper planned before the pairs:
+
+- A via in a ball grid's field, or within one pitch beyond its outermost rows,
+  stands on a cell centre (`BallGrid::admits_via_site`). This binds bypass-feed
+  vias and plane-contact vias of every land, a capacitor under the package as
+  much as a ball.
+- Each such pair's lane is held with its via sites (`pair-field-lane-*`
+  keepouts): closed to vias on every layer and to tracks on the lane's layer,
+  from the vias to the end of the taper.
+
+The via sites, the inner layer and the lane of all such pairs are chosen
+together (`pair_vias/field_plan.rs`), not pair by pair. One pair at a time, an
+early pair takes vias and ball lines a later pair has no alternative to; the
+escape literature plans the pairs of a package simultaneously for that reason
+(Yan, Wu, Ma, Wong, "On the escape routing of differential pairs", ICCAD
+2010). A pair needs two neighbouring ball lines on one layer rather than one
+unit of flow, so the assignment is an exact bounded search over each pair's
+choices of site pair, layer and lane (at most 32 a pair, 2,000,000 assignments a
+component): most pairs placed, then least cost (the first allowed inner layer,
+headings out of the package, short lanes). Two choices conflict when they
+share a via site, when their lanes on one layer come closer than a track and
+a clearance, or when one's lane passes the other's via. The plan reads
+placements, nets and rules only, so every stage sees the same one.
+
+A planned pair with a lane leaves its grid by that family alone, on its
+planned layer, with the planned transition offered first: matched vias off the
+cell centres and a coupled run through the field are not offered, because they
+take the via sites and ball lines of the other pairs. While one pair is
+searched, the held sites and lanes of the planned pairs without copper stay
+closed to it (`pending_pair_holds`). Where a coupled pair fits between two
+vias of the grid (a 1.0 mm array under these rules) the pair gets via sites
+but no lane, and its search is unchanged. The plan does not order the pairs at
+their far end and does not see copper routed before it.
+
 Same-face terminals require two signal transitions per member for an other-layer
 middle route; a zero/one-via budget still rejects that topology. Opposite-face
 terminals may instead use either terminal surface as their common middle layer:

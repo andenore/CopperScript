@@ -476,6 +476,17 @@ pub fn legal(
     Ok(legality_failure(board, index, first, second, clearance)?.is_none())
 }
 
+/// Why `legal` rejects the lanes, for stage counters; `None` when it accepts.
+pub fn illegal_reason(
+    board: &PhysicalBoard,
+    index: &RoutingClearanceIndex<'_>,
+    first: &[TrackSegment],
+    second: &[TrackSegment],
+    clearance: i64,
+) -> Result<Option<&'static str>> {
+    Ok(legality_failure(board, index, first, second, clearance)?.map(|failure| failure.reason))
+}
+
 struct PairLegalityFailure {
     reason: &'static str,
     first: Option<usize>,
@@ -1792,7 +1803,7 @@ impl Continuation {
 
     /// `_advance`: at most `budget` generator steps.
     pub fn advance(&mut self, budget: i64, stats: &mut PairSearchStats) -> Result<Option<SpineResult>> {
-        let board = self.board.clone();
+        let board = crate::counted_copy(&self.board);
         let index = RoutingClearanceIndex::new(&board)?;
         for _ in 0..budget {
             match self.step(&index, stats)? {
@@ -1892,7 +1903,7 @@ pub fn can_depart(
 }
 
 fn with_tracks(board: &PhysicalBoard, extra: &[TrackSegment]) -> PhysicalBoard {
-    let mut escaped = board.clone();
+    let mut escaped = crate::counted_copy(board);
     escaped.tracks.extend(extra.iter().cloned());
     escaped
 }

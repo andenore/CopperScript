@@ -1,6 +1,6 @@
 //! `copper synthesize-antenna BOARD [--antenna NAME] [--budget N] [--pixel-cell MM]
 //! [--no-fine] [--verify] [--threads N] [--report PATH] [--locked] [--offline]
-//! [--layers {2,4,6}] [--fab-profile PROFILE] [--footprint-root DIR]... [--allow-proxy-footprints]`:
+//! [--layers COUNT] [--fab-profile PROFILE] [--footprint-root DIR]... [--allow-proxy-footprints]`:
 //! tune one `constraint antenna` in a full-wave model of the board and print
 //! the `geometry` and `tuned_for` lines to put in the declaration.
 
@@ -26,8 +26,8 @@ use crate::option_parser::{self, flag, value};
 use crate::pypath;
 
 const USAGE: &str = "usage: copper synthesize-antenna [-h] [--antenna NAME] [--budget N] [--pixel-cell MM] \
-[--no-fine] [--verify] [--threads N] [--report PATH] [--locked] [--offline] [--layers {2,4,6}] \
-[--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--footprint-root FOOTPRINT_ROOT] \
+[--no-fine] [--verify] [--threads N] [--report PATH] [--locked] [--offline] [--layers COUNT] \
+[--fab-profile PROFILE] [--footprint-root FOOTPRINT_ROOT] \
 [--allow-proxy-footprints] board";
 
 const ABOUT: &str = "tune a constraint antenna in a full-wave (FDTD) model of the board: resonance tuning, \
@@ -104,14 +104,17 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers").map(str::trim) {
         None => None,
         Some(text) => match text.parse::<i64>() {
-            Ok(value) if [2, 4, 6].contains(&value) => Some(value),
+            Ok(value) if copper_pcb::configuration::supported_layer_count(value) => Some(value),
             _ => {
-                return usage_error(err, &format!("argument --layers: invalid choice: '{text}' (choose from 2, 4, 6)"));
+                return usage_error(
+                    err,
+                    &format!("argument --layers: invalid choice: '{text}' (choose an even count from 2 to 32)"),
+                );
             }
         },
     };
     let profile = parsed.value("--fab-profile").unwrap_or("generic");
-    if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&profile) {
+    if !copper_lang::fab::is_profile(profile) {
         return usage_error(err, &format!("argument --fab-profile: invalid choice: '{profile}'"));
     }
     let board = match parsed.positionals.as_slice() {

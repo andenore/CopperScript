@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use copper_drc::breakout::BreakoutRegions;
 use copper_drc::legality::shape_in_board;
 use copper_json::{Dumps, Value as Json};
-use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, TrackArc, TrackSegment, Via};
+use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, Placement, TrackArc, TrackSegment, Via};
 use copper_pcb::hard_macros::macro_reservations;
 use copper_pcb::keepouts::resolved_copper_keepouts;
 use copper_pcb::transform::{PlacementTransform, placed_pad_shape};
@@ -28,6 +28,7 @@ use copper_physical::{BoardOutline, BoardSide, BoundarySegment, CopperLayer, Poi
 
 use crate::surface_path::track_inside_board;
 use crate::terminal_preferences::TerminalPreferences;
+use crate::via_lattice::SiteBlocker;
 
 /// `_CopperObject`: one indexed copper shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +82,31 @@ pub struct DrilledHole {
     pub reusable: bool,
     pub span: Option<(CopperLayer, CopperLayer)>,
     pub occurrence: String,
+}
+
+/// The net of every connected pad and the nets with a breakout length, as
+/// the pad template reads them (`placed_pads`).
+pub(crate) struct PadNets<'a> {
+    assigned: IndexMap<&'a PadReference, &'a str>,
+    breakout: IndexSet<&'a str>,
+}
+
+impl<'a> PadNets<'a> {
+    pub(crate) fn new(board: &'a PhysicalBoard) -> Self {
+        let mut assigned: IndexMap<&PadReference, &str> = IndexMap::new();
+        for net in &board.nets {
+            for pad in &net.pads {
+                assigned.insert(pad, &net.name);
+            }
+        }
+        let breakout = board
+            .net_routing_rules
+            .iter()
+            .filter(|rule| rule.breakout_length_nm.is_some())
+            .map(|rule| rule.net.as_str())
+            .collect();
+        PadNets { assigned, breakout }
+    }
 }
 
 /// An `additions()` entry: a track or via with its lock flag.
@@ -286,6 +312,11 @@ pub struct RoutingClearanceIndex<'b> {
     /// PENDING: owned by rust-m4-critical (a subclass in Python).
     pub pair_access: bool,
     macro_regions: Vec<(Vec<CopperLayer>, RoundedConvexShape)>,
+    // Source ids of `macro_regions` and `keepouts`, in the same order (diagnostics only).
+    macro_region_ids: Vec<String>,
+    keepout_ids: Vec<String>,
+    // The object each of `static_regions` names in site diagnostics.
+    static_region_blockers: Vec<SiteBlocker>,
     // Bins hold stable slot ids; `remove` leaves `None` in a slot until compaction.
     slots: Vec<Option<CopperObject>>,
     hole_slots: Vec<Option<DrilledHole>>,
@@ -345,6 +376,7 @@ impl<'b> RoutingClearanceIndex<'b> {
         bin_size_nm: i64,
         deferred_components: &IndexSet<String>,
     ) -> Result<Self> {
+        let _counted = copper_drc::work_counters::timed(copper_drc::work_counters::Counter::ClearanceIndex);
         if bin_size_nm <= 0 {
             return fail("clearance bin size must be positive");
         }
@@ -352,11 +384,15 @@ impl<'b> RoutingClearanceIndex<'b> {
             board.net_routing_rules.iter().map(|r| (r.net.clone(), r.clone())).collect();
         let breakout = BreakoutRegions::new(board);
         let mut macro_regions = Vec::new();
+        let mut macro_region_ids = Vec::new();
         for region in macro_reservations(board)? {
             macro_regions.push((region.layers.clone(), shape(region.vertices.clone(), 0)?));
+            macro_region_ids.push(region.id.clone());
         }
         let mut keepouts = Vec::new();
+        let mut keepout_ids = Vec::new();
         for item in resolved_copper_keepouts(board)? {
+            keepout_ids.push(item.id.clone());
             keepouts.push(KeepoutObject {
                 layers: item.layers.clone(),
                 shape: shape(item.vertices.clone(), 0)?,
@@ -392,6 +428,9 @@ impl<'b> RoutingClearanceIndex<'b> {
             breakout,
             pair_access: false,
             macro_regions,
+            macro_region_ids,
+            keepout_ids,
+            static_region_blockers: Vec::new(),
             slots: Vec::new(),
             hole_slots: Vec::new(),
             dead_slots: 0,
@@ -480,73 +519,135 @@ impl<'b> RoutingClearanceIndex<'b> {
 
     /// `_pad_index_template`: the immutable pad broad phase (objects and drilled holes).
     fn pad_template(&self) -> Result<(Vec<CopperObject>, Vec<DrilledHole>)> {
-        let board = self.board;
-        let mut assigned: IndexMap<&PadReference, &str> = IndexMap::new();
-        for net in &board.nets {
-            for pad in &net.pads {
-                assigned.insert(pad, &net.name);
-            }
-        }
-        let lengths: IndexMap<&str, i64> = board
-            .net_routing_rules
-            .iter()
-            .filter_map(|rule| rule.breakout_length_nm.map(|length| (rule.net.as_str(), length)))
-            .collect();
-        let mut placements: Vec<_> = board.placements.iter().collect();
+        let assigned = PadNets::new(self.board);
+        let mut placements: Vec<_> = self.board.placements.iter().collect();
         placements.sort_by(|a, b| a.reference.cmp(&b.reference));
         let (mut objects, mut holes) = (Vec::new(), Vec::new());
         for pose in placements {
-            let footprint = &board.footprints[&pose.footprint];
-            let transform = PlacementTransform::new(pose);
-            for (pad_index, pad) in footprint.pads.iter().enumerate() {
-                if matches!(pad.kind, PadKind::NonPlatedThroughHole | PadKind::Aperture) {
-                    continue;
-                }
-                let position = transform.apply(pad.position);
-                let pad_shape = placed_pad_shape(position, pad, pose);
-                let reference = PadReference::new(&pose.reference, &pad.number);
-                let net = match assigned.get(&reference) {
-                    Some(net) => (*net).to_owned(),
-                    None => format!("<unconnected:{}.{}:{pad_index}>", pose.reference, pad.number),
-                };
-                let layers = if pad.kind == PadKind::Smd {
-                    vec![if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
-                } else {
-                    board.stackup.copper_layers.clone()
-                };
-                let occurrence = format!("pad:{}.{}:{pad_index}", pose.reference, pad.number);
-                if pad.kind == PadKind::ThroughHole
-                    && let Some(drill) = pad.drill
-                {
-                    holes.push(DrilledHole {
-                        net: net.clone(),
-                        position,
-                        radius_nm: drill.width_nm.max(drill.height_nm).div_euclid(2),
-                        locked: true,
-                        reusable: false,
-                        span: None,
-                        occurrence: occurrence.clone(),
-                    });
-                }
-                let breakout_land = if assigned.contains_key(&reference) && lengths.contains_key(net.as_str()) {
-                    self.breakout.region(&net, &pad_shape.spine)
-                } else {
-                    None
-                };
-                objects.push(CopperObject {
-                    net,
-                    layers,
-                    shape: pad_shape,
-                    clearance_nm: footprint.clearance_nm.unwrap_or(0),
-                    locked: true,
-                    is_pad: true,
-                    pad_reference: Some(reference),
-                    breakout_land,
-                    occurrence,
-                });
-            }
+            self.pose_pads(pose, &assigned, &mut objects, &mut holes);
         }
         Ok((objects, holes))
+    }
+
+    /// The pad objects and drilled holes of one placed component, exactly as
+    /// the pad template builds them.
+    fn pose_pads(
+        &self,
+        pose: &Placement,
+        nets: &PadNets<'_>,
+        objects: &mut Vec<CopperObject>,
+        holes: &mut Vec<DrilledHole>,
+    ) {
+        let assigned = &nets.assigned;
+        let board = self.board;
+        let footprint = &board.footprints[&pose.footprint];
+        let transform = PlacementTransform::new(pose);
+        for (pad_index, pad) in footprint.pads.iter().enumerate() {
+            if matches!(pad.kind, PadKind::NonPlatedThroughHole | PadKind::Aperture) {
+                continue;
+            }
+            let position = transform.apply(pad.position);
+            let pad_shape = placed_pad_shape(position, pad, pose);
+            let reference = PadReference::new(&pose.reference, &pad.number);
+            let net = match assigned.get(&reference) {
+                Some(net) => (*net).to_owned(),
+                None => format!("<unconnected:{}.{}:{pad_index}>", pose.reference, pad.number),
+            };
+            let layers = if pad.kind == PadKind::Smd {
+                vec![if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+            } else {
+                board.stackup.copper_layers.clone()
+            };
+            let occurrence = format!("pad:{}.{}:{pad_index}", pose.reference, pad.number);
+            if pad.kind == PadKind::ThroughHole
+                && let Some(drill) = pad.drill
+            {
+                holes.push(DrilledHole {
+                    net: net.clone(),
+                    position,
+                    radius_nm: drill.width_nm.max(drill.height_nm).div_euclid(2),
+                    locked: true,
+                    reusable: false,
+                    span: None,
+                    occurrence: occurrence.clone(),
+                });
+            }
+            let breakout_land = if assigned.contains_key(&reference) && nets.breakout.contains(net.as_str()) {
+                self.breakout.region(&net, &pad_shape.spine)
+            } else {
+                None
+            };
+            objects.push(CopperObject {
+                net,
+                layers,
+                shape: pad_shape,
+                clearance_nm: footprint.clearance_nm.unwrap_or(0),
+                locked: true,
+                is_pad: true,
+                pad_reference: Some(reference),
+                breakout_land,
+                occurrence,
+            });
+        }
+    }
+
+    /// The pads of `pose` (a pose this index's board may not hold), as the
+    /// objects and drills `can_via` and `can_track` would meet them.
+    pub(crate) fn placed_pads(&self, pose: &Placement, nets: &PadNets<'_>) -> (Vec<CopperObject>, Vec<DrilledHole>) {
+        let (mut objects, mut holes) = (Vec::new(), Vec::new());
+        self.pose_pads(pose, nets, &mut objects, &mut holes);
+        (objects, holes)
+    }
+
+    /// A distance beyond which no clearance of this board applies (the
+    /// largest net, footprint and hole clearance, plus one nanometre).
+    pub(crate) fn clearance_reach_nm(&self) -> i64 {
+        self.spacing_bound_nm.max(self.max_clearance_nm) + 1
+    }
+
+    /// Whether `can_via(via.net, via.position, via.size_nm, via.from_layer,
+    /// via.to_layer, Some(via.drill_nm), false, None)` would still accept the
+    /// via with `pads` and `holes` (from `placed_pads`) added to the board: no
+    /// contact with a pad of any net, the clearance to a foreign pad, the hole
+    /// clearance from the drill to a foreign pad and to every pad drill.
+    pub(crate) fn via_clears_pads(&self, via: &Via, pads: &[CopperObject], holes: &[DrilledHole]) -> Result<bool> {
+        let layers = self.via_layers(via.from_layer, via.to_layer);
+        let annulus = shape(vec![via.position], via.size_nm.div_euclid(2))?;
+        let drill = shape(vec![via.position], via.drill_nm.div_euclid(2))?;
+        let land = self.breakout_land(&via.net, &annulus);
+        let hole_clearance = self.board.rules.minimum_hole_clearance_nm;
+        for pad in pads.iter().filter(|pad| pad.layers.iter().any(|layer| layers.contains(layer))) {
+            if !shapes_clear(&annulus, &pad.shape, 1) {
+                return Ok(false);
+            }
+            if pad.net == via.net {
+                continue;
+            }
+            let clearance = self.rule_clearance(&via.net, land.as_deref(), pad).max(pad.clearance_nm);
+            if !shapes_clear(&annulus, &pad.shape, clearance)
+                || !shapes_clear(&drill, &pad.shape, clearance.max(hole_clearance))
+            {
+                return Ok(false);
+            }
+        }
+        let radius = via.drill_nm.div_euclid(2);
+        Ok(holes.iter().all(|hole| {
+            let dx = i128::from(via.position.x_nm - hole.position.x_nm);
+            let dy = i128::from(via.position.y_nm - hole.position.y_nm);
+            let required = i128::from(radius + hole.radius_nm + hole_clearance);
+            dx * dx + dy * dy >= required * required
+        }))
+    }
+
+    /// Whether `can_track` would still accept `track` with `pads` (from
+    /// `placed_pads`) added: the clearance to every foreign pad on its layer.
+    pub(crate) fn track_clears_pads(&self, track: &TrackSegment, pads: &[CopperObject]) -> Result<bool> {
+        let piece = shape(vec![track.start, track.end], track.width_nm.div_euclid(2))?;
+        let land = self.breakout_land(&track.net, &piece);
+        Ok(pads.iter().filter(|pad| pad.net != track.net && pad.layers.contains(&track.layer)).all(|pad| {
+            let clearance = self.rule_clearance(&track.net, land.as_deref(), pad).max(pad.clearance_nm);
+            shapes_clear(&piece, &pad.shape, clearance)
+        }))
     }
 
     pub fn can_track(&self, net: &str, start: Point, end: Point, width_nm: i64, layer: CopperLayer) -> Result<bool> {
@@ -851,6 +952,16 @@ impl<'b> RoutingClearanceIndex<'b> {
             })
             .collect();
         regions.extend(self.keepouts.iter().filter(|region| region.block_tracks || region.block_vias).cloned());
+        let mut named: Vec<SiteBlocker> =
+            self.macro_region_ids.iter().map(|id| SiteBlocker::MacroRegion { id: id.clone() }).collect();
+        named.extend(
+            self.keepouts
+                .iter()
+                .zip(&self.keepout_ids)
+                .filter(|(region, _)| region.block_tracks || region.block_vias)
+                .map(|(_, id)| SiteBlocker::Keepout { id: id.clone() }),
+        );
+        self.static_region_blockers = named;
         let mut bins: IndexMap<BinKey, Vec<usize>> = IndexMap::new();
         let mut large: IndexMap<CopperLayer, Vec<usize>> = IndexMap::new();
         let mut by_layer: IndexMap<CopperLayer, Vec<usize>> = IndexMap::new();
@@ -1483,6 +1594,139 @@ impl<'b> RoutingClearanceIndex<'b> {
             }
         }
         Ok((movable, locked))
+    }
+
+    /// Site diagnostics: every object that makes `can_via(via.net,
+    /// via.position, via.size_nm, via.from_layer, via.to_layer,
+    /// Some(via.drill_nm), false, None)` refuse the via. It repeats that
+    /// query's checks with the same clearances and changes nothing it accepts.
+    /// Routing never calls it; empty when the via is legal.
+    pub(crate) fn via_site_blockers(&self, via: &Via) -> Result<Vec<SiteBlocker>> {
+        let layers = self.via_layers(via.from_layer, via.to_layer);
+        let annulus = shape(vec![via.position], via.size_nm.div_euclid(2))?;
+        let mut found = self.static_site_blockers(&annulus, &layers, true)?;
+        for other in self.overlapping_objects(&annulus, &layers) {
+            if other.is_pad && !shapes_clear(&annulus, &other.shape, 1) {
+                found.push(self.object_blocker(other));
+            }
+        }
+        found.extend(self.copper_site_blockers(&via.net, &annulus, &layers, 0));
+        let drill = shape(vec![via.position], via.drill_nm.div_euclid(2))?;
+        let hole_clearance = self.board.rules.minimum_hole_clearance_nm;
+        found.extend(self.copper_site_blockers(&via.net, &drill, &layers, hole_clearance));
+        let radius = via.drill_nm.div_euclid(2);
+        for hole in self.nearby_holes(via.position, radius + self.max_hole_radius_nm + hole_clearance) {
+            let dx = i128::from(via.position.x_nm - hole.position.x_nm);
+            let dy = i128::from(via.position.y_nm - hole.position.y_nm);
+            let distance_squared = dx * dx + dy * dy;
+            if distance_squared == 0
+                && hole.net == via.net
+                && hole.reusable
+                && hole.span == Some((via.from_layer, via.to_layer))
+            {
+                continue;
+            }
+            let required = i128::from(radius + hole.radius_nm + hole_clearance);
+            if distance_squared < required * required {
+                found.push(self.hole_blocker(hole)?);
+            }
+        }
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// Site diagnostics: every object that makes `can_track` refuse `track`
+    /// (same checks and clearances; routing never calls it).
+    pub(crate) fn track_site_blockers(&self, track: &TrackSegment) -> Result<Vec<SiteBlocker>> {
+        let shape = shape(vec![track.start, track.end], track.width_nm.div_euclid(2))?;
+        let mut found: Vec<SiteBlocker> = self
+            .zone_reservations
+            .blocking_zones(&track.net, &shape, track.layer)
+            .into_iter()
+            .map(|zone| SiteBlocker::ZoneReservation { id: zone.id.clone(), net: zone.net.clone() })
+            .collect();
+        found.extend(self.static_site_blockers(&shape, &[track.layer], false)?);
+        found.extend(self.copper_site_blockers(&track.net, &shape, &[track.layer], 0));
+        found.sort();
+        found.dedup();
+        Ok(found)
+    }
+
+    /// The board edge and the static regions `keepout_clear` refuses `shape` for.
+    fn static_site_blockers(
+        &self,
+        shape: &RoundedConvexShape,
+        layers: &[CopperLayer],
+        for_via: bool,
+    ) -> Result<Vec<SiteBlocker>> {
+        let mut found = Vec::new();
+        if !shape_in_board(
+            self.board,
+            shape,
+            self.board.rules.minimum_clearance_nm,
+            self.board.rules.minimum_hole_clearance_nm,
+        )? {
+            found.push(SiteBlocker::BoardEdge);
+        }
+        for (region, blocker) in self.static_regions.iter().zip(&self.static_region_blockers) {
+            let blocks = if for_via { region.block_vias } else { region.block_tracks };
+            if blocks
+                && layers.iter().any(|layer| region.layers.contains(layer))
+                && (region.has_holes || !shapes_clear(shape, &region.shape, region.clearance_nm))
+            {
+                found.push(blocker.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    /// Foreign copper that `clear(net, shape, layers, clearance_floor_nm)` refuses.
+    fn copper_site_blockers(
+        &self,
+        net: &str,
+        shape: &RoundedConvexShape,
+        layers: &[CopperLayer],
+        clearance_floor_nm: i64,
+    ) -> Vec<SiteBlocker> {
+        let land = self.breakout_land(net, shape);
+        let mut found = Vec::new();
+        for other in self.overlapping_objects(shape, layers) {
+            if other.net == net {
+                continue;
+            }
+            let required =
+                self.rule_clearance(net, land.as_deref(), other).max(other.clearance_nm).max(clearance_floor_nm);
+            if !shapes_clear(shape, &other.shape, required) {
+                found.push(self.object_blocker(other));
+            }
+        }
+        found
+    }
+
+    /// The named object an indexed copper shape belongs to.
+    fn object_blocker(&self, other: &CopperObject) -> SiteBlocker {
+        let at = other.shape.spine.first().map_or((0, 0), |point| (point.x_nm, point.y_nm));
+        match &other.pad_reference {
+            Some(pad) => SiteBlocker::Pad { pad: pad.clone(), net: other.net.clone() },
+            None if other.net == "<non-plated-hole>" => SiteBlocker::Hole { at },
+            None if other.shape.spine.len() == 1 => SiteBlocker::Via { net: other.net.clone(), at },
+            None => SiteBlocker::Track { net: other.net.clone(), at },
+        }
+    }
+
+    /// The pad or via a drilled hole belongs to (pad drills share the pad's occurrence).
+    fn hole_blocker(&self, hole: &DrilledHole) -> Result<SiteBlocker> {
+        let point = shape(vec![hole.position], 0)?;
+        let pad = self
+            .nearby_copper(&point, &self.board.stackup.copper_layers, 0)
+            .into_iter()
+            .find(|object| object.is_pad && object.occurrence == hole.occurrence)
+            .and_then(|object| object.pad_reference.clone());
+        Ok(match pad {
+            Some(pad) => SiteBlocker::Pad { pad, net: hole.net.clone() },
+            None => SiteBlocker::Via { net: hole.net.clone(), at: (hole.position.x_nm, hole.position.y_nm) },
+        })
     }
 
     /// `_via_layers`: the stackup layers a via spans, in stackup order.

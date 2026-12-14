@@ -118,6 +118,114 @@ impl ChannelLoad {
     }
 }
 
+/// Through-via escape capacity of a ball grid by the vendor counting rules
+/// (E13). An estimate for diagnostics: it never gates routing.
+///
+/// Balls in the outer `surface_rings` leave on the mounting layer. Every
+/// deeper signal ball takes a through via. The first ring of vias leaves on
+/// any other layer without passing between vias; each deeper ball needs a
+/// channel between two vias of that ring, which holds `tracks_between_vias`
+/// tracks on each layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViaEscape {
+    /// The smaller lattice pitch.
+    pub pitch_nm: i64,
+    /// Keep-out radius of a default through via for foreign copper ([`through_via_keepout_nm`]).
+    pub via_keepout_nm: i64,
+    /// Free copper width between two neighbouring vias ([`via_channel_nm`]).
+    pub via_channel_nm: i64,
+    pub tracks_between_vias: i64,
+    /// Tracks the narrowest row or column gap between two balls holds.
+    pub tracks_between_pads: i64,
+    /// Copper width of the field's widest coupled pair at its breakout rules.
+    pub pair_copper_nm: Option<i64>,
+    pub pair_between_vias: Option<bool>,
+    pub pair_between_pads: Option<bool>,
+    /// Signal balls per ring, outermost first.
+    pub signal_rings: Vec<i64>,
+    pub surface_rings: i64,
+    /// Signal balls deeper than the surface rings: one through via each.
+    pub via_balls: i64,
+    /// Of those, the balls deeper than the first ring of vias.
+    pub channel_balls: i64,
+    /// Channels between neighbouring vias around the first ring of vias.
+    pub channels: i64,
+    /// Layers the field's signal nets may use besides the mounting layer.
+    pub via_layers: Vec<CopperLayer>,
+    /// Layers the via balls need; `None` when balls deeper than the first ring
+    /// of vias exist and no track passes between two vias.
+    pub via_layers_needed: Option<i64>,
+}
+
+impl ViaEscape {
+    /// Layers missing by the estimate. Zero when no track passes between two
+    /// vias: the deeper balls then need a gap in the via ring or a narrower
+    /// breakout, which a layer count does not express.
+    pub fn shortfall(&self) -> i64 {
+        self.via_layers_needed.map_or(0, |needed| 0.max(needed - self.via_layers.len() as i64))
+    }
+
+    pub fn report(&self) -> Value {
+        let flag = |value: Option<bool>| value.map_or(Value::Null, Value::Bool);
+        object(vec![
+            ("pitch_nm", int(self.pitch_nm)),
+            ("via_keepout_nm", int(self.via_keepout_nm)),
+            ("via_channel_nm", int(self.via_channel_nm)),
+            ("tracks_between_vias", int(self.tracks_between_vias)),
+            ("tracks_between_pads", int(self.tracks_between_pads)),
+            ("pair_copper_nm", self.pair_copper_nm.map_or(Value::Null, int)),
+            ("pair_between_vias", flag(self.pair_between_vias)),
+            ("pair_between_pads", flag(self.pair_between_pads)),
+            ("signal_rings", Value::Array(self.signal_rings.iter().map(|count| int(*count)).collect())),
+            ("surface_rings", int(self.surface_rings)),
+            ("via_balls", int(self.via_balls)),
+            ("channel_balls", int(self.channel_balls)),
+            ("channels", int(self.channels)),
+            ("via_layers", strings(self.via_layers.iter().map(|layer| layer.value()))),
+            ("via_layers_needed", self.via_layers_needed.map_or(Value::Null, int)),
+            ("shortfall", int(self.shortfall())),
+        ])
+    }
+}
+
+/// Keep-out radius of a default through via for foreign copper on a layer it
+/// spans: the pad with the copper clearance or the drill with the hole
+/// clearance, whichever reaches further.
+pub fn through_via_keepout_nm(board: &PhysicalBoard, clearance_nm: i64) -> i64 {
+    let rules = &board.rules;
+    ((rules.default_via_size_nm + 1).div_euclid(2) + clearance_nm.max(rules.minimum_clearance_nm))
+        .max((rules.default_via_drill_nm + 1).div_euclid(2) + rules.minimum_hole_clearance_nm)
+}
+
+/// The copper width of a coupled pair (two tracks and the gap, at the
+/// breakout width and gap where the rule declares a breakout length) and the
+/// clearance it keeps.
+pub(crate) fn pair_copper(board: &PhysicalBoard, rule: &NetRoutingRule) -> (i64, i64) {
+    let (track, spacing) = channel_rules(board, &rule.net, Some(rule));
+    let gap = rule.breakout_gap_nm.filter(|_| rule.breakout_length_nm.is_some()).or(rule.pair_gap_nm);
+    (2 * track + gap.unwrap_or(spacing), spacing)
+}
+
+/// Whether the coupled pair of `rule` passes as a pair through a gap of
+/// `pad_gap_nm` between two pads, at its own clearance (E13).
+pub(crate) fn pair_between_pads(board: &PhysicalBoard, rule: &NetRoutingRule, pad_gap_nm: i64) -> bool {
+    let (copper, spacing) = pair_copper(board, rule);
+    copper <= pad_gap_nm - 2 * spacing
+}
+
+/// Free copper width between two default through vias `pitch_nm` apart.
+pub fn via_channel_nm(board: &PhysicalBoard, pitch_nm: i64, clearance_nm: i64) -> i64 {
+    0.max(pitch_nm - 2 * through_via_keepout_nm(board, clearance_nm))
+}
+
+/// Tracks of `width_nm` side by side at `clearance_nm` in `free_nm` of copper width.
+fn tracks_in(free_nm: i64, width_nm: i64, clearance_nm: i64) -> i64 {
+    if width_nm + clearance_nm <= 0 {
+        return 0;
+    }
+    0.max((free_nm + clearance_nm).div_euclid(width_nm + clearance_nm))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClusterEscape {
     pub component: String,
@@ -128,6 +236,8 @@ pub struct ClusterEscape {
     pub fields: Vec<PadField>,
     /// Escape track width and clearance of the component's signal nets (the widest).
     pub rules: (i64, i64),
+    /// The through-via estimate of the component's largest ball grid with a signal ball.
+    pub via_escape: Option<ViaEscape>,
 }
 
 impl ClusterEscape {
@@ -148,7 +258,7 @@ impl ClusterEscape {
     }
 
     pub fn report(&self) -> Value {
-        object(vec![
+        let mut entries = vec![
             ("component", text(&self.component)),
             ("pins", int(self.pins.len() as i64)),
             ("inner_signal_pins", Value::Array(self.inner_signal_pins.iter().map(|p| text(&pad_text(p))).collect())),
@@ -171,7 +281,11 @@ impl ClusterEscape {
             ),
             ("overflow", int(self.overflow())),
             ("fields", Value::Array(self.fields.iter().map(|f| f.report(self.rules.0, self.rules.1)).collect())),
-        ])
+        ];
+        if let Some(via_escape) = &self.via_escape {
+            entries.push(("via_escape", via_escape.report()));
+        }
+        object(entries)
     }
 }
 
@@ -229,7 +343,11 @@ impl EscapeDiagnostics {
             (
                 "clusters",
                 Value::Array(
-                    self.clusters.iter().filter(|c| !c.inner_signal_pins.is_empty()).map(|c| c.report()).collect(),
+                    self.clusters
+                        .iter()
+                        .filter(|c| !c.inner_signal_pins.is_empty() || c.via_escape.is_some())
+                        .map(|c| c.report())
+                        .collect(),
                 ),
             ),
             ("pairs", Value::Array(self.pairs.iter().map(|p| p.report()).collect())),
@@ -295,9 +413,10 @@ pub fn escape_diagnostics(board: &PhysicalBoard, options: &EscapePlanOptions) ->
     let signal: IndexSet<String> = pad_nets.values().filter(|net| !zone_nets.contains(*net)).cloned().collect();
     let mut placements: Vec<&Placement> = board.placements.iter().collect();
     placements.sort_by(|a, b| a.reference.cmp(&b.reference));
+    let supplies = ball_grid_supply_nets(board)?;
     let mut clusters = Vec::new();
     for placement in placements {
-        if let Some(cluster) = cluster(board, placement, &pad_nets, &signal, options)? {
+        if let Some(cluster) = cluster(board, placement, &pad_nets, &signal, &supplies, options)? {
             clusters.push(cluster);
         }
     }
@@ -340,6 +459,7 @@ fn cluster(
     placement: &Placement,
     pad_nets: &IndexMap<PadReference, String>,
     signal: &IndexSet<String>,
+    supplies: &IndexSet<String>,
     options: &EscapePlanOptions,
 ) -> Result<Option<ClusterEscape>> {
     let placed = placed_pads(board, placement);
@@ -382,6 +502,17 @@ fn cluster(
     let rules = if nets.is_empty() { channel_rules(board, "", None) } else { net_rules(board, nets) };
     let positions: Vec<Point> = pins.iter().map(|pin| pin.position).collect();
     let fields = pad_fields_of(board, placement, &placed, options)?;
+    // Every signal ball counts here (a ball as wide as a small via is still no
+    // via land), but no supply ball: its via goes to a plane, not out of the field.
+    let signal_pads: IndexSet<&str> = pins
+        .iter()
+        .filter(|pin| is_signal(&pin.net) && pin.net.as_ref().is_some_and(|net| !supplies.contains(net)))
+        .map(|pin| pin.pad.pad.as_str())
+        .collect();
+    let via_escape = fields
+        .iter()
+        .filter(|field| field.kind == "lattice")
+        .find_map(|field| via_escape(board, placement, &placed, field, &signal_pads, pad_nets));
     Ok(Some(ClusterEscape {
         component: placement.reference.clone(),
         bounds: bounds(&positions),
@@ -390,7 +521,142 @@ fn cluster(
         channels,
         fields,
         rules,
+        via_escape,
     }))
+}
+
+/// The through-via estimate of one lattice field of surface balls; None when
+/// no signal ball of it needs a via. Supply balls are not signal balls here.
+///
+/// Track width and clearance are the most common rule among the nets of the
+/// signal balls inside the outer ring (the wider on a tie): a ball of the outer ring leaves
+/// without passing a channel, and a few wide nets do not set what the rest
+/// can do. The pair measure takes the widest pair there.
+fn via_escape(
+    board: &PhysicalBoard,
+    placement: &Placement,
+    placed: &[PlacedPad<'_>],
+    field: &PadField,
+    signal_pads: &IndexSet<&str>,
+    pad_nets: &IndexMap<PadReference, String>,
+) -> Option<ViaEscape> {
+    let (pitch_x, pitch_y) = field.pitch_nm?;
+    let members: IndexSet<&str> = field.pads.iter().map(|pad| pad.pad.as_str()).collect();
+    let balls: Vec<&PlacedPad<'_>> =
+        placed.iter().filter(|item| members.contains(item.0.number.as_str()) && item.2.len() == 1).collect();
+    if balls.len() != field.pads.len() {
+        return None; // Through-hole grids have no via to place.
+    }
+    let (min_x, min_y) =
+        (balls.iter().map(|b| b.0.position.x_nm).min()?, balls.iter().map(|b| b.0.position.y_nm).min()?);
+    let step = |value: i64, origin: i64, pitch: i64| (2 * (value - origin) + pitch).div_euclid(2 * pitch);
+    let depth = |ball: &PlacedPad<'_>| -> i64 {
+        let (column, row) = (step(ball.0.position.x_nm, min_x, pitch_x), step(ball.0.position.y_nm, min_y, pitch_y));
+        column.min(row).min(field.columns - 1 - column).min(field.rows - 1 - row).max(0)
+    };
+    let rings = ((field.columns.min(field.rows) + 1).div_euclid(2)).max(1) as usize;
+    let mut signal_rings = vec![0i64; rings];
+    let mut inner: IndexSet<&str> = IndexSet::new();
+    for ball in &balls {
+        if signal_pads.contains(ball.0.number.as_str()) {
+            signal_rings[(depth(ball) as usize).min(rings - 1)] += 1;
+            if depth(ball) > 0 {
+                let pad = PadReference { component: placement.reference.clone(), pad: ball.0.number.clone() };
+                inner.extend(pad_nets.get(&pad).map(String::as_str));
+            }
+        }
+    }
+    if inner.is_empty() {
+        return None;
+    }
+    let rules: IndexMap<&str, &NetRoutingRule> =
+        board.net_routing_rules.iter().map(|rule| (rule.net.as_str(), rule)).collect();
+    let mut common: BTreeMap<(i64, i64), i64> = BTreeMap::new();
+    for net in &inner {
+        *common.entry(channel_rules(board, net, rules.get(net).copied())).or_insert(0) += 1;
+    }
+    let (width, clearance) = common.iter().max_by_key(|(rule, count)| (**count, **rule)).map(|(rule, _)| *rule)?;
+    while signal_rings.last() == Some(&0) {
+        signal_rings.pop();
+    }
+    let pitch = pitch_x.abs().min(pitch_y.abs());
+    let via_keepout_nm = through_via_keepout_nm(board, clearance);
+    let via_channel_nm = via_channel_nm(board, pitch, clearance);
+    let tracks_between_vias = tracks_in(via_channel_nm, width, clearance);
+    let pad_gap = field.gaps.iter().filter(|gap| gap.kind != "diagonal").map(|gap| gap.gap_nm).min()?;
+    let tracks_between_pads = tracks_in(pad_gap - 2 * clearance, width, clearance);
+    // The widest coupled pair with a ball inside the outer ring, with its own
+    // clearance: breakout width and gap where the rule declares a breakout.
+    let pair = inner
+        .iter()
+        .filter_map(|net| rules.get(net))
+        .filter(|rule| rule.kind == RouteKind::Differential && rule.differential_partner.is_some())
+        .map(|rule| pair_copper(board, rule))
+        .max();
+    let pair_copper_nm = pair.map(|(copper, _)| copper);
+    let surface_rings = tracks_between_pads + 1;
+    let beyond = |ring: i64| -> i64 { signal_rings.iter().skip(ring.max(0) as usize).sum() };
+    let (via_balls, channel_balls) = (beyond(surface_rings), beyond(surface_rings + 1));
+    if via_balls == 0 {
+        return None;
+    }
+    let side = |count: i64| 0.max(count - 2 * surface_rings - 1);
+    let channels = 2 * (side(field.columns) + side(field.rows));
+    let mounted = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+    let mut via_layers: Vec<CopperLayer> = Vec::new();
+    for pad in &field.pads {
+        let Some(net) = pad_nets.get(pad).filter(|_| signal_pads.contains(pad.pad.as_str())) else { continue };
+        for layer in routing_layers(board, net, rules.get(net.as_str()).copied()) {
+            if layer != mounted && !via_layers.contains(&layer) {
+                via_layers.push(layer);
+            }
+        }
+    }
+    via_layers.sort_by_key(|layer| layer_rank(*layer));
+    let via_layers_needed = if channel_balls == 0 {
+        Some(1)
+    } else if tracks_between_vias * channels == 0 {
+        None
+    } else {
+        Some(1.max((channel_balls + tracks_between_vias * channels - 1).div_euclid(tracks_between_vias * channels)))
+    };
+    Some(ViaEscape {
+        pitch_nm: pitch,
+        via_keepout_nm,
+        via_channel_nm,
+        tracks_between_vias,
+        tracks_between_pads,
+        pair_copper_nm,
+        pair_between_vias: pair.map(|(copper, spacing)| copper <= self::via_channel_nm(board, pitch, spacing)),
+        pair_between_pads: pair.map(|(copper, spacing)| copper <= pad_gap - 2 * spacing),
+        signal_rings,
+        surface_rings,
+        via_balls,
+        channel_balls,
+        channels,
+        via_layers,
+        via_layers_needed,
+    })
+}
+
+/// The through-via estimates of every ball grid with a signal ball, by component.
+///
+/// Reads footprints, nets and rules only, so it holds before placement.
+pub fn via_escapes(board: &PhysicalBoard, options: &EscapePlanOptions) -> Result<Vec<(String, ViaEscape)>> {
+    let zone_nets = distribution_zone_nets(board);
+    let pad_nets = pad_net_map(board);
+    let signal: IndexSet<String> = pad_nets.values().filter(|net| !zone_nets.contains(*net)).cloned().collect();
+    let mut placements: Vec<&Placement> = board.placements.iter().collect();
+    placements.sort_by(|a, b| a.reference.cmp(&b.reference));
+    let supplies = ball_grid_supply_nets(board)?;
+    let mut result = Vec::new();
+    for placement in placements {
+        let found = cluster(board, placement, &pad_nets, &signal, &supplies, options)?.and_then(|c| c.via_escape);
+        if let Some(found) = found {
+            result.push((placement.reference.clone(), found));
+        }
+    }
+    Ok(result)
 }
 
 /// Ring gaps on each layer the inner pins reach, against the inner pins there.
@@ -814,7 +1080,7 @@ fn lattice_field(
         }
     }
     let find = |a: Spot, b: Spot| gaps.get(&(a, b)).or_else(|| gaps.get(&(b, a))).cloned();
-    let via_radius = board.rules.default_via_size_nm.div_euclid(2);
+    let via_keepout = through_via_keepout_nm(board, board.rules.minimum_clearance_nm);
     let mut tiles = Vec::new();
     for column in 0..xs.len() as i64 - 1 {
         for row in 0..ys.len() as i64 - 1 {
@@ -829,7 +1095,7 @@ fn lattice_field(
             let via_site = [nw, ne, se, sw]
                 .iter()
                 .filter_map(|spot| at.get(spot))
-                .all(|index| edge_gap(&point, &placed[*index].3) >= via_radius + board.rules.minimum_clearance_nm);
+                .all(|index| edge_gap(&point, &placed[*index].3) >= via_keepout);
             tiles.push(Tile {
                 column,
                 row,

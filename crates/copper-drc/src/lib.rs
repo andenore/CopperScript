@@ -19,6 +19,7 @@ pub mod legality;
 pub mod macros;
 pub mod signal_integrity;
 mod stubs;
+pub mod work_counters;
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -247,6 +248,7 @@ pub fn placement_copper_findings(board: &PhysicalBoard) -> Result<Vec<Finding>> 
 
 /// `run_physical_drc`: check the exact physical IR.
 pub fn run_physical_drc(board: &PhysicalBoard, policy: Policy) -> Result<Report> {
+    let _counted = work_counters::timed(work_counters::Counter::PhysicalDrc);
     use CoverageStatus::*;
     let mut findings: Vec<Finding> = Vec::new();
     let mut covered: Vec<Coverage> = Vec::new();

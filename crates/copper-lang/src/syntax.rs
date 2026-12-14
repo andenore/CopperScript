@@ -393,6 +393,8 @@ pub struct StackupLayerDecl {
 pub struct StackupDecl {
     pub location: Location,
     pub layers: Vec<StackupLayerDecl>,
+    /// `stackup "<fab>/<name>";`: a fabricator's stack-up instead of layers.
+    pub preset: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -413,6 +413,11 @@ impl Parser {
     }
 
     fn stackup(&mut self, location: Location) -> Result<StackupDecl> {
+        if self.current().kind == TokenKind::String {
+            let preset = self.advance().text;
+            self.expect_symbol(";")?;
+            return Ok(StackupDecl { location, layers: Vec::new(), preset: Some(preset) });
+        }
         self.expect_symbol("{")?;
         let mut layers = Vec::new();
         while !self.at_symbol("}") {
@@ -430,7 +435,7 @@ impl Parser {
             layers.push(StackupLayerDecl { location: token.location, kind, name, parameters });
         }
         self.expect_symbol("}")?;
-        Ok(StackupDecl { location, layers })
+        Ok(StackupDecl { location, layers, preset: None })
     }
 
     fn mechanical_item(&mut self, kind: &str, location: Location, profile: bool) -> Result<MechanicalItem> {

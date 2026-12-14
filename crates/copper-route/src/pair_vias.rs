@@ -27,6 +27,8 @@ use crate::routing_clearance::RoutingClearanceIndex;
 use crate::routing_layers::{routing_layers, signal_layer_preferences};
 use crate::surface_path::via_inside_board;
 
+pub(crate) mod field_plan;
+
 /// A caller's rank of a transition's signal and return vias: `None` drops
 /// it, lower ranks come first.
 pub type SiteRank<'a> = &'a dyn Fn(&[Via]) -> Option<i64>;
@@ -196,7 +198,7 @@ fn via(board: &PhysicalBoard, net: &str, position: Point, span: (CopperLayer, Co
 }
 
 fn with_copper(board: &PhysicalBoard, tracks: &[TrackSegment], vias: &[Via]) -> PhysicalBoard {
-    let mut copy = board.clone();
+    let mut copy = crate::counted_copy(board);
     copy.tracks.extend(tracks.iter().cloned());
     copy.vias.extend(vias.iter().cloned());
     copy
@@ -581,6 +583,547 @@ pub(crate) fn local_via_ports(
     Ok(results)
 }
 
+/// The greatest squared distance between the two vias of a field dogbone
+/// pair: diagonal neighbours on the cell-centre lattice.
+fn field_reach(pitch_nm: i64) -> i128 {
+    let reach = i128::from(pitch_nm) + 4;
+    2 * reach * reach
+}
+
+/// Whether `a` and `b` are the per-ball dogbone vias of one pair: each stands
+/// on a cell centre beside a land of its own net in the same ball grid, no
+/// further apart than diagonal neighbours. Such a transition is matched by
+/// construction although its vias are not at the transition spacing.
+pub(crate) fn field_dogbone_pair(board: &PhysicalBoard, a: &Via, b: &Via) -> Result<bool> {
+    let lands = |net: &str| -> Vec<&PadReference> {
+        board.nets.iter().filter(|item| item.name == net).flat_map(|item| item.pads.iter()).collect()
+    };
+    let (first, second) = (lands(&a.net), lands(&b.net));
+    let components: IndexSet<&str> = first
+        .iter()
+        .map(|pad| pad.component.as_str())
+        .filter(|component| second.iter().any(|pad| pad.component == *component))
+        .collect();
+    for component in components {
+        let array = match crate::package_patterns::ball_grid(board, component) {
+            Ok(Some(array)) => array,
+            Ok(None) | Err(crate::unified_error::Error::Value(_)) => continue,
+            Err(error) => return copper_pcb::not_implemented(&error.crash_line()),
+        };
+        let Some(pose) = board.placements.iter().find(|pose| pose.reference == component) else { continue };
+        let half = array.pitch_nm.div_euclid(2);
+        let beside = |via: &Via, pads: &[&PadReference]| {
+            board.footprints[&pose.footprint].pads.iter().any(|pad| {
+                array.balls.contains(&pad.number)
+                    && pads.iter().any(|land| land.component == component && land.pad == pad.number)
+                    && [(1, 1), (1, -1), (-1, 1), (-1, -1)].iter().any(|(dx, dy)| {
+                        copper_pcb::transform::transformed_local_point(
+                            pose,
+                            Point::new(pad.position.x_nm + dx * half, pad.position.y_nm + dy * half),
+                        ) == via.position
+                    })
+            })
+        };
+        let (vx, vy) = (i128::from(a.position.x_nm - b.position.x_nm), i128::from(a.position.y_nm - b.position.y_nm));
+        if vx * vx + vy * vy <= field_reach(array.pitch_nm) && beside(a, &first) && beside(b, &second) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The most field collars offered for one terminal pair.
+const FIELD_COLLARS: usize = 8;
+
+/// The preference of a jointly planned via site pair or lane: ahead of every other.
+const PLANNED_PREFERENCE: i64 = -20;
+
+/// The per-ball dogbone site pairs of two lands of one ball grid, nearest
+/// via separation first and then furthest out of the package. Empty unless
+/// both lands are balls of `component`'s grid (mounted on `surface`, when given).
+fn field_site_choices(
+    board: &PhysicalBoard,
+    positions: (Point, Point),
+    component: &str,
+    second_component: &str,
+    surface: Option<CopperLayer>,
+) -> Result<Vec<(Point, Point)>> {
+    if component != second_component {
+        return Ok(Vec::new());
+    }
+    let array = match crate::package_patterns::ball_grid(board, component) {
+        Ok(Some(array)) => array,
+        Ok(None) | Err(crate::unified_error::Error::Value(_)) => return Ok(Vec::new()),
+        Err(error) => return copper_pcb::not_implemented(&error.crash_line()),
+    };
+    let Some(pose) = board.placements.iter().find(|pose| pose.reference == component) else {
+        return Ok(Vec::new());
+    };
+    let mounted = if pose.side == copper_physical::BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+    if surface.is_some_and(|surface| surface != mounted) {
+        return Ok(Vec::new());
+    }
+    let footprint = &board.footprints[&pose.footprint];
+    let land = |position: Point| {
+        footprint.pads.iter().find(|pad| {
+            array.balls.contains(&pad.number)
+                && copper_pcb::transform::transformed_local_point(pose, pad.position) == position
+        })
+    };
+    let (Some(a), Some(b)) = (land(positions.0), land(positions.1)) else { return Ok(Vec::new()) };
+    let half = array.pitch_nm.div_euclid(2);
+    let site = |local: Point, (dx, dy): (i64, i64)| {
+        copper_pcb::transform::transformed_local_point(pose, Point::new(local.x_nm + dx * half, local.y_nm + dy * half))
+    };
+    let outward = paired_terminal_outward(board, positions.0, positions.1, component, second_component)?;
+    let corners = [(1, 1), (1, -1), (-1, 1), (-1, -1)];
+    let mut choices: Vec<((i128, i128, usize, usize), Point, Point)> = Vec::new();
+    for (i, da) in corners.iter().enumerate() {
+        for (j, db) in corners.iter().enumerate() {
+            let (sa, sb) = (site(a.position, *da), site(b.position, *db));
+            if sa == sb {
+                continue;
+            }
+            let (vx, vy) = (i128::from(sa.x_nm - sb.x_nm), i128::from(sa.y_nm - sb.y_nm));
+            if vx * vx + vy * vy > field_reach(array.pitch_nm) {
+                continue;
+            }
+            let moved = (
+                i128::from(sa.x_nm + sb.x_nm - positions.0.x_nm - positions.1.x_nm),
+                i128::from(sa.y_nm + sb.y_nm - positions.0.y_nm - positions.1.y_nm),
+            );
+            let out = moved.0 * i128::from(outward.x_nm) + moved.1 * i128::from(outward.y_nm);
+            choices.push(((vx * vx + vy * vy, -out, i, j), sa, sb));
+        }
+    }
+    choices.sort_by_key(|choice| choice.0);
+    Ok(choices.into_iter().map(|(_, sa, sb)| (sa, sb)).collect())
+}
+
+/// Keepouts that hold the planned per-ball dogbone via sites free for each
+/// land of a differential pair whose two lands are balls of one grid, for the
+/// bypass and ordinary escape planners (and, with `pads`, for capacitor poses
+/// on the other layers). The sites, the layer and the lane of all such pairs
+/// are chosen together (`field_plan`). A pair's way out on its inner layer is
+/// held too (`pair-field-lane-*`): closed to vias on every layer and to
+/// tracks on that one, from the vias to the end of the taper beyond the
+/// field. Every id ends in `:` and the pair's first net.
+pub(crate) fn pair_field_halos(board: &PhysicalBoard, pads: bool) -> Result<Vec<copper_physical::CopperKeepout>> {
+    // A held site keeps the clearance around its via free as well: a track
+    // that only passes the via pad closer than that seals the site too.
+    let half = crate::escape_plan::through_via_keepout_nm(board, board.rules.minimum_clearance_nm);
+    let mut halos = Vec::new();
+    for plan in field_plan::field_pair_plans(board)?.iter() {
+        if let Some(planned) = &plan.lane {
+            for area in planned.areas(plan.sites, planned.reach, false) {
+                let (from, to, low, high) = area;
+                let lane = &planned.lane;
+                let vertices =
+                    vec![lane.point(from, low), lane.point(to, low), lane.point(to, high), lane.point(from, high)];
+                let others: Vec<CopperLayer> =
+                    board.stackup.copper_layers.iter().copied().filter(|layer| *layer != planned.layer).collect();
+                for (layers, block_tracks) in [(vec![planned.layer], true), (others, false)] {
+                    halos.push(copper_physical::CopperKeepout {
+                        id: format!("pair-field-lane-{}:{}", halos.len(), plan.net),
+                        layers,
+                        vertices: vertices.clone(),
+                        block_tracks,
+                        block_vias: true,
+                        block_pads: false,
+                        block_zones: false,
+                        block_footprints: false,
+                    });
+                }
+            }
+        }
+        if let Some(path) = &plan.path {
+            let rule = board.net_routing_rules.iter().find(|rule| rule.net == plan.net);
+            let width = rule.map_or(board.rules.default_track_width_nm, |rule| width_of(board, rule));
+            let reach = width.div_euclid(2) + board.rules.minimum_clearance_nm;
+            halos.extend(path_halos(board, path, &plan.net, reach, halos.len()));
+        }
+        for site in [plan.sites.0, plan.sites.1] {
+            let vertices = vec![
+                Point::new(site.x_nm - half, site.y_nm - half),
+                Point::new(site.x_nm + half, site.y_nm - half),
+                Point::new(site.x_nm + half, site.y_nm + half),
+                Point::new(site.x_nm - half, site.y_nm + half),
+            ];
+            let others: Vec<CopperLayer> =
+                board.stackup.copper_layers.iter().copied().filter(|layer| *layer != plan.mounted).collect();
+            for (layers, block_pads) in [(vec![plan.mounted], false), (others, pads)] {
+                halos.push(copper_physical::CopperKeepout {
+                    id: format!("pair-field-halo-{}:{}", halos.len(), plan.net),
+                    layers,
+                    vertices: vertices.clone(),
+                    block_tracks: true,
+                    block_vias: true,
+                    block_pads,
+                    block_zones: false,
+                    block_footprints: false,
+                });
+            }
+        }
+    }
+    Ok(halos)
+}
+
+/// The held via sites and lanes of the field pairs that have no copper yet,
+/// other than the pair of `net`: while one pair is searched, the planned
+/// escapes of the others stay free, so an early pair does not run over the
+/// vias or across the ball lines of a later one.
+pub(crate) fn pending_pair_holds(
+    board: &PhysicalBoard,
+    tracks: &[TrackSegment],
+    net: &str,
+) -> Result<Vec<copper_physical::CopperKeepout>> {
+    let routed: IndexSet<&str> = tracks.iter().map(|track| track.net.as_str()).collect();
+    Ok(pair_field_halos(board, false)?
+        .into_iter()
+        .filter(|halo| {
+            halo.id
+                .strip_prefix("pair-field-")
+                .and_then(|rest| rest.split_once(':'))
+                .is_some_and(|(_, owner)| owner != net && !routed.contains(owner))
+        })
+        .collect())
+}
+
+/// Per-ball dogbones for a pair whose lands lie inside a ball grid: each
+/// member takes a straight stub to a through via at the centre of one of its
+/// own neighbouring cells, as a single net's fan-out does, and the pair joins
+/// on the other layer. Side-by-side vias at the transition spacing do not fit
+/// between the balls of a fine-pitch array, and lands some rings deep have no
+/// surface path to a site outside it. Sites that put the two vias nearest
+/// each other come first, then those further out from the package centre.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn field_dogbone_ports(
+    board: &PhysicalBoard,
+    index: &RoutingClearanceIndex<'_>,
+    first: &NetRoutingRule,
+    second: &NetRoutingRule,
+    positions: (Point, Point),
+    component: &str,
+    second_component: &str,
+    surface: CopperLayer,
+    planned: Option<(Point, Point)>,
+    only_planned: bool,
+) -> Result<Vec<Port>> {
+    let mut choices = field_site_choices(board, positions, component, second_component, Some(surface))?;
+    match planned.filter(|_| only_planned) {
+        // A via lattice's sites: these and no other (every other cell is another ball's).
+        Some(sites) => choices = if choices.is_empty() { Vec::new() } else { vec![sites] },
+        // The jointly planned sites come first.
+        None => choices.sort_by_key(|choice| Some(*choice) != planned),
+    }
+    let outward = paired_terminal_outward(board, positions.0, positions.1, component, second_component)?;
+    let width = width_of(board, first);
+    let clearance = clearance_of(board, first, second);
+    let mut ports = Vec::new();
+    for (sa, sb) in choices {
+        if ports.len() >= FIELD_COLLARS {
+            break;
+        }
+        let lanes = [
+            tracks(&first.net, &[positions.0, sa], width, surface, Some(&index.breakout)),
+            tracks(&second.net, &[positions.1, sb], width, surface, Some(&index.breakout)),
+        ];
+        if !legal(board, index, &lanes[0], &lanes[1], clearance)? {
+            continue;
+        }
+        let center = Point::new((sa.x_nm + sb.x_nm).div_euclid(2), (sa.y_nm + sb.y_nm).div_euclid(2));
+        // The collar's heading only orders return-via sites: out of the package.
+        let heading = (0..8usize)
+            .max_by_key(|h| (HEADS[*h].0 * outward.x_nm + HEADS[*h].1 * outward.y_nm, std::cmp::Reverse(*h)))
+            .expect("eight headings");
+        let (hx, hy) = HEADS[heading];
+        let side = hx * (sa.y_nm - center.y_nm) - hy * (sa.x_nm - center.x_nm);
+        let [first_lane, second_lane] = lanes;
+        ports.push(Port {
+            center,
+            heading,
+            sign: if side >= 0 { 1 } else { -1 },
+            first: first_lane,
+            second: second_lane,
+            preference: if Some((sa, sb)) == planned { PLANNED_PREFERENCE } else { 9 },
+        });
+    }
+    Ok(ports)
+}
+
+/// The lead-out, beyond the outermost ball line, at which the two members of
+/// a field pair start to converge, and the coupled tail that ends the port.
+const FIELD_LANE_TAIL_NM: i64 = 300_000;
+
+/// One way out of the field for a per-ball dogbone pair: a heading and the
+/// two neighbouring ball lines its members follow to `edge`, one pitch beyond
+/// the outermost ball line.
+#[derive(Clone, Debug)]
+pub(crate) struct FieldLane {
+    heading: usize,
+    order: usize,
+    channels: (i64, i64),
+    edge: i64,
+}
+
+impl FieldLane {
+    fn along(&self, p: Point) -> i64 {
+        let (dx, dy) = HEADS[self.heading];
+        dx * p.x_nm + dy * p.y_nm
+    }
+    fn across(&self, p: Point) -> i64 {
+        let (dx, dy) = HEADS[self.heading];
+        -dy * p.x_nm + dx * p.y_nm
+    }
+    fn point(&self, along: i64, across: i64) -> Point {
+        let (dx, dy) = HEADS[self.heading];
+        Point::new(dx * along - dy * across, dy * along + dx * across)
+    }
+}
+
+/// The lanes of two dogbone via `sites` in `component`'s grid, headings out of
+/// the package first, with half the grid pitch.
+struct FieldLanes {
+    lanes: Vec<FieldLane>,
+    half: i64,
+    off_axes: bool,
+    apart: i64,
+}
+
+fn field_lanes(board: &PhysicalBoard, sites: (Point, Point), component: &str) -> Result<FieldLanes> {
+    let mut field = FieldLanes { lanes: Vec::new(), half: 0, off_axes: false, apart: 0 };
+    let array = match crate::package_patterns::ball_grid(board, component) {
+        Ok(Some(array)) => array,
+        Ok(None) | Err(crate::unified_error::Error::Value(_)) => return Ok(field),
+        Err(error) => return copper_pcb::not_implemented(&error.crash_line()),
+    };
+    let Some(pose) = board.placements.iter().find(|pose| pose.reference == component) else {
+        return Ok(field);
+    };
+    let place = |x: i64, y: i64| copper_pcb::transform::transformed_local_point(pose, Point::new(x, y));
+    let (x0, y0) = (array.xs_nm[0], array.ys_nm[0]);
+    let (x1, y1) = (array.xs_nm[array.xs_nm.len() - 1], array.ys_nm[array.ys_nm.len() - 1]);
+    let corners = [place(x0, y0), place(x1, y0), place(x0, y1), place(x1, y1)];
+    // Only a grid whose ball lines run along the board axes has octilinear channels.
+    if corners[0].x_nm != corners[2].x_nm && corners[0].y_nm != corners[2].y_nm {
+        field.off_axes = true;
+        return Ok(field);
+    }
+    let low = Point::new(
+        corners.iter().map(|c| c.x_nm).min().expect("corners"),
+        corners.iter().map(|c| c.y_nm).min().expect("corners"),
+    );
+    let high = Point::new(
+        corners.iter().map(|c| c.x_nm).max().expect("corners"),
+        corners.iter().map(|c| c.y_nm).max().expect("corners"),
+    );
+    field.half = array.pitch_nm.div_euclid(2);
+    let outward = paired_terminal_outward(board, sites.0, sites.1, component, component)?;
+    let mut headings = [0usize, 2, 4, 6];
+    headings.sort_by_key(|h| (-(HEADS[*h].0 * outward.x_nm + HEADS[*h].1 * outward.y_nm), *h));
+    for (order, &heading) in headings.iter().enumerate() {
+        let mut lane = FieldLane { heading, order, channels: (0, 0), edge: 0 };
+        lane.edge = lane.along(low).max(lane.along(high)) + array.pitch_nm;
+        let (ca0, cb0) = (lane.across(sites.0), lane.across(sites.1));
+        for (sa, sb) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
+            let (ca, cb) = (ca0 + sa * field.half, cb0 + sb * field.half);
+            if ((ca - cb).abs() - array.pitch_nm).abs() > 2 * array.tolerance_nm {
+                field.apart += 1;
+                continue;
+            }
+            field.lanes.push(FieldLane { heading, order, channels: (ca, cb), edge: lane.edge });
+        }
+    }
+    Ok(field)
+}
+
+/// Onward lanes of a per-ball dogbone pair on the other layer. Between the
+/// through vias of a populated grid there is room for one track, not for a
+/// coupled pair, so each member runs alone along a ball line (the channel
+/// between two via rows), the two in neighbouring channels, and they take the
+/// pair pitch one pitch beyond the outermost ball line. `sites` are the two
+/// vias; headings out of the package come first.
+#[allow(clippy::too_many_arguments)]
+fn field_lane_ports(
+    board: &PhysicalBoard,
+    index: &RoutingClearanceIndex<'_>,
+    first: &NetRoutingRule,
+    second: &NetRoutingRule,
+    sites: (Point, Point),
+    component: &str,
+    layer: CopperLayer,
+    offset: i64,
+    planned: Option<&((Point, Point), field_plan::PlannedLane)>,
+    trace: &mut TransitionTrace,
+) -> Result<Vec<Port>> {
+    let field = field_lanes(board, sites, component)?;
+    if field.off_axes {
+        trace.count("field_lane_grid_not_on_axes", 1);
+    }
+    if field.apart > 0 {
+        trace.count("field_lane_channels_not_neighbours", field.apart);
+    }
+    let half = field.half;
+    let width = width_of(board, first);
+    let clearance = clearance_of(board, first, second);
+    let mut ports = Vec::new();
+    for choice in &field.lanes {
+        let (heading_index, order, edge) = (choice.heading, choice.order, choice.edge);
+        let (ca, cb) = choice.channels;
+        let (along, across) = (|p: Point| choice.along(p), |p: Point| choice.across(p));
+        let point = |a: i64, c: i64| choice.point(a, c);
+        let sign = if ca > cb { 1 } else { -1 };
+        let middle = (ca + cb).div_euclid(2);
+        let lane_normal = normal(heading_index, offset);
+        let lane = |site: Point, channel: i64, side: i64| -> Option<Vec<Point>> {
+            let target = across(shift(point(0, middle), lane_normal, side));
+            let turn = (channel - target).abs();
+            let start = along(site) + half;
+            if start > edge {
+                return None;
+            }
+            Some(vec![
+                site,
+                point(start, channel),
+                point(edge, channel),
+                point(edge + turn, target),
+                point(edge + half + FIELD_LANE_TAIL_NM, target),
+            ])
+        };
+        let (Some(a), Some(b)) = (lane(sites.0, ca, sign), lane(sites.1, cb, -sign)) else {
+            trace.count("field_lane_site_beyond_edge", 1);
+            continue;
+        };
+        let lanes = [
+            tracks(&first.net, &a, width, layer, Some(&index.breakout)),
+            tracks(&second.net, &b, width, layer, Some(&index.breakout)),
+        ];
+        if let Some(reason) = crate::pair_search::illegal_reason(board, index, &lanes[0], &lanes[1], clearance)? {
+            trace.count(&format!("field_lane_rejected_{reason}"), 1);
+            // The first blocker of the lanes, by kind and net, for the report.
+            if let Some(blocker) = lanes.iter().flatten().find_map(|track| {
+                index.track_blocker_records(track).ok().and_then(|records| records.into_iter().next())
+            }) {
+                let net = blocker.net.as_deref().unwrap_or("no_net");
+                let at = blocker.positions_nm.first().copied().unwrap_or_default();
+                trace.count(
+                    &format!(
+                        "field_lane_blocked_by_{}_{net}_{}_{}_{}_{}",
+                        blocker.reason,
+                        blocker.identity,
+                        layer.value(),
+                        at.0 / 10_000,
+                        at.1 / 10_000
+                    ),
+                    1,
+                );
+            }
+            continue;
+        }
+        let [first_lane, second_lane] = lanes;
+        ports.push(Port {
+            center: point(edge + half + FIELD_LANE_TAIL_NM, middle),
+            heading: heading_index,
+            sign,
+            first: first_lane,
+            second: second_lane,
+            preference: if planned.is_some_and(|(planned_sites, lane)| {
+                *planned_sites == sites
+                    && lane.layer == layer
+                    && lane.lane.heading == heading_index
+                    && lane.lane.channels == (ca, cb)
+            }) {
+                PLANNED_PREFERENCE
+            } else {
+                order as i64 - 4
+            },
+        });
+    }
+    Ok(ports)
+}
+
+/// The inner port of a planned field path (E15): the two member polylines
+/// from the vias `pair` to the coupled tail, if they are the path's vias and
+/// its copper is legal on `board`; otherwise `None`, counted in the trace.
+#[allow(clippy::too_many_arguments)]
+fn planned_path_port(
+    board: &PhysicalBoard,
+    index: &RoutingClearanceIndex<'_>,
+    first: &NetRoutingRule,
+    second: &NetRoutingRule,
+    pair: &[Via],
+    path: &crate::field_channels::PairPath,
+    trace: &mut TransitionTrace,
+) -> Result<Option<Port>> {
+    if path.first.first() != Some(&pair[0].position) || path.second.first() != Some(&pair[1].position) {
+        trace.count("field_path_other_sites", 1);
+        return Ok(None);
+    }
+    let width = width_of(board, first);
+    let lanes = [
+        tracks(&first.net, &path.first, width, path.layer, Some(&index.breakout)),
+        tracks(&second.net, &path.second, width, path.layer, Some(&index.breakout)),
+    ];
+    let clearance = clearance_of(board, first, second);
+    if let Some(reason) = crate::pair_search::illegal_reason(board, index, &lanes[0], &lanes[1], clearance)? {
+        trace.count(&format!("field_path_illegal_{reason}"), 1);
+        trace.count("field_path_fallback_to_lanes", 1);
+        return Ok(None);
+    }
+    trace.count("field_path_planned", 1);
+    let [first_lane, second_lane] = lanes;
+    Ok(Some(Port {
+        center: path.center,
+        heading: path.heading,
+        sign: path.sign,
+        first: first_lane,
+        second: second_lane,
+        preference: PLANNED_PREFERENCE,
+    }))
+}
+
+/// Keep-outs along the members of a planned field path (E15): on its layer
+/// closed to tracks and vias, on the others to vias, `reach` beyond each
+/// member's centre line. Every id ends in `:` and `net`.
+fn path_halos(
+    board: &PhysicalBoard,
+    path: &crate::field_channels::PairPath,
+    net: &str,
+    reach: i64,
+    first_id: usize,
+) -> Vec<copper_physical::CopperKeepout> {
+    let mut halos = Vec::new();
+    for member in [&path.first, &path.second] {
+        for piece in member.windows(2) {
+            let (dx, dy) = ((piece[1].x_nm - piece[0].x_nm).signum(), (piece[1].y_nm - piece[0].y_nm).signum());
+            let amount =
+                if dx != 0 && dy != 0 { (reach as f64 / std::f64::consts::SQRT_2).ceil() as i64 } else { reach };
+            let (ex, ey, mx, my) = (dx * amount, dy * amount, -dy * amount, dx * amount);
+            let vertices = vec![
+                Point::new(piece[0].x_nm - ex + mx, piece[0].y_nm - ey + my),
+                Point::new(piece[1].x_nm + ex + mx, piece[1].y_nm + ey + my),
+                Point::new(piece[1].x_nm + ex - mx, piece[1].y_nm + ey - my),
+                Point::new(piece[0].x_nm - ex - mx, piece[0].y_nm - ey - my),
+            ];
+            let others: Vec<CopperLayer> =
+                board.stackup.copper_layers.iter().copied().filter(|layer| *layer != path.layer).collect();
+            for (layers, block_tracks) in [(vec![path.layer], true), (others, false)] {
+                halos.push(copper_physical::CopperKeepout {
+                    id: format!("pair-field-path-{}:{net}", first_id + halos.len()),
+                    layers,
+                    vertices: vertices.clone(),
+                    block_tracks,
+                    block_vias: true,
+                    block_pads: false,
+                    block_zones: false,
+                    block_footprints: false,
+                });
+            }
+        }
+    }
+    halos
+}
+
 /// `_interleave`: stable family diversity inside a finite allowance.
 fn interleave<T: Clone>(groups: &[Vec<T>], limit: usize) -> Vec<T> {
     let mut cursors: Vec<(usize, usize)> = (0..groups.len()).map(|g| (g, 0)).collect();
@@ -719,6 +1262,24 @@ pub(crate) fn transitions(
         return Ok(select_domains(results));
     }
     let Some(span) = crate::routing_vias::physical_via_span(board, surface, layer) else { return Ok(Vec::new()) };
+    // A pair with a jointly planned lane out of a ball grid leaves by per-ball
+    // dogbones on its planned layer only: matched vias off the cell centres and
+    // a coupled run through the field take the vias and ball lines of the others.
+    let plan = if component == second_component { field_plan::plan_for(board, component, positions)? } else { None };
+    let planned_sites = plan.as_ref().map(|(sites, _, _, _)| *sites);
+    // A via lattice's sites bind the pair as a planned lane does.
+    let lattice_sites = plan.as_ref().is_some_and(|(_, _, fixed, _)| *fixed);
+    let planned_path = plan.as_ref().and_then(|(_, _, _, path)| path.clone());
+    let planned_lane = plan.and_then(|(sites, lane, _, _)| lane.map(|lane| (sites, lane)));
+    if planned_lane.as_ref().is_some_and(|(_, lane)| lane.layer != layer) {
+        trace.count("field_plan_other_layer", 1);
+        return Ok(Vec::new());
+    }
+    // So does a planned field path (E15): its layer and no other.
+    if planned_path.as_ref().is_some_and(|path| path.layer != layer) {
+        trace.count("field_path_other_layer", 1);
+        return Ok(Vec::new());
+    }
     let wide_offset = (transition_spacing(board, first, second) + 1).div_euclid(2);
     let mut wide = port_request(
         board,
@@ -736,7 +1297,10 @@ pub(crate) fn transitions(
     .ports()?;
     let mut results: Vec<Transition> = Vec::new();
     let mut rejections: IndexMap<&str, i64> = IndexMap::new();
-    for family in 0..3 {
+    for family in 0..4 {
+        if (planned_lane.is_some() || lattice_sites) && family < 3 {
+            continue;
+        }
         if family == 1 {
             if !results.is_empty() && !include_outer {
                 break;
@@ -771,8 +1335,24 @@ pub(crate) fn transitions(
                 layer,
                 trace,
             )?;
+        } else if family == 3 {
+            if !results.is_empty() {
+                break;
+            }
+            wide = field_dogbone_ports(
+                board,
+                &index,
+                first,
+                second,
+                positions,
+                component,
+                second_component,
+                surface,
+                planned_sites,
+                lattice_sites,
+            )?;
         }
-        trace.count(&format!("{}_surface_collars", ["short", "outer", "local"][family]), wide.len() as i64);
+        trace.count(&format!("{}_surface_collars", ["short", "outer", "local", "field"][family]), wide.len() as i64);
         for collar in &wide {
             *rejections.entry("collars").or_default() += 1;
             let pair = vec![
@@ -845,20 +1425,52 @@ pub(crate) fn transitions(
             held.tracks.extend(branches.1.iter().cloned());
             held.vias = board.vias.iter().cloned().chain(transition_vias.iter().cloned()).collect();
             let held_index = RoutingClearanceIndex::new(&held)?;
-            let inner_ports = port_request(
-                &held,
-                &held_index,
-                first,
-                second,
-                (pair[0].position, pair[1].position),
-                component,
-                second_component,
-                offset,
-                layer,
-                &PORT_LENGTHS_NM,
-                true,
-            )
-            .ports()?;
+            // A planned field path replaces the straight lanes; if it is
+            // illegal now, the lanes stand in for it.
+            let planned_port = match &planned_path {
+                Some(path) if family == 3 => planned_path_port(&held, &held_index, first, second, &pair, path, trace)?,
+                _ => None,
+            };
+            let mut inner_ports = if let Some(port) = planned_port.clone() {
+                vec![port]
+            } else if family == 3 {
+                field_lane_ports(
+                    &held,
+                    &held_index,
+                    first,
+                    second,
+                    (pair[0].position, pair[1].position),
+                    component,
+                    layer,
+                    offset,
+                    planned_lane.as_ref(),
+                    trace,
+                )?
+            } else {
+                Vec::new()
+            };
+            if family == 3 {
+                trace.count("field_lane_collars", inner_ports.len() as i64);
+            }
+            let coupled_ports = if planned_lane.is_some() || planned_port.is_some() {
+                Vec::new()
+            } else {
+                port_request(
+                    &held,
+                    &held_index,
+                    first,
+                    second,
+                    (pair[0].position, pair[1].position),
+                    component,
+                    second_component,
+                    offset,
+                    layer,
+                    &PORT_LENGTHS_NM,
+                    true,
+                )
+                .ports()?
+            };
+            inner_ports.extend(coupled_ports);
             trace.count("middle_layer_collars", inner_ports.len() as i64);
             if inner_ports.is_empty() {
                 trace.record("middle_layer_blocked", &sites, None, &[], &[], None)?;

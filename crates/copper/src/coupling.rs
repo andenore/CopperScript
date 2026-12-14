@@ -1,6 +1,6 @@
 //! `copper coupling BOARD (--from NET | --antenna NAME) --to NET [--to NET]... [--run RUN] [--band LOW:HIGH]
 //! [--ground NET]... [--terminate END=OHMS]... [--fidelity {coarse,fine}] [--budget SECONDS] [--margin MM]
-//! [--threads N] [--describe] [--json] [--locked] [--offline] [--layers {2,4,6}] [--fab-profile PROFILE]
+//! [--threads N] [--describe] [--json] [--locked] [--offline] [--layers COUNT] [--fab-profile PROFILE]
 //! [--footprint-root DIR]... [--allow-proxy-footprints]`:
 //! the full-wave coupling from one net, or from a `constraint antenna`'s feed, to the ends of other nets.
 //!
@@ -34,8 +34,8 @@ use crate::pypath;
 
 const USAGE: &str = "usage: copper coupling [-h] (--from NET | --antenna NAME) --to NET [--to NET ...] [--run RUN] \
 [--band LOW:HIGH] [--ground NET] [--terminate END=OHMS] [--excite END] [--receiver END] [--stitch MM] [--fidelity {coarse,fine}] [--budget SECONDS] \
-[--margin MM] [--threads N] [--describe] [--json] [--locked] [--offline] [--layers {2,4,6}] \
-[--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}] [--footprint-root FOOTPRINT_ROOT] \
+[--margin MM] [--threads N] [--describe] [--json] [--locked] [--offline] [--layers COUNT] \
+[--fab-profile PROFILE] [--footprint-root FOOTPRINT_ROOT] \
 [--allow-proxy-footprints] board";
 
 const SUMMARY: &str = "full-wave coupling from a net or an antenna's feed to the ends of other nets";
@@ -338,14 +338,17 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers").map(str::trim) {
         None => None,
         Some(text) => match text.parse::<i64>() {
-            Ok(value) if [2, 4, 6].contains(&value) => Some(value),
+            Ok(value) if copper_pcb::configuration::supported_layer_count(value) => Some(value),
             _ => {
-                return usage_error(err, &format!("argument --layers: invalid choice: '{text}' (choose from 2, 4, 6)"));
+                return usage_error(
+                    err,
+                    &format!("argument --layers: invalid choice: '{text}' (choose an even count from 2 to 32)"),
+                );
             }
         },
     };
     let profile = parsed.value("--fab-profile").unwrap_or("generic");
-    if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&profile) {
+    if !copper_lang::fab::is_profile(profile) {
         return usage_error(err, &format!("argument --fab-profile: invalid choice: '{profile}'"));
     }
 

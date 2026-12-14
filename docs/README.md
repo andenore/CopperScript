@@ -10,7 +10,7 @@ The installed CLI guide is the common workflow bootstrap across repositories.
 | Author board silkscreen or change default branding | [Silkscreen](silkscreen.md) |
 | Arch the corners of RF, analog or tuned pair nets | [Arched corners](language-reference.md#arched-corners) |
 | Run check, compile, placement or export | [CLI workflow](cli-workflow.md) |
-| Configure a board build | [Board configuration](board-configuration.md), [Make builds](make-builds.md), [examples](../examples/README.md) |
+| Configure a board build | [Board configuration](board-configuration.md), [Fabricator files](fab-profiles.md), [Make builds](make-builds.md), [examples](../examples/README.md) |
 | Find parts across dependencies | [Library context](library-context.md) |
 | Resolve or pin footprints | [Footprint dependencies](footprint-dependencies.md) |
 | Read compact reports or requirement coverage | [LLM workflow](llm-workflow.md) |
@@ -18,7 +18,7 @@ The installed CLI guide is the common workflow bootstrap across repositories.
 | Understand or change the routing pipeline, its rules and how changes are measured | [Routing](routing.md) |
 | Plan closure of the measured Rust CopperProbe routing failures | [Rust placement and routing closure plan](rust-routing-closure-plan.md), subordinate to [routing](routing.md) and the escape plan |
 | Change routing or native repair | [Filled-copper feedback](filled-copper-feedback.md); follow linked specialized references only as needed |
-| Plan or implement joint escape planning (side, layer, order per package) | [Escape planning plan](escape-planning-plan.md); implemented contract: [escape planning](escape-planning.md) |
+| Plan or implement joint escape planning (side, layer, order per package) | [Escape planning plan](escape-planning-plan.md); implemented contract: [escape planning](escape-planning.md); why ball grids still fail and the direction from here: [BGA escape review](bga-escape-review.md) |
 | Investigate blocked package exits | [Required reference-layout comparison](component-integration-guidelines.md#package-escape-faults-reference-comparison-is-required) |
 | Profile or compare routing | [Routing performance](routing-performance.md) |
 | Build, install or test `copper` | [Rust workspace](../crates/README.md) |

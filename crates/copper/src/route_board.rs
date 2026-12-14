@@ -574,7 +574,7 @@ fn check_arguments(parsed: Parsed) -> Result<Arguments, Checked> {
                 let valid = match kind {
                     IntKind::Any => true,
                     IntKind::Nonnegative => value >= 0,
-                    IntKind::Layers => [2, 4, 6].contains(&value),
+                    IntKind::Layers => copper_pcb::configuration::supported_layer_count(value),
                 };
                 if !valid {
                     return usage(format!("argument {name}: invalid value: '{text}'"));
@@ -597,9 +597,11 @@ fn check_arguments(parsed: Parsed) -> Result<Arguments, Checked> {
             Err(Stop::Value { message, .. } | Stop::UnknownPart { message, .. }) => return usage(message),
         }
     }
+    let fab_profiles = copper_lang::fab::profiles();
+    let fab_profiles: Vec<&str> = fab_profiles.iter().map(String::as_str).collect();
     let choices: [(&str, &[&str]); 3] = [
         ("--routing-profile", &["quick", "balanced", "thorough"]),
-        ("--fab-profile", &["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"]),
+        ("--fab-profile", &fab_profiles),
         ("--stop-after", &STOP_STAGES),
     ];
     for (name, allowed) in choices {
@@ -992,8 +994,15 @@ fn route(
     if ground_via_in_pad && !stitch_enabled {
         return Err(fail("--ground-via-in-pad requires a declared copper zone".to_owned()));
     }
-    if ground_via_in_pad && arguments.fab_profile != "jlcpcb-six-layer" {
-        return Err(fail("--ground-via-in-pad requires the JLCPCB six-layer profile".to_owned()));
+    if ground_via_in_pad
+        && !copper_lang::fab::profile(&arguments.fab_profile)
+            .is_some_and(|profile| profile.includes_filled_capped_vias())
+    {
+        return Err(fail(
+            "--ground-via-in-pad requires a fabrication profile that includes filled and capped vias \
+             (such as jlcpcb-six-layer)"
+                .to_owned(),
+        ));
     }
     let (zone_pads, ground_pads) = zone_and_ground_pads(&board);
     let mut preferred_ground_pads: Vec<PadReference> =
@@ -1195,8 +1204,8 @@ fn route(
         };
         let escape_plan = arguments.boolean("--escape-plan", false);
         let bus_layers = arguments.boolean("--bus-layers", false);
-        let array_flow = arguments.boolean("--array-flow", false);
-        let via_lattice = arguments.boolean("--via-lattice", false);
+        let array_flow = arguments.boolean("--array-flow", EscapePlanOptions::default().array_flow);
+        let via_lattice = arguments.boolean("--via-lattice", EscapePlanOptions::default().via_lattice);
         let escape_plan_options = (escape_plan || bus_layers || array_flow || via_lattice).then(|| EscapePlanOptions {
             two_end_order: escape_plan || bus_layers,
             bus_layers,
@@ -1937,10 +1946,22 @@ fn finish(
         let options = EscapePlanOptions { two_end_order: true, bus_layers, ..EscapePlanOptions::default() };
         put("escape_plan", copper_route::escape_plan::plan_two_end_escapes(placement_board, &options, None)?.report());
     }
-    if arguments.boolean("--array-flow", false) {
+    if arguments.boolean("--array-flow", EscapePlanOptions::default().array_flow) {
         let options = EscapePlanOptions { array_flow: true, ..EscapePlanOptions::default() };
         let items = copper_route::escape_plan::plan_array_escapes(placement_board, &options)?;
         put("array_escape", Value::Array(items.iter().map(|item| item.report()).collect()));
+    }
+    // The via lattice the pipeline planned on this placement (planned again:
+    // the plan is deterministic), with each unsited ball's refused cells.
+    if arguments.boolean("--via-lattice", EscapePlanOptions::default().via_lattice) && result.stopped_after.is_none() {
+        let options = EscapePlanOptions {
+            array_flow: arguments.boolean("--array-flow", EscapePlanOptions::default().array_flow),
+            via_lattice: true,
+            ..EscapePlanOptions::default()
+        };
+        if let Some(section) = copper_route::flow::via_lattice_report(placement_board, &options)? {
+            put("via_lattice", section);
+        }
     }
     let plan = copper_route::unified_router::fine_region_plan(&output_board, &fresh)
         .map_err(|error| copper_pcb::Error::NotImplemented(error.crash_line()))?;

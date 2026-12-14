@@ -53,17 +53,22 @@ impl PhysicalOptions {
         if options.board_width_mm <= 0.0 || options.board_height_mm <= 0.0 {
             return fail("prototype board dimensions must be positive");
         }
-        if ![2, 4, 6].contains(&options.copper_layers) {
-            return fail("prototype physicalizer supports two, four, or six copper layers");
+        if !crate::configuration::supported_layer_count(options.copper_layers) {
+            return fail("prototype physicalizer supports an even number of copper layers from 2 to 32");
         }
-        if !["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"].contains(&fabrication_profile) {
+        if !copper_lang::fab::is_profile(fabrication_profile) {
             return fail("unknown prototype fabrication profile");
         }
-        if fabrication_profile == "jlcpcb-four-layer" && copper_layers != 4 {
-            return fail("JLCPCB four-layer profile requires four copper layers");
-        }
-        if fabrication_profile == "jlcpcb-six-layer" && copper_layers != 6 {
-            return fail("JLCPCB six-layer profile requires six copper layers");
+        if let Some(profile) = copper_lang::fab::profile(fabrication_profile)
+            && profile.process().layers != copper_layers
+        {
+            let process = profile.process();
+            return Err(Error::Value(format!(
+                "{} {} profile requires {} copper layers",
+                profile.fab.title,
+                process.name,
+                crate::configuration::layer_count_word(process.layers)
+            )));
         }
         if options.margin_mm * 2.0 >= options.board_width_mm.min(options.board_height_mm) {
             return fail("prototype board margin leaves no placement area");
@@ -548,18 +553,12 @@ pub(crate) struct Selected<'a> {
     pub footprint: String,
 }
 
-fn fabrication_rules(options: &PhysicalOptions) -> DesignRules {
-    if options.fabrication_profile.starts_with("jlcpcb-") {
-        DesignRules {
-            minimum_clearance_nm: 90_000,
-            minimum_track_width_nm: 90_000,
-            default_track_width_nm: 200_000,
-            minimum_via_size_nm: Some(450_000),
-            minimum_via_drill_nm: Some(200_000),
-            ..DesignRules::default()
-        }
-    } else {
-        DesignRules::default()
+/// The design rules of the selected fabrication profile: the generic
+/// defaults, with the rules its process sets (see `copper_lang::fab`).
+fn fabrication_rules(options: &PhysicalOptions) -> Result<DesignRules> {
+    match copper_lang::fab::profile(&options.fabrication_profile) {
+        Some(profile) => apply_rule_overrides(DesignRules::default(), &profile.process().rules),
+        None => Ok(DesignRules::default()),
     }
 }
 
@@ -757,8 +756,8 @@ pub fn physicalize(
     }
     metadata.insert("prototype_placement".to_owned(), "true".to_owned());
     metadata.insert("fabrication_ready".to_owned(), "false".to_owned());
-    let mut rules = fabrication_rules(options);
-    if options.fabrication_profile.starts_with("jlcpcb-") {
+    let mut rules = fabrication_rules(options)?;
+    if options.fabrication_profile != copper_lang::fab::GENERIC {
         metadata.insert("fabrication_profile".to_owned(), options.fabrication_profile.clone());
     }
     if let Some(mechanical) = mechanical {
@@ -992,18 +991,7 @@ pub fn physicalize(
             }
         }
     }
-    let copper_layers: Vec<CopperLayer> = match options.copper_layers {
-        2 => vec![CopperLayer::Front, CopperLayer::Back],
-        4 => vec![CopperLayer::Front, CopperLayer::In1, CopperLayer::In2, CopperLayer::Back],
-        _ => vec![
-            CopperLayer::Front,
-            CopperLayer::In1,
-            CopperLayer::In2,
-            CopperLayer::In3,
-            CopperLayer::In4,
-            CopperLayer::Back,
-        ],
-    };
+    let copper_layers: Vec<CopperLayer> = crate::configuration::stack_layers(options.copper_layers);
     let stackup = match mechanical.and_then(|m| m.stackup.as_ref()) {
         Some(declared) => to_stackup(declared, copper_layers)?,
         None => Stackup::new(copper_layers),
@@ -2406,7 +2394,9 @@ fn validate_references(
             return fail("via-in-pad permission requires SMD lands");
         }
         if !crate::board::filled_capped_profile(board.metadata.get("fabrication_profile"), layers.len()) {
-            return fail("filled-capped via-in-pad requires the JLCPCB four-layer or six-layer profile");
+            return fail(
+                "filled-capped via-in-pad requires a fabrication profile that offers filled and capped vias \n                 (such as jlcpcb-four-layer or jlcpcb-six-layer)",
+            );
         }
         if !board
             .zones

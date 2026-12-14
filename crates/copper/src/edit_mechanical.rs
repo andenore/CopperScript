@@ -18,8 +18,8 @@ use crate::pypath;
 
 const USAGE: &str = "usage: copper edit-mechanical [-h] [--project PROJECT] [--locked] [--offline]
                               [--footprint-root FOOTPRINT_ROOT]
-                              [--layers {2,4,6}]
-                              [--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}]
+                              [--layers COUNT]
+                              [--fab-profile PROFILE]
                               [--placement-templates PLACEMENT_TEMPLATES]
                               [--hard-macro HARD_MACRO]
                               [--allow-proxy-footprints] [--no-browser]
@@ -30,8 +30,8 @@ const USAGE: &str = "usage: copper edit-mechanical [-h] [--project PROJECT] [--l
 /// argparse's `--help` text.
 const HELP: &str = "usage: copper edit-mechanical [-h] [--project PROJECT] [--locked] [--offline]
                               [--footprint-root FOOTPRINT_ROOT]
-                              [--layers {2,4,6}]
-                              [--fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}]
+                              [--layers COUNT]
+                              [--fab-profile PROFILE]
                               [--placement-templates PLACEMENT_TEMPLATES]
                               [--hard-macro HARD_MACRO]
                               [--allow-proxy-footprints] [--no-browser]
@@ -49,10 +49,10 @@ options:
   --locked              require copper.lock to match every package byte
   --offline             reject remote package cache misses
   --footprint-root FOOTPRINT_ROOT
-  --layers {2,4,6}      explicit copper-layer count; default derives it from
+  --layers COUNT      explicit copper-layer count; default derives it from
                         source stackup and layer requirements
-  --fab-profile {generic,jlcpcb-four-layer,jlcpcb-six-layer}
-                        fabrication-rule profile; default is fab_profile of the
+  --fab-profile PROFILE
+                        fabrication profile, generic or <fab>-<process> such as jlcpcb-six-layer; default is fab_profile of the
                         board's build block, else generic
   --placement-templates PLACEMENT_TEMPLATES
   --hard-macro HARD_MACRO
@@ -63,8 +63,6 @@ options:
   --scene-output SCENE_OUTPUT
                         write a derived scene and exit without serving
   --overlay OVERLAY     optional content-bound routed reference JSON";
-
-const PROFILES: [&str; 3] = ["generic", "jlcpcb-four-layer", "jlcpcb-six-layer"];
 
 fn not_implemented(err: &mut dyn Write, what: &str) -> u8 {
     let _ = writeln!(err, "copper: {NOT_IMPLEMENTED_MARKER}: edit-mechanical ({what})");
@@ -106,21 +104,24 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let layers = match parsed.value("--layers") {
         None => None,
         Some(value) => match python_int(value) {
-            Some(count) if [2, 4, 6].contains(&count) => Some(count),
+            Some(count) if copper_pcb::configuration::supported_layer_count(count) => Some(count),
             Some(count) => {
                 return usage_error(
                     err,
-                    &format!("argument --layers: invalid choice: '{count}' (choose from '2', '4', '6')"),
+                    &format!("argument --layers: invalid choice: '{count}' (choose an even count from 2 to 32)"),
                 );
             }
             None => return usage_error(err, &format!("argument --layers: invalid int value: '{value}'")),
         },
     };
     let profile = parsed.value("--fab-profile").unwrap_or("generic").to_owned();
-    if !PROFILES.contains(&profile.as_str()) {
+    if !copper_lang::fab::is_profile(&profile) {
         return usage_error(
             err,
-            &format!("argument --fab-profile: invalid choice: '{profile}' (choose from '{}')", PROFILES.join("', '")),
+            &format!(
+                "argument --fab-profile: invalid choice: '{profile}' (choose from '{}')",
+                copper_lang::fab::profiles().join("', '")
+            ),
         );
     }
     if let Some(port) = parsed.value("--port")

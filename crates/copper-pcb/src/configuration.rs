@@ -21,6 +21,38 @@ fn inner_minimum(layer: &str) -> Option<i64> {
     Some(digits.parse::<i64>().unwrap_or(i64::MAX).saturating_add(2))
 }
 
+/// Copper-layer counts a board may have: every even count the layer names
+/// cover (`F.Cu`, `In1.Cu` ... `In30.Cu`, `B.Cu`).
+pub const MAXIMUM_COPPER_LAYERS: i64 = copper_physical::CopperLayer::ALL.len() as i64;
+
+/// True for a copper-layer count a board may have.
+pub fn supported_layer_count(count: i64) -> bool {
+    (2..=MAXIMUM_COPPER_LAYERS).contains(&count) && count % 2 == 0
+}
+
+/// The copper layers of a stack of `count` layers, top to bottom.
+/// `count` as the word error messages use for the common stacks.
+pub fn layer_count_word(count: i64) -> String {
+    match count {
+        2 => "two".to_owned(),
+        4 => "four".to_owned(),
+        6 => "six".to_owned(),
+        8 => "eight".to_owned(),
+        10 => "ten".to_owned(),
+        12 => "twelve".to_owned(),
+        other => other.to_string(),
+    }
+}
+
+pub fn stack_layers(count: i64) -> Vec<copper_physical::CopperLayer> {
+    let all = copper_physical::CopperLayer::ALL;
+    let inner = (count.max(2) - 2) as usize;
+    let mut layers = vec![all[0]];
+    layers.extend(&all[1..1 + inner]);
+    layers.push(all[all.len() - 1]);
+    layers
+}
+
 fn minimum(required: &BTreeSet<String>) -> i64 {
     required.iter().filter_map(|layer| inner_minimum(layer)).max().unwrap_or(2)
 }
@@ -73,7 +105,7 @@ pub fn physical_options(
     let selected = match layers.or(declared_count) {
         Some(count) => count,
         None => {
-            if lowest < 6 {
+            if lowest < MAXIMUM_COPPER_LAYERS {
                 let macros =
                     copper_lang::macros::prepare_macro_bindings(&flat, locked, offline).map_err(Error::Value)?;
                 for prepared in macros {
@@ -83,14 +115,15 @@ pub fn physical_options(
                 }
                 lowest = minimum(&required);
             }
-            let needed = lowest.max(match fab_profile {
-                "jlcpcb-four-layer" => 4,
-                "jlcpcb-six-layer" => 6,
-                _ => 2,
-            });
-            [2, 4, 6].into_iter().find(|count| *count >= needed).ok_or_else(|| {
-                Error::Value("source requires more than six copper layers; supported stacks are 2, 4 or 6".to_owned())
-            })?
+            let needed =
+                lowest.max(copper_lang::fab::profile(fab_profile).map_or(2, |profile| profile.process().layers));
+            let even = needed + needed % 2;
+            if !supported_layer_count(even) {
+                return Err(Error::Value(format!(
+                    "source requires {needed} copper layers; supported stacks have an even count from 2 to {MAXIMUM_COPPER_LAYERS}"
+                )));
+            }
+            even
         }
     };
     if lowest > selected {
@@ -180,7 +213,14 @@ mod tests {
             crate::physicalize::physicalize(&empty, crate::physicalize::Footprints::Proxy, &options, true, true)
                 .unwrap();
         assert!(board.stackup.physical_layers.is_empty());
-        assert!(select(&design("constraint routing(N) { allowed_layers = \"In5.Cu\"; }"), None, "generic").is_err());
+        // Inner layers beyond a six-layer stack select the next even count.
+        for (layer, count) in [("In5.Cu", 8), ("In6.Cu", 8), ("In7.Cu", 10)] {
+            let design = design(&format!("constraint routing(N) {{ allowed_layers = \"{layer}\"; }}"));
+            assert_eq!(select(&design, None, "generic").unwrap().copper_layers, count);
+        }
+        assert!(select(&design("constraint routing(N) { allowed_layers = \"In31.Cu\"; }"), None, "generic").is_err());
+        assert!(supported_layer_count(8) && !supported_layer_count(7) && !supported_layer_count(34));
+        assert_eq!(stack_layers(8).len(), 8);
         assert_eq!(inner_minimum("In9223372036854775807.Cu"), Some(i64::MAX));
     }
 }
