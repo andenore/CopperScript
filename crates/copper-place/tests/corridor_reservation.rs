@@ -250,6 +250,64 @@ fn corridor_is_enforced_by_shared_legality_and_named_in_rejections() {
     assert!(legal(&unreserved, &inside, &PlannerOptions { auto_pair_corridors: false, ..options() }));
 }
 
+/// The pair starts on two inner lands of a 4 x 3 array, so it leaves the chip by via.
+fn array_corridor_board() -> PhysicalBoard {
+    let mut lands = Vec::new();
+    for (row, y) in [-0.8, 0.0, 0.8].into_iter().enumerate() {
+        for (column, x) in [-1.2, -0.4, 0.4, 1.2].into_iter().enumerate() {
+            lands.push(pad(&format!("{}", row * 4 + column + 1), x, y, 0.4, 0.4));
+        }
+    }
+    let chip = footprint("test/array", lands, 4.0, 4.0);
+    let connector =
+        footprint("test/connector", vec![pad("1", -1.4, -0.25, 0.6, 0.25), pad("2", -1.4, 0.25, 0.6, 0.25)], 3.0, 3.0);
+    let capacitor =
+        footprint("test/capacitor", vec![pad("1", -0.5, 0.0, 0.5, 0.5), pad("2", 0.5, 0.0, 0.5, 0.5)], 1.6, 0.8);
+    let mut board = board(
+        "ArrayCorridor",
+        32.0,
+        20.0,
+        vec![chip, connector, capacitor],
+        vec![
+            placement("U1", "test/array", 8.0, 10.0),
+            placement("J1", "test/connector", 24.0, 10.0),
+            placement("C1", "test/capacitor", 16.0, 4.0),
+        ],
+        vec![
+            net("DP", &[("U1", "6"), ("J1", "1")]),
+            net("DN", &[("U1", "7"), ("J1", "2")]),
+            net("A", &[("U1", "1"), ("C1", "1")]),
+            net("B", &[("U1", "2"), ("C1", "2")]),
+        ],
+    );
+    board.placement_rules =
+        vec![fixed("U1", pt(8.0, 10.0), Some(BoardSide::Front)), fixed("J1", pt(24.0, 10.0), Some(BoardSide::Front))];
+    let member = |name: &str, partner: &str| NetRoutingRule {
+        kind: RouteKind::Differential,
+        differential_partner: Some(partner.to_owned()),
+        ..rule(name)
+    };
+    board.net_routing_rules = vec![member("DN", "DP"), member("DP", "DN")];
+    board
+}
+
+#[test]
+fn pair_from_inner_array_lands_closes_its_corridor_to_the_other_side() {
+    let board = array_corridor_board();
+    let placements = poses(&board);
+    assert!(legal(&board, &placements, &options()));
+    // The pair leaves the array by via and runs on other layers: a back-side
+    // part between the terminals would put its vias through the pair's path.
+    assert!(!legal(&board, &with_c1(&placements, 16.0, 10.0, BoardSide::Front), &options()));
+    assert!(!legal(&board, &with_c1(&placements, 16.0, 10.0, BoardSide::Back), &options()));
+    // Wholly under the array package the part stays legal: that field is the escape plan's.
+    assert!(legal(&board, &with_c1(&placements, 8.0, 10.0, BoardSide::Back), &options()));
+    // Outside the corridor either side is free.
+    assert!(legal(&board, &with_c1(&placements, 16.0, 4.0, BoardSide::Back), &options()));
+    let manual_only = PlannerOptions { auto_pair_corridors: false, ..options() };
+    assert!(legal(&board, &with_c1(&placements, 16.0, 10.0, BoardSide::Back), &manual_only));
+}
+
 #[test]
 fn fixed_non_terminal_component_in_corridor_is_an_error() {
     let board = corridor_board(Shape { fixed_capacitor: Some(pt(16.0, 10.0)), ..DEFAULT });

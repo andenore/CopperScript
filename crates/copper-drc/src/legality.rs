@@ -404,6 +404,59 @@ pub struct ReservedCorridor {
     pub keepout: PlacementKeepout,
     pub terminal_references: Vec<String>,
     pub margin_nm: i64,
+    /// Placed courtyards of the terminal components, for the other-side rule in [`ReservedCorridor::blocks`].
+    pub terminal_bodies: Vec<Vec<Point>>,
+    /// A terminal land is enclosed by other lands of its footprint on every
+    /// side (an inner land of an array package), so the pair leaves it by via.
+    pub leaves_by_via: bool,
+}
+
+impl ReservedCorridor {
+    /// Whether the corridor excludes this placed body.
+    ///
+    /// On the terminals' side the whole corridor is closed. A pair that starts
+    /// on an enclosed land (`leaves_by_via`) runs on other layers, and a part on
+    /// the other side reaches the board through vias that cross those layers,
+    /// so that pair's corridor is closed to the other side as well, except
+    /// where the part lies wholly under a terminal component: there its vias
+    /// sit in that package's own land field, which the escape plan accounts for.
+    pub fn blocks(&self, board: &PhysicalBoard, candidate: &Placement, polygon: &[Point]) -> bool {
+        if keepout_blocks(board, &self.keepout, candidate, polygon) {
+            return true;
+        }
+        if !self.leaves_by_via || self.keepout.side.is_none_or(|side| side == candidate.side) {
+            return false;
+        }
+        if let Some(maximum) = self.keepout.maximum_component_height_nm
+            && component_height(board, candidate).is_some_and(|h| h <= maximum)
+        {
+            return false;
+        }
+        polygons_too_close(polygon, &self.keepout.outline.vertices, 0)
+            && !self.terminal_bodies.iter().any(|body| polygon.iter().all(|point| point_in_polygon(*point, body)))
+    }
+}
+
+/// Even-odd test; a point on the boundary counts as inside.
+fn point_in_polygon(point: Point, polygon: &[Point]) -> bool {
+    let (px, py) = (i128::from(point.x_nm), i128::from(point.y_nm));
+    let mut inside = false;
+    for (index, a) in polygon.iter().enumerate() {
+        let b = polygon[(index + 1) % polygon.len()];
+        let (ax, ay, bx, by) = (i128::from(a.x_nm), i128::from(a.y_nm), i128::from(b.x_nm), i128::from(b.y_nm));
+        let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        if cross == 0 && px >= ax.min(bx) && px <= ax.max(bx) && py >= ay.min(by) && py <= ay.max(by) {
+            return true;
+        }
+        if (ay > py) != (by > py) {
+            // The edge crosses the horizontal through the point; is the crossing to the right?
+            let right = if by > ay { cross > 0 } else { cross < 0 };
+            if right {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 fn convex_hull(points: &[(i64, i64)]) -> Vec<Point> {
@@ -508,13 +561,21 @@ fn derive_corridor(board: &PhysicalBoard, members: &[String]) -> Result<std::res
         .fold(board.rules.minimum_clearance_nm, i64::max);
     let margin = width + gap + clearance;
     let mut points = Vec::new();
+    let mut leaves_by_via = false;
     for pad in &pads {
         let pose = &poses[pad.component.as_str()];
-        let lands: Vec<_> = board.footprints[&pose.footprint].pads.iter().filter(|p| p.number == pad.pad).collect();
+        let footprint_lands = &board.footprints[&pose.footprint].pads;
+        let lands: Vec<_> = footprint_lands.iter().filter(|p| p.number == pad.pad).collect();
         if lands.is_empty() {
             return Ok(Err(format!("terminal pad {}.{} is not in its footprint", pad.component, pad.pad)));
         }
+        let centres = || footprint_lands.iter().filter(|p| p.kind != PadKind::Aperture).map(|p| p.position);
         for land in lands {
+            let (x, y) = (land.position.x_nm, land.position.y_nm);
+            leaves_by_via |= centres().any(|c| c.x_nm < x)
+                && centres().any(|c| c.x_nm > x)
+                && centres().any(|c| c.y_nm < y)
+                && centres().any(|c| c.y_nm > y);
             let copper = placed_pad_shape(transformed_local_point(pose, land.position), land, pose);
             let radius = copper.radius_nm + margin;
             let half = (radius as f64 * OCTAGON_HALF_SIDE).ceil() as i64;
@@ -541,6 +602,8 @@ fn derive_corridor(board: &PhysicalBoard, members: &[String]) -> Result<std::res
     Ok(Ok(ReservedCorridor {
         nets: (members[0].clone(), members[1].clone()),
         keepout: PlacementKeepout::new(&name, outline, side, None)?,
+        leaves_by_via,
+        terminal_bodies: poses.values().map(|pose| placement_polygon(board, pose)).collect(),
         terminal_references: references,
         margin_nm: margin,
     }))
@@ -1601,18 +1664,26 @@ impl<'a> Checker<'a> {
                     return Ok(false);
                 }
             }
+            // An authored fixed pose on the other side is the author's call.
+            let movable = rule.is_none_or(|r| r.fixed_position.is_none());
             for corridor in self.reserved_corridors()? {
-                if !corridor.terminal_references.contains(&candidate.reference)
-                    && keepout_blocks(board, &corridor.keepout, candidate, &polygon)
-                {
+                if corridor.terminal_references.contains(&candidate.reference) {
+                    continue;
+                }
+                let blocked = if movable {
+                    corridor.blocks(board, candidate, &polygon)
+                } else {
+                    keepout_blocks(board, &corridor.keepout, candidate, &polygon)
+                };
+                if blocked {
                     return Ok(false);
                 }
             }
-            if self.policy.auto_pair_corridors && rule.is_none_or(|r| r.fixed_position.is_none()) {
+            if self.policy.auto_pair_corridors && movable {
                 // Movable parts only: an authored fixed pose is the author's call.
                 for corridor in self.automatic_pair_corridors()? {
                     if !corridor.terminal_references.contains(&candidate.reference)
-                        && keepout_blocks(board, &corridor.keepout, candidate, &polygon)
+                        && corridor.blocks(board, candidate, &polygon)
                     {
                         return Ok(false);
                     }
