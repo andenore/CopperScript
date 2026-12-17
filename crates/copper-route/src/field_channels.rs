@@ -33,6 +33,17 @@
 //!
 //! The plan is diagnostics plus the pair router's planned paths: no copper of
 //! single balls is emitted and nothing is reserved for them.
+//!
+//! Two ball grids that face each other plan a pair between them jointly
+//! (E16). The package planned second takes the first's exit as its target:
+//! the same layer, the same position along the boundary the two share, and
+//! the same order as the other pairs it shares the layer and side with. The
+//! package planned first aims at the pair's balls at the other end, weakly,
+//! and at a pair that stays on the surface there strongly (such a pair has
+//! no unit in that package's plan, but its place along the boundary is a
+//! fact both plans read). A pair takes a choice out of order only when it
+//! has none in order, and a package keeps its joint plan only when every
+//! unit that has a path in the plan it makes on its own still has one.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -77,6 +88,18 @@ const LISTED: usize = 8;
 const UNBOUNDED: i64 = 1 << 40;
 /// The coupled tail beyond the field, as the pair router's straight lanes use.
 const TAIL_NM: i64 = 300_000;
+/// Cost per pitch between a pair's exit and its target along the shared
+/// boundary, when the target is the other end's planned exit or a pair that
+/// stays on the surface there: more than the two members' steps to get there
+/// inside the field, so the pair bends in the field rather than between the
+/// packages.
+const ALIGNED: i64 = 3 * STEP;
+/// The same when the target is only where the pair's balls lie at the other
+/// end: less than one member's step, so it orders choices of equal length.
+const TOWARDS: i64 = STEP - 1;
+/// Plans of a package with one more pair released from its target, before
+/// the joint plan is refused.
+const JOINT_RETRIES: usize = 4;
 
 /// A pair's planned escape on its inner layer (E15): the two member
 /// polylines from their vias, in the order of the pair's nets, to the point
@@ -148,6 +171,61 @@ impl FullChannel {
     }
 }
 
+/// What a pair's exit at one of two facing ball grids was planned from (E16).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JointExit {
+    /// The component at the pair's other end.
+    pub with: String,
+    /// `planned exit` (the other end was planned first), `surface pair` (it
+    /// stays on the surface there) or `balls` (it is planned later).
+    pub basis: &'static str,
+    /// The target's place along the shared boundary: the board coordinate
+    /// across the exit heading (y for a side facing +x or -x).
+    pub target_nm: i64,
+    /// The exit's distance from the target along the boundary; None when the
+    /// pair has no path or leaves by another side.
+    pub offset_nm: Option<i64>,
+    /// Whether the exit lies on the same side of every other pair on its
+    /// layer and side as its target does of theirs.
+    pub in_order: Option<bool>,
+}
+
+impl JointExit {
+    fn report(&self) -> Value {
+        object(vec![
+            ("with", Value::from(self.with.as_str())),
+            ("basis", Value::from(self.basis)),
+            ("target_nm", Value::from(self.target_nm)),
+            ("offset_nm", self.offset_nm.map_or(Value::Null, Value::from)),
+            ("in_order", self.in_order.map_or(Value::Null, Value::from)),
+        ])
+    }
+}
+
+/// A pair that leaves a ball grid on the surface (the lattice's surface
+/// policy): it has no via site and no unit, but the plan of its other end
+/// reads where it lies along the boundary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfacePair {
+    pub pads: Vec<PadReference>,
+    pub nets: Vec<String>,
+    /// The board side facing the pair's far end.
+    pub facing: Option<&'static str>,
+    /// The middle of the pair's two balls.
+    pub at: Point,
+}
+
+impl SurfacePair {
+    fn report(&self) -> Value {
+        object(vec![
+            ("pads", Value::Array(self.pads.iter().map(|pad| Value::from(pad_name(pad))).collect())),
+            ("nets", Value::Array(self.nets.iter().map(|net| Value::from(net.as_str())).collect())),
+            ("facing", self.facing.map_or(Value::Null, Value::from)),
+            ("at_nm", point(self.at)),
+        ])
+    }
+}
+
 /// One unit of a field: a single ball or a pair, with its path or why it has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelUnit {
@@ -166,6 +244,9 @@ pub struct ChannelUnit {
     /// Pair whose other end was planned first: whether this end's lane
     /// order is the one that end's order needs (E16).
     pub lane_order_agrees: Option<bool>,
+    /// Pair between two ball grids that face each other: what its exit here
+    /// was planned from and how it came out (E16).
+    pub joint: Option<JointExit>,
     pub reason: Option<String>,
     pub full: Vec<FullChannel>,
     /// The gaps the unit's path crosses: layer, midpoint and tracks (a
@@ -206,6 +287,9 @@ impl ChannelUnit {
         }
         if let Some(agrees) = self.lane_order_agrees {
             fields.push(("lane_order_agrees", Value::from(agrees)));
+        }
+        if let Some(joint) = &self.joint {
+            fields.push(("joint", joint.report()));
         }
         if !self.full.is_empty() {
             fields.push(("full_channels", Value::Array(self.full.iter().map(FullChannel::report).collect())));
@@ -262,6 +346,14 @@ pub struct PackageChannels {
     pub units: Vec<ChannelUnit>,
     /// Pairs the repair moved to another of their choices.
     pub repairs: usize,
+    /// Pairs that stay on the surface, in the order they lie along each side.
+    pub surface_pairs: Vec<SurfacePair>,
+    /// Pairs planned without their target (E16): with it they had no path,
+    /// or the plan dropped a path the package has on its own.
+    pub joint_released: Vec<String>,
+    /// Why the plan made with the other ends' exits was not kept (E16): a
+    /// unit that has a path in the package's own plan lost it.
+    pub joint_refused: Option<String>,
 }
 
 impl PackageChannels {
@@ -275,6 +367,17 @@ impl PackageChannels {
 
     pub fn pairs_with_path(&self) -> usize {
         self.units.iter().filter(|unit| unit.is_pair() && unit.has_path()).count()
+    }
+
+    /// Pairs planned from their other end (E16).
+    pub fn joint_pairs(&self) -> usize {
+        self.units.iter().filter(|unit| unit.joint.is_some()).count()
+    }
+
+    /// The units here that have a path in `own` and none here.
+    pub(crate) fn dropped_from(&self, own: &PackageChannels) -> Vec<&ChannelUnit> {
+        let had = |unit: &ChannelUnit| own.units.iter().any(|other| other.pads == unit.pads && other.has_path());
+        self.units.iter().filter(|unit| !unit.has_path() && had(unit)).collect()
     }
 
     fn report(&self) -> Value {
@@ -295,6 +398,27 @@ impl PackageChannels {
                 ),
             ),
             ("repairs", Value::from(self.repairs as i64)),
+            (
+                "joint",
+                object(vec![
+                    ("pairs", Value::from(self.joint_pairs() as i64)),
+                    (
+                        "in_order",
+                        Value::from(
+                            self.units
+                                .iter()
+                                .filter(|unit| unit.joint.as_ref().is_some_and(|joint| joint.in_order == Some(true)))
+                                .count() as i64,
+                        ),
+                    ),
+                    (
+                        "released",
+                        Value::Array(self.joint_released.iter().map(|name| Value::from(name.as_str())).collect()),
+                    ),
+                    ("refused", self.joint_refused.as_deref().map_or(Value::Null, Value::from)),
+                ]),
+            ),
+            ("surface_pairs", Value::Array(self.surface_pairs.iter().map(SurfacePair::report).collect())),
             ("layers", Value::Array(self.layers.iter().map(LayerUse::report).collect())),
             ("without_path", Value::Array(without)),
             ("paths", Value::Array(with)),
@@ -634,8 +758,41 @@ struct Unit {
     /// when that end was planned first: the opposite of its own, because
     /// the pair router joins two ports only when their orders are opposite.
     wanted_sign: Option<i64>,
+    /// Where the pair should leave, from its other end at a facing ball grid (E16).
+    target: Option<Target>,
     /// Why the unit cannot be planned at all.
     unplannable: Option<String>,
+}
+
+/// A pair's target exit: a footprint side and the place along it (across
+/// the side's heading), with what it was read from.
+#[derive(Clone, Debug)]
+struct Target {
+    side: usize,
+    across: i64,
+    with: String,
+    basis: &'static str,
+}
+
+/// One end of a pair at a ball grid, as the other end's plan reads it: the
+/// middle of its two balls (of its exit, once planned) and the heading out
+/// of the package there (the side facing the pair's far end until planned).
+#[derive(Clone, Debug)]
+struct PairEnd {
+    component: String,
+    at: Point,
+    heading: Option<usize>,
+    basis: &'static str,
+}
+
+/// A pair's planned exit at the end planned first, by the pair's first net.
+#[derive(Clone, Debug)]
+struct FarExit {
+    component: String,
+    layer: CopperLayer,
+    sign: i64,
+    at: Point,
+    heading: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -666,6 +823,43 @@ fn mounted(pose: &Placement) -> CopperLayer {
     if pose.side == copper_physical::BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }
 }
 
+/// A pad's land on the board.
+fn land_point(board: &PhysicalBoard, pad: &PadReference) -> Option<Point> {
+    let pose = board.placements.iter().find(|item| item.reference == pad.component)?;
+    let land = board.footprints.get(&pose.footprint)?.pads.iter().find(|land| land.number == pad.pad)?;
+    Some(transformed_local_point(pose, land.position))
+}
+
+/// Rank of each footprint side of `component` by how directly it faces the
+/// far ends of `nets` (0 best), and the best side: the far end is the
+/// centroid of the nets' pads on other components.
+fn far_sides(board: &PhysicalBoard, field: &Field<'_>, component: &str, nets: &[String]) -> ([i64; 4], Option<usize>) {
+    let centre = field.centre();
+    let mut points = Vec::new();
+    for net in board.nets.iter().filter(|net| nets.contains(&net.name)) {
+        points
+            .extend(net.pads.iter().filter(|pad| pad.component != component).filter_map(|pad| land_point(board, pad)));
+    }
+    if points.is_empty() {
+        return ([0; 4], None);
+    }
+    let count = points.len() as i128;
+    let (sx, sy) = points.iter().fold((0i128, 0i128), |(x, y), p| (x + i128::from(p.x_nm), y + i128::from(p.y_nm)));
+    let (dx, dy) = (sx / count - i128::from(centre.x_nm), sy / count - i128::from(centre.y_nm));
+    let dots: Vec<i128> = (0..4)
+        .map(|side| {
+            let (hx, hy) = HEADS[field.side_heading(side)];
+            i128::from(hx) * dx + i128::from(hy) * dy
+        })
+        .collect();
+    let mut ranks = [0i64; 4];
+    for side in 0..4 {
+        ranks[side] = dots.iter().filter(|other| **other > dots[side]).count() as i64;
+    }
+    let best = (0..4).find(|side| ranks[*side] == 0);
+    (ranks, best)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn units(
     board: &PhysicalBoard,
@@ -685,42 +879,7 @@ fn units(
             .filter(|layer| *layer != side && spans(board, via, *layer))
             .collect()
     };
-    // Far ends: the centroid of the nets' pads on other components.
-    let centre = field.centre();
-    let far = |nets: &[String]| -> ([i64; 4], Option<usize>) {
-        let mut points = Vec::new();
-        for net in board.nets.iter().filter(|net| nets.contains(&net.name)) {
-            for pad in net.pads.iter().filter(|pad| pad.component != package.component) {
-                let Some(other) = board.placements.iter().find(|item| item.reference == pad.component) else {
-                    continue;
-                };
-                let Some(land) =
-                    board.footprints.get(&other.footprint).and_then(|fp| fp.pads.iter().find(|p| p.number == pad.pad))
-                else {
-                    continue;
-                };
-                points.push(transformed_local_point(other, land.position));
-            }
-        }
-        if points.is_empty() {
-            return ([0; 4], None);
-        }
-        let count = points.len() as i128;
-        let (sx, sy) = points.iter().fold((0i128, 0i128), |(x, y), p| (x + i128::from(p.x_nm), y + i128::from(p.y_nm)));
-        let (dx, dy) = (sx / count - i128::from(centre.x_nm), sy / count - i128::from(centre.y_nm));
-        let dots: Vec<i128> = (0..4)
-            .map(|side| {
-                let (hx, hy) = HEADS[field.side_heading(side)];
-                i128::from(hx) * dx + i128::from(hy) * dy
-            })
-            .collect();
-        let mut ranks = [0i64; 4];
-        for side in 0..4 {
-            ranks[side] = dots.iter().filter(|other| **other > dots[side]).count() as i64;
-        }
-        let best = (0..4).find(|side| ranks[*side] == 0);
-        (ranks, best)
-    };
+    let far = |nets: &[String]| far_sides(board, field, &package.component, nets);
     let cell_of = |via: &Via| match field.locate(via.position) {
         Some(Spot::Cell(cell)) => Ok(cell),
         _ => Err("via not on a cell centre of the grid".to_owned()),
@@ -784,6 +943,7 @@ fn units(
                 coupled_pitch,
             }),
             wanted_sign: None,
+            target: None,
             unplannable,
         });
     }
@@ -806,6 +966,7 @@ fn units(
             facing,
             pair: None,
             wanted_sign: None,
+            target: None,
             unplannable: cell.err(),
             nets,
         });
@@ -1364,6 +1525,8 @@ struct Planner<'p, 'b> {
     weights: Weights,
     chamfer: i64,
     outcomes: Vec<Outcome>,
+    /// Pairs that had no path with their target and were planned without it.
+    released: Vec<usize>,
 }
 
 impl Planner<'_, '_> {
@@ -1419,6 +1582,59 @@ impl Planner<'_, '_> {
         self.units[unit].side_rank[side] * self.weights.side
     }
 
+    /// Cost of leaving by `side` at `across` (along the side) for a pair
+    /// with a target there (E16).
+    fn position_cost(&self, unit: usize, side: usize, across: i64) -> i64 {
+        match &self.units[unit].target {
+            Some(target) if target.side == side => {
+                let weight = if target.basis == "balls" { TOWARDS } else { ALIGNED };
+                weight * (across - target.across).abs() / self.field.pitch
+            }
+            _ => 0,
+        }
+    }
+
+    /// The side a choice leaves by and its place along it: the middle of its
+    /// exits across the side's heading.
+    fn choice_exit(&self, choice: &Choice) -> (usize, i64) {
+        let (side, _) = self.field.boundary(choice.routes[0].exit).expect("a boundary exit");
+        let frame = Frame(self.field.side_heading(side));
+        let places: Vec<i64> =
+            choice.routes.iter().map(|route| frame.across(self.field.gap_point(route.exit))).collect();
+        (side, places.iter().sum::<i64>().div_euclid(places.len() as i64))
+    }
+
+    /// Whether an exit of `unit` on layer `slot` by `side` at `across` keeps
+    /// the order of the targets (E16): it lies on the same side of every
+    /// planned pair on that layer and side as its target does of theirs. An
+    /// exit by another side than the target's is not in order.
+    fn in_order(&self, unit: usize, slot: usize, side: usize, across: i64) -> bool {
+        let Some(target) = self.units[unit].target.as_ref().filter(|target| target.side == side) else {
+            return false;
+        };
+        (0..self.units.len()).filter(|other| *other != unit).all(|other| {
+            let outcome = &self.outcomes[other];
+            let Some(theirs) = self.units[other].target.as_ref().filter(|theirs| theirs.side == side) else {
+                return true;
+            };
+            if outcome.slot != Some(slot) || outcome.pair.is_none() || theirs.with != target.with {
+                return true;
+            }
+            let Some(route) = outcome.routes.first() else { return true };
+            if self.field.boundary(route.exit).map(|(side, _)| side) != Some(side) {
+                return true;
+            }
+            let choice = Choice { cost: 0, slot, coupled: false, routes: outcome.routes.clone() };
+            let wanted = (target.across - theirs.across).signum();
+            wanted == 0 || (across - self.choice_exit(&choice).1).signum() == wanted
+        })
+    }
+
+    fn choice_in_order(&self, unit: usize, choice: &Choice) -> bool {
+        let (side, across) = self.choice_exit(choice);
+        self.in_order(unit, choice.slot, side, across)
+    }
+
     /// The pair's choices, cheapest first: at most `PAIR_CHOICES` split and
     /// as many coupled ones.
     fn pair_choices(&self, unit: usize) -> Result<Vec<Choice>> {
@@ -1461,7 +1677,12 @@ impl Planner<'_, '_> {
                     };
                     let both = (distance[0][a] + distance[1][b]).min(distance[0][b] + distance[1][a]);
                     if both < UNBOUNDED {
-                        options.push((self.side_cost(unit, one) + base + both, splits.len(), one, two, side));
+                        let frame = Frame(self.field.side_heading(side));
+                        let across = (frame.across(self.field.gap_point(one))
+                            + frame.across(self.field.gap_point(two)))
+                        .div_euclid(2);
+                        let place = self.position_cost(unit, side, across);
+                        options.push((self.side_cost(unit, one) + base + place + both, splits.len(), one, two, side));
                     }
                 }
             }
@@ -1481,7 +1702,11 @@ impl Planner<'_, '_> {
         // those usually leave by a side the pair's two vias are in line with.
         let wanted = self.units[unit].wanted_sign;
         let mut agreeing: Vec<Choice> = Vec::new();
-        let flow_limit = if wanted.is_some() { 4 * PAIR_FLOWS } else { PAIR_FLOWS };
+        // With a target, it also goes on until it has some that keep the
+        // order of the targets; past the cheapest it tries only those exits.
+        let targeted = self.units[unit].target.is_some();
+        let mut ordered: Vec<Choice> = Vec::new();
+        let flow_limit = if wanted.is_some() || targeted { 4 * PAIR_FLOWS } else { PAIR_FLOWS };
         for (bound, split, one, two, side) in options {
             if flows >= flow_limit {
                 break;
@@ -1489,12 +1714,21 @@ impl Planner<'_, '_> {
             if failures.get(&(split, side)).is_some_and(|count| *count >= SIDE_FAILURES) {
                 continue;
             }
-            flows += 1;
+            let entry = &splits[split];
+            let frame = Frame(self.field.side_heading(side));
+            let across =
+                (frame.across(self.field.gap_point(one)) + frame.across(self.field.gap_point(two))).div_euclid(2);
+            let in_order = targeted && self.in_order(unit, entry.slot, side, across);
             let full = choices.len() >= PAIR_CHOICES && bound >= choices[PAIR_CHOICES - 1].cost;
-            if full && (wanted.is_none() || agreeing.len() >= PAIR_CHOICES) {
+            let more_agreeing = wanted.is_some() && agreeing.len() < PAIR_CHOICES;
+            let more_ordered = targeted && ordered.len() < PAIR_CHOICES;
+            if full && !more_agreeing && !more_ordered {
                 break;
             }
-            let entry = &splits[split];
+            if full && !more_agreeing && !in_order {
+                continue;
+            }
+            flows += 1;
             let out = |gap: Gap| entry.wiring.gaps[self.field.gap_index(gap)].expect("a wired exit").1;
             let extra = [
                 (entry.source, entry.vias[0], 1, 0),
@@ -1516,17 +1750,20 @@ impl Planner<'_, '_> {
             let (a, b) = (first.gaps(&self.field).len() as i64, second.gaps(&self.field).len() as i64);
             let cost = self.side_cost(unit, one)
                 + entry.level * self.weights.layer
+                + self.position_cost(unit, side, across)
                 + 2 * START
                 + STEP * (a + b)
                 + BEND * (first.bends(&self.field) + second.bends(&self.field))
                 + STEP * (a - b).abs();
             // The first member's side of the pair where it leaves, as `with_tails` has it.
-            let frame = Frame(self.field.side_heading(side));
-            let across = |route: &Route| frame.across(self.field.gap_point(route.exit));
-            let sign = if across(&first) > across(&second) { 1 } else { -1 };
+            let place = |route: &Route| frame.across(self.field.gap_point(route.exit));
+            let sign = if place(&first) > place(&second) { 1 } else { -1 };
             let choice = Choice { cost, slot: entry.slot, coupled: false, routes: vec![first, second] };
             if wanted == Some(sign) && agreeing.len() < PAIR_CHOICES {
                 agreeing.push(choice.clone());
+            }
+            if in_order && ordered.len() < PAIR_CHOICES {
+                ordered.push(choice.clone());
             }
             if !full {
                 choices.push(choice);
@@ -1534,7 +1771,7 @@ impl Planner<'_, '_> {
                 choices.truncate(PAIR_CHOICES);
             }
         }
-        for choice in agreeing {
+        for choice in agreeing.into_iter().chain(ordered) {
             if !choices.iter().any(|kept| kept.slot == choice.slot && kept.routes == choice.routes) {
                 choices.push(choice);
             }
@@ -1617,11 +1854,14 @@ impl Planner<'_, '_> {
                 continue;
             }
             let Some((_, route)) = read_route(&graph, &graph.trace(&last, *out)) else { continue };
-            let cost = self.side_cost(unit, gap)
+            let mut choice = Choice { cost: 0, slot, coupled: true, routes: vec![route] };
+            let (side, across) = self.choice_exit(&choice);
+            choice.cost = self.side_cost(unit, gap)
                 + level * self.weights.layer
+                + self.position_cost(unit, side, across)
                 + distance[*out]
-                + BEND * route.bends(&self.field);
-            choices.push(Choice { cost, slot, coupled: true, routes: vec![route] });
+                + BEND * choice.routes[0].bends(&self.field);
+            choices.push(choice);
         }
         choices.sort_by_key(|choice| choice.cost);
         choices.truncate(PAIR_CHOICES);
@@ -1876,11 +2116,13 @@ impl Planner<'_, '_> {
                         continue;
                     }
                     self.remove_copper(holder);
-                    // A holder keeps the lane order its other end needs.
+                    // A holder keeps the lane order its other end needs and
+                    // its place among the other pairs.
                     let wanted = self.units[holder].wanted_sign;
+                    let kept = self.units[holder].target.is_none() || self.choice_in_order(holder, &option);
                     let geometry = self.pair_geometry(holder, &option)?;
                     let Some((path, copper)) =
-                        geometry.ok().filter(|(path, _)| wanted.is_none_or(|sign| path.sign == sign))
+                        geometry.ok().filter(|(path, _)| kept && wanted.is_none_or(|sign| path.sign == sign))
                     else {
                         self.layers = saved;
                         self.add_copper(&current.copper)?;
@@ -1911,36 +2153,66 @@ impl Planner<'_, '_> {
         let mut failure: Option<String> = None;
         // With the other end planned, the choices whose lane order that end
         // needs come first (E16): a path of the other order gives the pair
-        // router two ports it cannot join. Any other choice is the fallback.
+        // router two ports it cannot join. With a target, the choices that
+        // keep the order of the targets come before both: two pairs out of
+        // order on one layer cross between the packages. Any other choice is
+        // the fallback, so neither preference costs the pair its path.
         let wanted = self.units[unit].wanted_sign;
-        for agreeing in if wanted.is_some() { vec![true, false] } else { vec![false] } {
+        let targeted = self.units[unit].target.is_some();
+        let in_order: Vec<bool> = choices.iter().map(|choice| targeted && self.choice_in_order(unit, choice)).collect();
+        let mut passes: Vec<(bool, bool)> = Vec::new();
+        for ordered in if targeted { vec![true, false] } else { vec![false] } {
+            for agreeing in if wanted.is_some() { vec![true, false] } else { vec![false] } {
+                passes.push((ordered, agreeing));
+            }
+        }
+        type Checked = std::result::Result<(PairPath, Vec<TrackSegment>), String>;
+        let mut checked: Vec<Option<Checked>> = vec![None; choices.len()];
+        let mut seals: Vec<Option<usize>> = vec![None; choices.len()];
+        for (ordered, agreeing) in passes {
             // A choice that leaves pairs still to be planned without the ways
             // out they had is taken only when every choice does, and then the
             // one that seals the fewest.
-            let mut sealing: Option<(usize, usize, PairPath, Vec<TrackSegment>)> = None;
+            let mut sealing: Option<(usize, usize)> = None;
             for (number, choice) in choices.iter().enumerate() {
-                match self.pair_geometry(unit, choice)? {
+                if ordered && !in_order[number] {
+                    continue;
+                }
+                if checked[number].is_none() {
+                    checked[number] = Some(self.pair_geometry(unit, choice)?);
+                }
+                match checked[number].as_ref().expect("checked") {
                     Ok((path, _)) if agreeing && Some(path.sign) != wanted => {}
-                    Ok((path, copper)) => {
-                        let sealed = self.seals(unit, choice, pending)?;
+                    Ok(_) => {
+                        if seals[number].is_none() {
+                            seals[number] = Some(self.seals(unit, choice, pending)?);
+                        }
+                        let sealed = seals[number].expect("counted");
                         if sealed > 0 {
-                            if sealing.as_ref().is_none_or(|(fewest, ..)| sealed < *fewest) {
-                                sealing = Some((sealed, number, path, copper));
+                            if sealing.is_none_or(|(fewest, _)| sealed < fewest) {
+                                sealing = Some((sealed, number));
                             }
                             continue;
                         }
-                        self.accept(unit, choice, path, copper)?;
-                        return Ok(choices);
+                        sealing = Some((0, number));
+                        break;
                     }
                     Err(why) => {
-                        failure.get_or_insert(why);
+                        failure.get_or_insert(why.clone());
                     }
                 }
             }
-            if let Some((_, number, path, copper)) = sealing {
+            if let Some((_, number)) = sealing {
+                let Some(Ok((path, copper))) = checked[number].take() else { unreachable!("a checked choice") };
                 self.accept(unit, &choices[number], path, copper)?;
                 return Ok(choices);
             }
+        }
+        if targeted {
+            // No path with the target: the pair is planned as it is on its own.
+            self.units[unit].target = None;
+            self.released.push(unit);
+            return self.plan_pair(unit, pending);
         }
         self.outcomes[unit].reason = Some(match failure {
             Some(why) => format!("exact check failed: {why}"),
@@ -2185,8 +2457,9 @@ impl Planner<'_, '_> {
                         continue;
                     }
                     self.remove_copper(pair);
-                    let geometry = self.pair_geometry(pair, option)?;
-                    let Ok((path, copper)) = geometry else {
+                    let kept = self.units[pair].target.is_none() || self.choice_in_order(pair, option);
+                    let geometry = self.pair_geometry(pair, option)?.ok().filter(|_| kept);
+                    let Some((path, copper)) = geometry else {
                         self.layers = saved;
                         self.add_copper(&current.copper)?;
                         continue;
@@ -2252,15 +2525,121 @@ fn via_owners(package: &PackageLattice) -> IndexMap<Point, String> {
     owners
 }
 
+/// The pairs of `package` that stay on the surface (the lattice's surface
+/// policy for both balls), ordered by where they lie.
+fn surface_pairs(board: &PhysicalBoard, package: &PackageLattice, field: &Field<'_>) -> Vec<SurfacePair> {
+    let on_surface = |net: &str| {
+        package
+            .coverage
+            .iter()
+            .find(|ball| ball.net == net && ball.status == crate::via_lattice::BallSiteStatus::SurfacePolicy)
+    };
+    let mut pairs = Vec::new();
+    for ball in &package.coverage {
+        let partner = board
+            .net_routing_rules
+            .iter()
+            .find(|rule| rule.net == ball.net)
+            .and_then(|rule| rule.differential_partner.as_deref())
+            .filter(|partner| ball.net.as_str() < *partner);
+        let (Some(first), Some(second)) = (on_surface(&ball.net), partner.and_then(on_surface)) else { continue };
+        if first.pad != ball.pad {
+            continue;
+        }
+        let (Some(a), Some(b)) = (land_point(board, &first.pad), land_point(board, &second.pad)) else { continue };
+        let nets = vec![first.net.clone(), second.net.clone()];
+        let (_, facing) = far_sides(board, field, &package.component, &nets);
+        pairs.push(SurfacePair {
+            pads: vec![first.pad.clone(), second.pad.clone()],
+            nets,
+            facing: facing.map(|side| field.side_name(side)),
+            at: Point::new((a.x_nm + b.x_nm).div_euclid(2), (a.y_nm + b.y_nm).div_euclid(2)),
+        });
+    }
+    pairs.sort_by(|a, b| (a.facing, a.at, &a.pads).cmp(&(b.facing, b.at, &b.pads)));
+    pairs
+}
+
+/// The ball grid of a package the plan can use: its pose and field, or why not.
+fn package_field<'b>(
+    board: &'b PhysicalBoard,
+    component: &str,
+) -> Result<std::result::Result<(&'b Placement, Field<'b>), &'static str>> {
+    let Some(pose) = board.placements.iter().find(|pose| pose.reference == component) else {
+        return Ok(Err("component not placed"));
+    };
+    let grid = match ball_grid(board, component) {
+        Ok(Some(grid)) => grid,
+        Ok(None) | Err(crate::unified_error::Error::Value(_)) => return Ok(Err("no ball grid")),
+        Err(error) => return copper_pcb::not_implemented(&error.crash_line()),
+    };
+    let field = Field::new(pose, &grid);
+    if !field.on_axes() {
+        return Ok(Err("ball lines not on the board axes"));
+    }
+    Ok(Ok((pose, field)))
+}
+
+/// Every pair's ends at the planned ball grids, by the pair's first net
+/// (E16): the pairs with lattice sites and the pairs that stay on the surface.
+fn pair_ends(board: &PhysicalBoard, lattice: &LatticeResult) -> Result<IndexMap<String, Vec<PairEnd>>> {
+    let mut ends: IndexMap<String, Vec<PairEnd>> = IndexMap::new();
+    for package in &lattice.lattices {
+        let Ok((_, field)) = package_field(board, &package.component)? else { continue };
+        let mut add = |nets: [&String; 2], at: Point, basis: &'static str| {
+            let nets = if nets[0] <= nets[1] {
+                [nets[0].clone(), nets[1].clone()]
+            } else {
+                [nets[1].clone(), nets[0].clone()]
+            };
+            let (_, facing) = far_sides(board, &field, &package.component, &nets);
+            ends.entry(nets[0].clone()).or_default().push(PairEnd {
+                component: package.component.clone(),
+                at,
+                heading: facing.map(|side| field.side_heading(side)),
+                basis,
+            });
+        };
+        for site in &package.pair_sites {
+            let Some(partner) = package.pair_sites.iter().find(|other| other.pad == site.partner) else { continue };
+            if site.net >= partner.net {
+                continue;
+            }
+            let (a, b) = (
+                land_point(board, &site.pad).unwrap_or(site.position),
+                land_point(board, &partner.pad).unwrap_or(partner.position),
+            );
+            let at = Point::new((a.x_nm + b.x_nm).div_euclid(2), (a.y_nm + b.y_nm).div_euclid(2));
+            add([&site.net, &partner.net], at, "balls");
+        }
+        for pair in surface_pairs(board, package, &field) {
+            add([&pair.nets[0], &pair.nets[1]], pair.at, "surface pair");
+        }
+    }
+    Ok(ends)
+}
+
+/// What a package is planned from besides the board.
+struct Others<'a> {
+    /// Pairs planned at their other end, by first net.
+    exits: &'a IndexMap<String, FarExit>,
+    /// Lane orders asked of the end planned first, by first net.
+    wants: &'a IndexMap<String, i64>,
+    /// Every pair's ends, for the joint exits (E16); None plans the package on its own.
+    ends: Option<&'a IndexMap<String, Vec<PairEnd>>>,
+    /// Pairs (by first net) planned without their target.
+    released: &'a IndexSet<String>,
+}
+
 fn plan_package<'b>(
     board: &'b PhysicalBoard,
     index: &mut RoutingClearanceIndex<'b>,
     lattice: &LatticeResult,
     package: &PackageLattice,
     supplies: &IndexSet<String>,
-    far_layers: &IndexMap<String, (CopperLayer, i64)>,
-    wants: &IndexMap<String, i64>,
-) -> Result<PackageChannels> {
+    others: &Others<'_>,
+) -> Result<(PackageChannels, Vec<TrackSegment>)> {
+    let (far_layers, wants) = (others.exits, others.wants);
     let mut result = PackageChannels {
         component: package.component.clone(),
         pitch_nm: package.pitch_nm,
@@ -2268,40 +2647,56 @@ fn plan_package<'b>(
         layers: Vec::new(),
         units: Vec::new(),
         repairs: 0,
+        surface_pairs: Vec::new(),
+        joint_released: Vec::new(),
+        joint_refused: None,
     };
-    let Some(pose) = board.placements.iter().find(|pose| pose.reference == package.component) else {
-        result.skipped = Some("component not placed".to_owned());
-        return Ok(result);
-    };
-    let grid = match ball_grid(board, &package.component) {
-        Ok(Some(grid)) => grid,
-        Ok(None) | Err(crate::unified_error::Error::Value(_)) => {
-            result.skipped = Some("no ball grid".to_owned());
-            return Ok(result);
+    let (pose, field) = match package_field(board, &package.component)? {
+        Ok(found) => found,
+        Err(why) => {
+            result.skipped = Some(why.to_owned());
+            return Ok((result, Vec::new()));
         }
-        Err(error) => return copper_pcb::not_implemented(&error.crash_line()),
     };
-    let field = Field::new(pose, &grid);
-    if !field.on_axes() {
-        result.skipped = Some("ball lines not on the board axes".to_owned());
-        return Ok(result);
-    }
+    result.surface_pairs = surface_pairs(board, package, &field);
     let mut units = units(board, lattice, package, &field, pose, supplies);
     if units.is_empty() {
-        return Ok(result);
+        return Ok((result, Vec::new()));
     }
     // A pair whose other end is planned already leaves on that end's layer:
     // the pair router changes layer once at each end and needs one inner
     // layer for both. It joins the two ends' ports only when their lane
     // orders are opposite, so this end wants the opposite of that end's.
     for unit in units.iter_mut().filter(|unit| unit.pair.is_some()) {
-        let far = far_layers.get(&unit.nets[0]).copied();
-        if let Some((far, sign)) = far.filter(|(far, _)| unit.layers.contains(far)) {
-            unit.layers = vec![far];
-            unit.wanted_sign = Some(-sign);
+        let far = far_layers.get(&unit.nets[0]).filter(|far| far.component != package.component);
+        if let Some(far) = far.filter(|far| unit.layers.contains(&far.layer)) {
+            unit.layers = vec![far.layer];
+            unit.wanted_sign = Some(-far.sign);
         } else if far.is_none() {
             // Planned first: the order its other end could not adapt to, if any.
             unit.wanted_sign = wants.get(&unit.nets[0]).copied();
+        }
+        // Two packages that face each other (E16): the pair's exit at the
+        // other end, or where it lies there, is where it should leave here.
+        let (Some(ends), Some(side)) = (others.ends, unit.facing) else { continue };
+        let heading = field.side_heading(side);
+        let planned = far.map(|far| PairEnd {
+            component: far.component.clone(),
+            at: far.at,
+            heading: Some(far.heading),
+            basis: "planned exit",
+        });
+        let lying = || {
+            let mut elsewhere = ends.get(&unit.nets[0])?.iter().filter(|end| end.component != package.component);
+            elsewhere.next().filter(|_| elsewhere.next().is_none()).cloned()
+        };
+        if let Some(end) = planned.or_else(lying).filter(|end| end.heading == Some((heading + 4) % 8)) {
+            if others.released.contains(&unit.nets[0]) {
+                result.joint_released.push(unit.pads.iter().map(pad_name).collect::<Vec<_>>().join("/"));
+                continue;
+            }
+            unit.target =
+                Some(Target { side, across: Frame(heading).across(end.at), with: end.component, basis: end.basis });
         }
     }
     let rules: IndexMap<&str, &NetRoutingRule> =
@@ -2345,6 +2740,7 @@ fn plan_package<'b>(
         weights: Weights { side: layer_weight * (levels + 1), layer: layer_weight },
         chamfer,
         outcomes: vec![Outcome::default(); count],
+        released: Vec::new(),
     };
     for unit in 0..count {
         if let Some(why) = planner.units[unit].unplannable.clone() {
@@ -2417,7 +2813,7 @@ fn plan_package<'b>(
         }
         result.layers.push(use_);
     }
-    for (unit, outcome) in planner.units.iter().zip(&planner.outcomes) {
+    for (number, (unit, outcome)) in planner.units.iter().zip(&planner.outcomes).enumerate() {
         let layer = outcome.slot.filter(|_| outcome.reason.is_none()).map(|slot| planner.layers[slot].layer);
         let side = outcome
             .routes
@@ -2438,6 +2834,21 @@ fn plan_package<'b>(
                 .wanted_sign
                 .zip(outcome.pair.as_ref().filter(|_| layer.is_some()))
                 .map(|(wanted, path)| path.sign == wanted),
+            joint: unit.target.as_ref().map(|target| {
+                let exit = outcome
+                    .slot
+                    .filter(|_| layer.is_some() && outcome.pair.is_some())
+                    .map(|slot| Choice { cost: 0, slot, coupled: false, routes: outcome.routes.clone() })
+                    .map(|choice| (choice.slot, planner.choice_exit(&choice)))
+                    .filter(|(_, (side, _))| *side == target.side);
+                JointExit {
+                    with: target.with.clone(),
+                    basis: target.basis,
+                    target_nm: target.across.abs(),
+                    offset_nm: exit.map(|(_, (_, across))| across - target.across),
+                    in_order: exit.map(|(slot, (side, across))| planner.in_order(number, slot, side, across)),
+                }
+            }),
             reason: outcome.reason.clone(),
             full: outcome.full.clone(),
             channels: match layer {
@@ -2454,7 +2865,16 @@ fn plan_package<'b>(
             },
         });
     }
-    Ok(result)
+    for unit in &planner.released {
+        result.joint_released.push(result.units[*unit].name());
+    }
+    let copper = planner
+        .outcomes
+        .iter()
+        .filter(|outcome| outcome.reason.is_none())
+        .flat_map(|outcome| outcome.copper.iter().cloned())
+        .collect();
+    Ok((result, copper))
 }
 
 /// The channel assignment of every ball grid `lattice` planned (E14e, E15),
@@ -2473,7 +2893,8 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
     // per pair binds the coarser package at the pair's other end.
     let mut order: Vec<usize> = (0..lattice.lattices.len()).collect();
     order.sort_by_key(|number| (lattice.lattices[*number].pitch_nm, *number));
-    let first = plan_once(&check, &mut index, lattice, &supplies, &order, &IndexMap::new())?;
+    let ends = pair_ends(&check, lattice)?;
+    let first = plan_once(&check, &mut index, lattice, &supplies, &order, &IndexMap::new(), &ends)?;
     // A pair's two ends are planned one after the other, and the end planned
     // second cannot always take the lane order the first needs (its two
     // vias may leave side by side one way only). Then the first end is asked
@@ -2517,7 +2938,7 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
         trial.insert(net.clone(), *sign);
         // Each plan is checked against the board alone, without another plan's copper.
         let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
-        let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial)?;
+        let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial, &ends)?;
         if disagreeing(&plan) < disagreeing(&best) && with_path(&best).is_subset(&with_path(&plan)) {
             best = plan;
             granted = trial;
@@ -2528,6 +2949,10 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
 
 /// One plan of every package in `order`. `wants` asks the end of a pair that
 /// is planned first for a lane order (by the pair's first net).
+///
+/// A package with pairs to a facing ball grid is planned with their targets
+/// (E16) and, on a copy of the index, on its own; the joint plan is kept
+/// unless it drops a path the package has on its own.
 fn plan_once<'b>(
     check: &'b PhysicalBoard,
     index: &mut RoutingClearanceIndex<'b>,
@@ -2535,15 +2960,82 @@ fn plan_once<'b>(
     supplies: &IndexSet<String>,
     order: &[usize],
     wants: &IndexMap<String, i64>,
+    ends: &IndexMap<String, Vec<PairEnd>>,
 ) -> Result<Vec<PackageChannels>> {
-    // Per pair planned at one end, by its first net: the layer and lane order there.
-    let mut far_layers: IndexMap<String, (CopperLayer, i64)> = IndexMap::new();
+    let mut exits: IndexMap<String, FarExit> = IndexMap::new();
+    let mut copper: Vec<TrackSegment> = Vec::new();
     let mut planned: Vec<Option<PackageChannels>> = vec![None; lattice.lattices.len()];
+    // The board and the packages planned so far.
+    let fresh = |copper: &[TrackSegment]| -> Result<RoutingClearanceIndex<'b>> {
+        let mut index = RoutingClearanceIndex::with_bin_size(check, crate::nm_from_mm(2), &IndexSet::new())?;
+        for piece in copper {
+            index.add_track(piece.clone(), false, None)?;
+        }
+        Ok(index)
+    };
     for &number in order {
-        let package = plan_package(check, index, lattice, &lattice.lattices[number], supplies, &far_layers, wants)?;
+        let source = &lattice.lattices[number];
+        let mut released: IndexSet<String> = IndexSet::new();
+        let joint = Others { exits: &exits, wants, ends: Some(ends), released: &released };
+        let (mut package, mut added) = plan_package(check, index, lattice, source, supplies, &joint)?;
+        if package.joint_pairs() > 0 {
+            let mut alone = fresh(&copper)?;
+            let own = Others { exits: &exits, wants, ends: None, released: &released };
+            let (mut package_alone, added_alone) = plan_package(check, &mut alone, lattice, source, supplies, &own)?;
+            // A unit that loses its path to the joint exits: the pair itself is
+            // planned without its target, else the pair furthest from where it
+            // would leave on its own; the package's own plan is the last resort.
+            let mut tries = 0;
+            loop {
+                let dropped = package.dropped_from(&package_alone);
+                let Some(lost) = dropped.first() else { break };
+                let first_net = |unit: &ChannelUnit| unit.nets[0].clone();
+                let targeted = || package.units.iter().filter(|unit| unit.joint.is_some());
+                let holders: Vec<&String> =
+                    dropped.iter().flat_map(|unit| &unit.full).flat_map(|channel| &channel.held_by).collect();
+                let next = dropped
+                    .iter()
+                    .copied()
+                    .find(|unit| unit.joint.is_some())
+                    .or_else(|| targeted().find(|unit| holders.contains(&&unit.name())))
+                    .or_else(|| {
+                        targeted()
+                            .max_by_key(|unit| unit.joint.as_ref().and_then(|joint| joint.offset_nm).map(i64::abs))
+                    })
+                    .map(first_net);
+                let Some(next) = next.filter(|_| tries < JOINT_RETRIES) else {
+                    package_alone.joint_refused = Some(format!(
+                        "{} has a path only without the joint exits ({}; released first: {})",
+                        lost.name(),
+                        lost.reason.as_deref().unwrap_or("no reason"),
+                        if released.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            released.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+                        }
+                    ));
+                    (package, added) = (package_alone, added_alone);
+                    *index = alone;
+                    break;
+                };
+                tries += 1;
+                released.insert(next);
+                let mut again = fresh(&copper)?;
+                let joint = Others { exits: &exits, wants, ends: Some(ends), released: &released };
+                (package, added) = plan_package(check, &mut again, lattice, source, supplies, &joint)?;
+                *index = again;
+            }
+        }
+        copper.extend(added);
         for unit in package.units.iter().filter(|unit| unit.pair.is_some()) {
             if let (Some(layer), Some(path)) = (unit.layer, &unit.pair) {
-                far_layers.entry(unit.nets[0].clone()).or_insert((layer, path.sign));
+                exits.entry(unit.nets[0].clone()).or_insert(FarExit {
+                    component: package.component.clone(),
+                    layer,
+                    sign: path.sign,
+                    at: path.center,
+                    heading: path.heading,
+                });
             }
         }
         planned[number] = Some(package);

@@ -331,6 +331,16 @@ fn channel_text(package: &PackageChannels, lines: &mut Vec<String>) {
         lines.push(format!("  field channels: not planned ({why})"));
         return;
     }
+    for pair in &package.surface_pairs {
+        lines.push(format!(
+            "  surface pair {} {}: facing {}, at ({}, {}) mm",
+            pair.pads.iter().map(|pad| format!("{}.{}", pad.component, pad.pad)).collect::<Vec<_>>().join("/"),
+            pair.nets.join("/"),
+            pair.facing.unwrap_or("no side"),
+            mm(pair.at.x_nm),
+            mm(pair.at.y_nm)
+        ));
+    }
     if package.units.is_empty() {
         return;
     }
@@ -352,6 +362,34 @@ fn channel_text(package: &PackageChannels, lines: &mut Vec<String>) {
             layer.units,
             layer.pairs,
             exits.join(", ")
+        ));
+    }
+    if !package.joint_released.is_empty() {
+        lines.push(format!("  joint exits: planned without their target: {}", package.joint_released.join(", ")));
+    }
+    if let Some(why) = &package.joint_refused {
+        lines.push(format!("  joint exits: refused ({why}); the package is planned on its own"));
+    }
+    // Pairs planned from their other end at a facing ball grid (E16).
+    for unit in &package.units {
+        let Some(joint) = &unit.joint else { continue };
+        let place = match (unit.layer, unit.side, joint.offset_nm) {
+            (Some(layer), Some(side), Some(offset)) => format!(
+                "{} {side}, {} mm from the target{}",
+                layer.value(),
+                mm(offset),
+                if joint.in_order == Some(false) { ", out of order" } else { "" }
+            ),
+            (Some(layer), Some(side), None) => format!("{} {side}, not the facing side", layer.value()),
+            _ => "no path".to_owned(),
+        };
+        lines.push(format!(
+            "  joint exit {} {}: from {} ({}), target {} mm: {place}",
+            unit.name(),
+            unit.nets.join("/"),
+            joint.with,
+            joint.basis,
+            mm(joint.target_nm)
         ));
     }
     let without: Vec<_> = package.units.iter().filter(|unit| !unit.has_path()).collect();

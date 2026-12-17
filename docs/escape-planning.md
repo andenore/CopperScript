@@ -697,6 +697,54 @@ channels. `--json` and the route report's `via_lattice` section carry
 a path: the balls, their nets and the units holding the channels that close
 them in.
 
+## Joint exits of two facing ball grids (E16, pairs)
+
+A pair between two ball grids has a unit in two packages' plans. The
+packages are planned in turn (finest pitch first), and a pair's two ends
+agree on more than the layer and the lane order:
+
+- **Ends.** Before any package is planned, every pair's ends are listed by
+  the pair's first net: per package the middle of its two balls and the
+  side facing its far end. Pairs with lattice sites and pairs that stay on
+  the surface (the lattice's surface policy for both balls) are both listed.
+  A surface pair has no via site and no unit; the package's plan carries it
+  as `surface_pairs`, so its place along the boundary is known.
+- **Facing.** A pair gets a target at a package when its other end is at
+  another planned ball grid and the heading out of that end is opposite to
+  the side that faces it here: the other end's planned exit once that
+  package is planned (`planned exit`), else where the pair lies there
+  (`surface pair`, `balls`). The target is the place along the boundary the
+  two packages share: the board coordinate across the exit heading.
+- **Position.** Leaving the facing side one pitch from the target costs
+  three steps for a planned exit or a surface pair (more than the two
+  members' steps to get there inside the field, so the pair bends in the
+  field rather than between the packages) and less than one step for
+  `balls` (the package planned first leaves beside its own balls and takes
+  the far end's direction only between choices of equal length).
+- **Order.** A choice is in order when its exit lies on the same side of
+  every planned pair on its layer and side (with a target from the same
+  package) as its target lies of theirs. The search goes on past the
+  cheapest choices until it has some in order; choices in order are tried
+  first, then (within those) the lane order the other end needs. A pair
+  with no legal choice in order takes any other, so the order never costs a
+  pair its path, and it is reported (`in_order: false`). The two repairs
+  move a targeted pair only to a choice in order.
+- **Refusal.** A package with targets is planned twice: with them, and on
+  its own against the board and the packages planned before it. If a unit
+  with a path in its own plan has none in the joint plan, the own plan is
+  used and the package reports `joint.refused` with that unit.
+
+The report gives per pair unit `joint` (`with`, `basis`, `target_nm`,
+`offset_nm`, `in_order`), per package `joint` (`pairs`, `in_order`,
+`refused`) and `surface_pairs` (`pads`, `nets`, `facing`, `at_nm`);
+`copper state escape` prints a line per joint exit and surface pair.
+
+Not done: a surface pair's own exit is not planned or checked (its place is
+the middle of its balls); a pair that leaves the first package by another
+side than the facing one gives the second no target; single-ended buses
+between two grids are not ordered; exchangeable pins (the other half of
+E16) are not started.
+
 ## Where diagnostics appear
 
 | Consumer | What it shows |

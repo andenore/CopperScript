@@ -613,3 +613,165 @@ fn the_two_ends_of_a_pair_between_two_grids_take_opposite_lane_orders() {
         assert!(!agreeing.contains(&Some(false)), "{agreeing:?}");
     }
 }
+
+/// `grid` with a second grid `V` 6 mm to the right of `U` and one pair per
+/// entry of `pairs`: balls `(a, b)` of `U` joined to balls `(va, vb)` of `V`.
+fn facing_grids(n: i64, pairs: &[((i64, i64), (i64, i64))]) -> PhysicalBoard {
+    let numbers: Vec<i64> = pairs.iter().flat_map(|((a, b), _)| [*a, *b]).collect();
+    let mut board = grid(n, 0.8, 0.45, &numbers);
+    one_inner_layer(&mut board);
+    board.placements.push(scene::place("V", "bga", scene::mm(10.0 + 0.8 * n as f64 + 6.0, 10.0)));
+    for ((a, b), (va, vb)) in pairs {
+        for (number, other) in [(a, va), (b, vb)] {
+            let name = format!("N{number}");
+            let net = board.nets.iter_mut().find(|net| net.name == name).expect("a ball net");
+            net.pads = vec![scene::pad_ref("U", &number.to_string()), scene::pad_ref("V", &other.to_string())];
+        }
+        for (net, partner) in [(a, b), (b, a)] {
+            let name = format!("N{net}");
+            board.net_routing_rules.retain(|rule| rule.net != name);
+            board.net_routing_rules.push(NetRoutingRule {
+                kind: RouteKind::Differential,
+                differential_partner: Some(format!("N{partner}")),
+                pair_gap_nm: Some(100_000),
+                allowed_layers: vec![CopperLayer::Front, IN1],
+                ..scene::rule(&name)
+            });
+        }
+    }
+    board
+}
+
+/// The pair unit of `component` with ball `pad`.
+fn end<'p>(plan: &'p ChannelPlan, component: &str, pad: i64) -> &'p ChannelUnit {
+    plan.packages
+        .iter()
+        .filter(|package| package.component == component)
+        .flat_map(|package| &package.units)
+        .find(|unit| unit.pads.iter().any(|item| item.pad == pad.to_string()))
+        .unwrap_or_else(|| panic!("no unit for {component}.{pad}"))
+}
+
+/// Where a planned pair leaves along a boundary that runs in y.
+fn exit_y(unit: &ChannelUnit) -> i64 {
+    unit.pair.as_ref().unwrap_or_else(|| panic!("{:?}: {:?}", unit.pads, unit.reason)).center.y_nm
+}
+
+#[test]
+fn the_second_of_two_facing_grids_leaves_where_the_first_does() {
+    let n = 10;
+    // Three rows apart at the two ends.
+    let (near, far) = ((ball(n, 6, 4), ball(n, 7, 4)), (ball(n, 2, 7), ball(n, 3, 7)));
+    let board = facing_grids(n, &[(near, far)]);
+    let (_, channels) = plan(&board);
+    let (first, second) = (end(&channels, "U", near.0), end(&channels, "V", far.0));
+    assert_eq!((first.side, second.side), (Some("+x"), Some("-x")));
+    assert_eq!(first.layer, second.layer);
+    // The first aims at the far balls only weakly and leaves beside its own.
+    assert!((exit_y(first) - (10_000_000 + 4 * 800_000)).abs() <= 800_000, "{}", exit_y(first));
+    // The second bends in its field to the first's exit.
+    assert!((exit_y(first) - exit_y(second)).abs() <= 400_000, "{} against {}", exit_y(first), exit_y(second));
+    assert!(crosses_rows(second, 800_000), "{:?}", second.channels);
+    let joint = second.joint.as_ref().expect("planned from the other end");
+    assert_eq!((joint.with.as_str(), joint.basis, joint.in_order), ("U", "planned exit", Some(true)));
+    assert_eq!(joint.offset_nm.map(i64::abs), Some((exit_y(first) - exit_y(second)).abs()));
+    assert_eq!(first.joint.as_ref().map(|joint| joint.basis), Some("balls"));
+    assert!(channels.packages.iter().all(|package| package.joint_refused.is_none()));
+    assert_eq!(first.pair.as_ref().map(|path| path.sign), second.pair.as_ref().map(|path| -path.sign));
+}
+
+#[test]
+fn two_pairs_between_facing_grids_leave_both_in_the_same_order() {
+    let n = 10;
+    // The pair that lies above at U lies below at V.
+    let one = ((ball(n, 6, 2), ball(n, 7, 2)), (ball(n, 2, 6), ball(n, 3, 6)));
+    let two = ((ball(n, 6, 6), ball(n, 7, 6)), (ball(n, 2, 2), ball(n, 3, 2)));
+    let board = facing_grids(n, &[one, two]);
+    let (_, channels) = plan(&board);
+    let at = |component: &str, pair: &((i64, i64), (i64, i64))| {
+        let unit = end(&channels, component, if component == "U" { pair.0.0 } else { pair.1.0 });
+        assert_eq!(unit.side, Some(if component == "U" { "+x" } else { "-x" }), "{:?}", unit.pads);
+        assert_eq!(unit.joint.as_ref().and_then(|joint| joint.in_order), Some(true), "{:?}", unit.pads);
+        exit_y(unit)
+    };
+    let (first, second) = (at("U", &one) - at("U", &two), at("V", &one) - at("V", &two));
+    assert!(first != 0 && second != 0);
+    assert_eq!(first.signum(), second.signum(), "order at U {first}, at V {second}");
+    // Each pair leaves the two grids within a pitch of the same place.
+    for pair in [&one, &two] {
+        assert!((at("U", pair) - at("V", pair)).abs() <= 800_000, "{} against {}", at("U", pair), at("V", pair));
+    }
+    let report = channels.report();
+    for package in report.get("packages").and_then(Value::as_array).expect("packages") {
+        let joint = package.get("joint").expect("the joint summary");
+        assert_eq!((joint.get("pairs"), joint.get("in_order")), (Some(&Value::from(2i64)), Some(&Value::from(2i64))));
+        assert_eq!(joint.get("refused"), Some(&Value::Null));
+    }
+}
+
+#[test]
+fn a_pair_that_stays_on_the_surface_at_one_grid_is_known_to_the_plan_of_the_other() {
+    let n = 10;
+    // Two balls of V's outer column stay on the surface (no via site, no unit).
+    let (near, far) = ((ball(n, 6, 4), ball(n, 7, 4)), (ball(n, 0, 7), ball(n, 0, 8)));
+    let board = facing_grids(n, &[(near, far)]);
+    let (lattice, channels) = plan(&board);
+    let sited = |component: &str| {
+        lattice.lattices.iter().find(|package| package.component == component).map(|package| package.pair_sites.len())
+    };
+    assert_eq!((sited("U"), sited("V")), (Some(2), Some(0)));
+    let package = channels.packages.iter().find(|package| package.component == "V").expect("V's plan");
+    assert_eq!(package.pairs(), 0);
+    assert_eq!(package.surface_pairs.len(), 1, "{:?}", package.surface_pairs);
+    let surface = &package.surface_pairs[0];
+    assert_eq!(surface.facing, Some("-x"));
+    assert_eq!(surface.at.y_nm, 10_000_000 + 7 * 800_000 + 400_000);
+    assert_eq!(surface.nets, vec![format!("N{}", near.0), format!("N{}", near.1)]);
+    // The inner end leaves where the surface pair lies, three rows from its balls.
+    let inner = end(&channels, "U", near.0);
+    let joint = inner.joint.as_ref().expect("planned from the surface pair");
+    assert_eq!((joint.with.as_str(), joint.basis), ("V", "surface pair"));
+    assert!((exit_y(inner) - surface.at.y_nm).abs() <= 400_000, "{} against {}", exit_y(inner), surface.at.y_nm);
+    let listed = channels.report();
+    let listed = listed.get("packages").and_then(Value::as_array).expect("packages");
+    let listed = listed.iter().find(|item| item.get("component") == Some(&Value::from("V"))).expect("V");
+    assert_eq!(listed.get("surface_pairs").and_then(Value::as_array).map(<[Value]>::len), Some(1));
+}
+
+#[test]
+fn a_joint_plan_that_drops_a_path_the_package_has_on_its_own_is_named() {
+    let unit = |pad: &str, path: bool| ChannelUnit {
+        pads: vec![scene::pad_ref("U", pad)],
+        nets: vec![format!("N{pad}")],
+        ring: 2,
+        layer: path.then_some(IN1),
+        side: None,
+        facing: None,
+        path: Vec::new(),
+        pair: None,
+        lane_order_agrees: None,
+        joint: None,
+        reason: (!path).then(|| "every way out is full or closed".to_owned()),
+        full: Vec::new(),
+        channels: Vec::new(),
+    };
+    let package = |units: Vec<ChannelUnit>| PackageChannels {
+        component: "U".to_owned(),
+        pitch_nm: 800_000,
+        skipped: None,
+        layers: Vec::new(),
+        units,
+        repairs: 0,
+        surface_pairs: Vec::new(),
+        joint_released: Vec::new(),
+        joint_refused: None,
+    };
+    let names = |units: Vec<&ChannelUnit>| units.into_iter().map(ChannelUnit::name).collect::<Vec<_>>();
+    let own = package(vec![unit("1", true), unit("2", true), unit("3", false)]);
+    // One more path elsewhere does not make up for a lost one.
+    let joint = package(vec![unit("1", true), unit("2", false), unit("3", true)]);
+    assert_eq!(names(joint.dropped_from(&own)), ["U.2"]);
+    let better = package(vec![unit("1", true), unit("2", true), unit("3", true)]);
+    assert!(better.dropped_from(&own).is_empty());
+    assert!(own.dropped_from(&own).is_empty());
+}
