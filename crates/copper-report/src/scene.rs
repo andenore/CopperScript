@@ -847,8 +847,18 @@ pub fn scene_from_kicad_text(text: &str, source: &str) -> Py<Scene> {
                     }
                 }
                 "gr_arc" => {
-                    let points =
-                        arc_points(xy(first(item, "start"))?, xy(first(item, "mid"))?, xy(first(item, "end"))?);
+                    let points = match (first(item, "mid"), first(item, "angle")) {
+                        // Before KiCad 7 an arc is its centre (`start`), its first point (`end`)
+                        // and a sweep in degrees, clockwise on screen: rising in board axes.
+                        (None, Some(angle)) => {
+                            let (c, e) = (xy(first(item, "start"))?, xy(first(item, "end"))?);
+                            let sweep = float(element(angle, 1)?)?;
+                            let from = (e.1 - c.1).atan2(e.0 - c.0).to_degrees();
+                            let steps = ((sweep.abs() / 10.0).ceil() as usize).max(1);
+                            arc_points_between(c.0, c.1, hypot(e.0 - c.0, e.1 - c.1), from, sweep, steps)
+                        }
+                        (mid, _) => arc_points(xy(first(item, "start"))?, xy(mid)?, xy(first(item, "end"))?),
+                    };
                     scene.edges.extend(points.windows(2).map(|pair| (pair[0], pair[1])));
                 }
                 _ => {
@@ -1241,5 +1251,15 @@ mod tests {
         assert_eq!(python_float(" 1_0.5 "), Some(10.5));
         assert_eq!(python_float("-inf"), Some(f64::NEG_INFINITY));
         assert_eq!(python_float("x"), None);
+    }
+
+    #[test]
+    fn an_outline_arc_given_as_centre_and_sweep_is_read() {
+        let text = r#"(kicad_pcb (version 20201116) (layers (0 "F.Cu" signal))
+            (gr_arc (start 10 10) (end 12 10) (angle 90) (layer "Edge.Cuts") (width 0.1)))"#;
+        let scene = scene_from_kicad_text(text, "old.kicad_pcb").unwrap_or_else(|_| panic!("an older arc is read"));
+        let (first, last) = (scene.edges[0].0, scene.edges[scene.edges.len() - 1].1);
+        assert!((first.0 - 12.0).abs() < 1e-9 && (first.1 - 10.0).abs() < 1e-9);
+        assert!((last.0 - 10.0).abs() < 1e-9 && (last.1 - 12.0).abs() < 1e-9);
     }
 }
