@@ -1393,6 +1393,7 @@ pub fn plan_via_lattices_without(
         // A pair that takes vias at another ball grid takes them here too (E16).
         let pad_gap = array.pitch_nm - array.land_diameter_nm;
         let mut pairs: Vec<[usize; 2]> = Vec::new();
+        let mut surface_fallback: IndexSet<usize> = IndexSet::new();
         for (first, second) in pair_members(&members) {
             let (a, b) = (&members[first], &members[second]);
             let surface = a.on_surface
@@ -1400,10 +1401,16 @@ pub fn plan_via_lattices_without(
                 && ((a.ring == 0 && b.ring == 0)
                     || rules
                         .get(a.net.as_str())
-                        .is_some_and(|rule| crate::escape_plan::pair_between_pads(board, rule, pad_gap)))
-                // The other end takes vias in its grid: so does this one, and
-                // the pair changes layer nowhere between the two.
-                && !(a.ball.is_ok() && b.ball.is_ok() && vias_elsewhere(&pose.reference, &a.net, &b.net));
+                        .is_some_and(|rule| crate::escape_plan::pair_between_pads(board, rule, pad_gap)));
+            // The other end takes vias in its grid: so does this one, and the
+            // pair changes layer nowhere between the two. Without a pair of
+            // sites here it stays on the surface after all.
+            let both_ends =
+                surface && a.ball.is_ok() && b.ball.is_ok() && vias_elsewhere(&pose.reference, &a.net, &b.net);
+            if both_ends {
+                surface_fallback.extend([a.coverage_index, b.coverage_index]);
+            }
+            let surface = surface && !both_ends;
             if surface {
                 for member in [a, b] {
                     coverage[member.coverage_index].status = BallSiteStatus::SurfacePolicy;
@@ -1828,7 +1835,12 @@ pub fn plan_via_lattices_without(
                 } else {
                     failure.to_owned()
                 };
-                coverage[balls[member].coverage_index].status = BallSiteStatus::Pending(reason);
+                coverage[balls[member].coverage_index].status =
+                    if surface_fallback.contains(&balls[member].coverage_index) {
+                        BallSiteStatus::SurfacePolicy
+                    } else {
+                        BallSiteStatus::Pending(reason)
+                    };
                 let mut rejections = std::mem::take(&mut refused[member]);
                 for &(cell, site, _, _) in &candidates[member] {
                     let (reason, blockers) = match holders.get(&cell) {
