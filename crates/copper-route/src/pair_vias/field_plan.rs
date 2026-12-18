@@ -348,6 +348,12 @@ pub(crate) fn use_lattice_pairs(pairs: Option<LatticePairs>) -> LatticePairsInUs
     LatticePairsInUse { previous }
 }
 
+/// The planned path of the pair of ball `pad`, that ball's member first, in
+/// the via lattice in use (E15).
+pub(crate) fn planned_member_path(pad: &PadReference) -> Option<PairPath> {
+    lattice_pairs().and_then(|pairs| pairs.paths.get(pad).cloned())
+}
+
 fn lattice_pairs() -> Option<Rc<LatticePairs>> {
     LATTICE_PAIRS.with(|cell| cell.borrow().clone())
 }

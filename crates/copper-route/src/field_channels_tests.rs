@@ -544,6 +544,36 @@ fn an_illegal_planned_path_falls_back_to_the_straight_lanes_and_is_counted() {
 }
 
 #[test]
+fn the_global_access_of_a_ball_with_a_planned_pair_path_is_that_path() {
+    use crate::pair_vias::field_plan::{LatticePairs, use_lattice_pairs};
+    use crate::routing::{GlobalRouterOptions, build_graph, pin_access_candidates};
+    let (board, lattice, channels, pair) = planned_pair();
+    let found = unit(&channels, pair.0);
+    let path = found.pair.clone().expect("a planned path");
+    let options = GlobalRouterOptions::default();
+    let graph = build_graph(&board, &options, false).expect("a graph");
+    let clearance = crate::routing_clearance::RoutingClearanceIndex::new(&board).expect("an index");
+    let rule = board.net_routing_rules.iter().find(|rule| rule.net == found.nets[0]);
+    let layers = crate::routing_layers::routing_layers(&board, &found.nets[0], rule);
+    let accesses = || {
+        pin_access_candidates(&board, &graph, &found.pads[0], &found.nets[0], &layers, rule, &clearance, &options)
+            .expect("candidates")
+    };
+    // On its own the search offers a differential ball no via.
+    assert!(accesses().iter().all(|access| access.via.is_none()));
+    let _in_use = use_lattice_pairs(Some(LatticePairs::new(&lattice.lattices).with_paths(&channels)));
+    let planned = accesses();
+    assert!(!planned.is_empty());
+    for access in &planned {
+        assert_eq!(access.layer, path.layer);
+        assert_eq!(access.via.as_ref().map(|via| via.position), path.first.first().copied());
+        let inner: Vec<Point> =
+            access.tracks.iter().filter(|piece| piece.layer == path.layer).map(|piece| piece.end).collect();
+        assert!(inner.starts_with(&path.first[1..]), "{inner:?} against {:?}", path.first);
+    }
+}
+
+#[test]
 fn without_planned_paths_the_pair_plan_is_unchanged() {
     use crate::pair_vias::field_plan::{LatticePairs, field_pair_plans, use_lattice_pairs};
     let (board, lattice, _, pair) = planned_pair();
