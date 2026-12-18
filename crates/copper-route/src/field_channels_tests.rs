@@ -765,7 +765,6 @@ fn a_joint_plan_that_drops_a_path_the_package_has_on_its_own_is_named() {
         surface_pairs: Vec::new(),
         joint_released: Vec::new(),
         joint_refused: None,
-        joint_worse: Vec::new(),
     };
     let names = |units: Vec<&ChannelUnit>| units.into_iter().map(ChannelUnit::name).collect::<Vec<_>>();
     let own = package(vec![unit("1", true), unit("2", true), unit("3", false)]);
@@ -775,50 +774,4 @@ fn a_joint_plan_that_drops_a_path_the_package_has_on_its_own_is_named() {
     let better = package(vec![unit("1", true), unit("2", true), unit("3", true)]);
     assert!(better.dropped_from(&own).is_empty());
     assert!(own.dropped_from(&own).is_empty());
-}
-
-#[test]
-fn a_pair_the_joint_exits_leave_worse_off_is_named() {
-    let pair = |pad: &str, crossings: i64, side: &'static str| ChannelUnit {
-        pads: vec![scene::pad_ref("U", pad), scene::pad_ref("U", &format!("{pad}b"))],
-        nets: vec![format!("N{pad}"), format!("P{pad}")],
-        ring: 2,
-        layer: Some(IN1),
-        side: Some(side),
-        facing: Some("+x"),
-        path: Vec::new(),
-        pair: Some(PairPath {
-            layer: IN1,
-            first: Vec::new(),
-            second: Vec::new(),
-            center: Point::new(0, 0),
-            heading: 0,
-            sign: 1,
-            coupled: false,
-        }),
-        lane_order_agrees: None,
-        joint: None,
-        reason: None,
-        full: Vec::new(),
-        channels: (0..crossings).map(|k| (IN1, Point::new(k * 800_000, 0), 1)).collect(),
-    };
-    let package = |units: Vec<ChannelUnit>| PackageChannels {
-        component: "U".to_owned(),
-        pitch_nm: 800_000,
-        skipped: None,
-        layers: Vec::new(),
-        units,
-        repairs: 0,
-        surface_pairs: Vec::new(),
-        joint_released: Vec::new(),
-        joint_refused: None,
-        joint_worse: Vec::new(),
-    };
-    let names = |units: Vec<&ChannelUnit>| units.into_iter().map(ChannelUnit::name).collect::<Vec<_>>();
-    let own = package(vec![pair("1", 8, "+x"), pair("2", 8, "+x"), pair("3", 8, "+x"), pair("4", 8, "+y")]);
-    // Twice as long and six channels is the most the other exits may
-    // cost a pair, and a pair that faced the other grid keeps doing so.
-    let joint = package(vec![pair("1", 22, "+x"), pair("2", 23, "+x"), pair("3", 8, "+y"), pair("4", 8, "-y")]);
-    assert_eq!(names(joint.worse_than(&own)), ["U.2/U.2b", "U.3/U.3b"]);
-    assert!(own.worse_than(&own).is_empty());
 }

@@ -99,7 +99,7 @@ const ALIGNED: i64 = 3 * STEP;
 const TOWARDS: i64 = STEP - 1;
 /// Plans of a package with one more pair released from its target, before
 /// the joint plan is refused.
-const JOINT_RETRIES: usize = 8;
+const JOINT_RETRIES: usize = 4;
 
 /// A pair's planned escape on its inner layer (E15): the two member
 /// polylines from their vias, in the order of the pair's nets, to the point
@@ -354,9 +354,6 @@ pub struct PackageChannels {
     /// Why the plan made with the other ends' exits was not kept (E16): a
     /// unit that has a path in the package's own plan lost it.
     pub joint_refused: Option<String>,
-    /// Pairs still worse off than in the package's own plan after the
-    /// releases (E16): a much longer path, or off the facing side.
-    pub joint_worse: Vec<String>,
 }
 
 impl PackageChannels {
@@ -375,24 +372,6 @@ impl PackageChannels {
     /// Pairs planned from their other end (E16).
     pub fn joint_pairs(&self) -> usize {
         self.units.iter().filter(|unit| unit.joint.is_some()).count()
-    }
-
-    /// The pairs here that the other exits left worse off than in `own`:
-    /// the path crosses more than twice as many channels and six, or
-    /// it left by the facing side there and does not here.
-    pub(crate) fn worse_than(&self, own: &PackageChannels) -> Vec<&ChannelUnit> {
-        let crossings = |unit: &ChannelUnit| unit.channels.iter().map(|channel| channel.2).sum::<i64>();
-        let faces = |unit: &ChannelUnit| unit.side.is_some() && unit.side == unit.facing;
-        self.units
-            .iter()
-            .filter(|unit| unit.is_pair() && unit.has_path())
-            .filter(|unit| {
-                own.units
-                    .iter()
-                    .find(|other| other.pads == unit.pads && other.has_path())
-                    .is_some_and(|other| crossings(unit) > 2 * crossings(other) + 6 || (faces(other) && !faces(unit)))
-            })
-            .collect()
     }
 
     /// The units here that have a path in `own` and none here.
@@ -437,7 +416,6 @@ impl PackageChannels {
                         Value::Array(self.joint_released.iter().map(|name| Value::from(name.as_str())).collect()),
                     ),
                     ("refused", self.joint_refused.as_deref().map_or(Value::Null, Value::from)),
-                    ("worse", Value::Array(self.joint_worse.iter().map(|name| Value::from(name.as_str())).collect())),
                 ]),
             ),
             ("surface_pairs", Value::Array(self.surface_pairs.iter().map(SurfacePair::report).collect())),
@@ -2672,7 +2650,6 @@ fn plan_package<'b>(
         surface_pairs: Vec::new(),
         joint_released: Vec::new(),
         joint_refused: None,
-        joint_worse: Vec::new(),
     };
     let (pose, field) = match package_field(board, &package.component)? {
         Ok(found) => found,
@@ -3005,45 +2982,21 @@ fn plan_once<'b>(
             let mut alone = fresh(&copper)?;
             let own = Others { exits: &exits, wants, ends: None, released: &released };
             let (mut package_alone, added_alone) = plan_package(check, &mut alone, lattice, source, supplies, &own)?;
-            // A unit that loses its path to the joint exits, or a pair they
-            // leave worse off: the pair itself is planned without
-            // its target, else a pair that holds a channel of its own path,
-            // else the pair furthest from where it would leave on its own.
-            // The package's own plan is the last resort for a lost path; a
-            // pair that stays worse off is kept and named.
-            // Of the plans tried, the one that drops no path and leaves the
-            // fewest pairs worse off is the one kept.
+            // A unit that loses its path to the joint exits: the pair itself is
+            // planned without its target, else the pair furthest from where it
+            // would leave on its own; the package's own plan is the last resort.
             let mut tries = 0;
-            let mut best: Option<(PackageChannels, Vec<TrackSegment>, usize)> = None;
             loop {
                 let dropped = package.dropped_from(&package_alone);
-                let worse = package.worse_than(&package_alone);
-                if dropped.is_empty() && best.as_ref().is_none_or(|kept| worse.len() < kept.2) {
-                    let mut kept = package.clone();
-                    kept.joint_worse = worse.iter().map(|unit| unit.name()).collect();
-                    best = Some((kept, added.clone(), worse.len()));
-                }
-                let Some(lost) = dropped.first().or(worse.first()).copied() else { break };
-                let harmed: Vec<&ChannelUnit> = dropped.iter().chain(&worse).copied().collect();
+                let Some(lost) = dropped.first() else { break };
                 let first_net = |unit: &ChannelUnit| unit.nets[0].clone();
                 let targeted = || package.units.iter().filter(|unit| unit.joint.is_some());
                 let holders: Vec<&String> =
                     dropped.iter().flat_map(|unit| &unit.full).flat_map(|channel| &channel.held_by).collect();
-                // The channels the harmed units cross in the package's own plan.
-                let wanted: IndexSet<(CopperLayer, Point)> = harmed
-                    .iter()
-                    .filter_map(|unit| package_alone.units.iter().find(|other| other.pads == unit.pads))
-                    .flat_map(|own| own.channels.iter().map(|channel| (channel.0, channel.1)))
-                    .collect();
-                let takes = |unit: &ChannelUnit| {
-                    !harmed.iter().any(|other| other.pads == unit.pads)
-                        && unit.channels.iter().any(|channel| wanted.contains(&(channel.0, channel.1)))
-                };
-                let next = harmed
+                let next = dropped
                     .iter()
                     .copied()
                     .find(|unit| unit.joint.is_some())
-                    .or_else(|| targeted().find(|unit| takes(unit)))
                     .or_else(|| targeted().find(|unit| holders.contains(&&unit.name())))
                     .or_else(|| {
                         targeted()
@@ -3051,15 +3004,6 @@ fn plan_once<'b>(
                     })
                     .map(first_net);
                 let Some(next) = next.filter(|_| tries < JOINT_RETRIES) else {
-                    if let Some((kept, kept_added, _)) = best.take() {
-                        let mut again = fresh(&copper)?;
-                        for piece in &kept_added {
-                            again.add_track(piece.clone(), false, None)?;
-                        }
-                        (package, added) = (kept, kept_added);
-                        *index = again;
-                        break;
-                    }
                     package_alone.joint_refused = Some(format!(
                         "{} has a path only without the joint exits ({}; released first: {})",
                         lost.name(),
