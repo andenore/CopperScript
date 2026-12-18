@@ -1898,77 +1898,6 @@ fn nearest_edge_distance_squared(point: Point, outline: &[Point]) -> BigRational
 
 const DIRECTIONS: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 
-/// The access of a ball whose pair has a planned path out of its ball grid
-/// (E15): the dogbone to its via site, the via, and the ball's member of the
-/// path on the planned layer, to a graph node beyond the field. The local
-/// search never finds it: the sites and the paths of the other pairs are
-/// held, not copper. `None` without such a path or a node it reaches.
-#[allow(clippy::too_many_arguments)]
-fn planned_pair_access(
-    board: &PhysicalBoard,
-    graph: &Graph,
-    pad: &PadReference,
-    net: &str,
-    position: Point,
-    side: CopperLayer,
-    allowed_layers: &[CopperLayer],
-    width: i64,
-    clearance: &RoutingClearanceIndex<'_>,
-    options: &GlobalRouterOptions,
-) -> Result<Option<Vec<PinAccess>>> {
-    let Some(path) = crate::pair_vias::field_plan::planned_member_path(pad) else { return Ok(None) };
-    let (Some(&site), Some(&end)) = (path.first.first(), path.first.last()) else { return Ok(None) };
-    if path.layer == side || !allowed_layers.contains(&path.layer) {
-        return Ok(None);
-    }
-    let Some(span) = physical_via_span(board, side, path.layer) else { return Ok(None) };
-    let allowed_indexes: IndexSet<i64> =
-        allowed_layers.iter().filter_map(|layer| graph.layer_position(*layer)).collect();
-    let reach = (options.tile_size_nm * 2).max(options.escape_radius_nm);
-    let mut nodes: Vec<GridNode> = graph
-        .legal_nodes
-        .iter()
-        .copied()
-        .filter(|node| {
-            graph.layers[node.layer_index as usize] == path.layer
-                && node_distance_nm(graph.point(*node), end) <= reach
-                && !neighbors(graph, *node, &allowed_indexes).is_empty()
-        })
-        .collect();
-    nodes.sort_by_key(|node| (node_distance_nm(graph.point(*node), end), *node));
-    let mut lead = clearance.route_pieces(net, position, site, width, side)?;
-    for piece in path.first.windows(2) {
-        lead.extend(clearance.route_pieces(net, piece[0], piece[1], width, path.layer)?);
-    }
-    let mut found = Vec::new();
-    for node in nodes {
-        let endpoint = graph.point(node);
-        if end != endpoint && !clearance.can_route(net, end, endpoint, width, path.layer)? {
-            continue;
-        }
-        let mut access = PinAccess::new(pad.clone(), position, node, endpoint, path.layer);
-        access.tracks = lead.clone();
-        if end != endpoint {
-            access.tracks.extend(clearance.route_pieces(net, end, endpoint, width, path.layer)?);
-        }
-        access.via = Some(Via {
-            net: net.to_owned(),
-            position: site,
-            size_nm: board.rules.default_via_size_nm,
-            drill_nm: board.rules.default_via_drill_nm,
-            from_layer: span.0,
-            to_layer: span.1,
-            technology: span.2.clone(),
-            finish: "standard".to_owned(),
-        });
-        found.push(access);
-        if found.len() as i64 >= options.pin_access_candidates {
-            break;
-        }
-    }
-    Ok((!found.is_empty()).then_some(found))
-}
-
 /// `_pin_access_candidates`: checked physical entrances of one pad into the graph.
 #[allow(clippy::too_many_arguments)]
 pub fn pin_access_candidates(
@@ -2055,12 +1984,6 @@ pub fn pin_access_candidates(
         })
         .collect();
     nearby.sort_by_key(|node| (node_distance_nm(graph.point(*node), position), *node));
-    if smd
-        && let Some(found) =
-            planned_pair_access(board, graph, pad, net, position, side, allowed_layers, width, clearance, options)?
-    {
-        return Ok(found);
-    }
     let mut found: Vec<PinAccess> = Vec::new();
     for node in &nearby {
         let layer = graph.layers[node.layer_index as usize];

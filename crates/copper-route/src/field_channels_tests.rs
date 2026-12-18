@@ -544,36 +544,6 @@ fn an_illegal_planned_path_falls_back_to_the_straight_lanes_and_is_counted() {
 }
 
 #[test]
-fn the_global_access_of_a_ball_with_a_planned_pair_path_is_that_path() {
-    use crate::pair_vias::field_plan::{LatticePairs, use_lattice_pairs};
-    use crate::routing::{GlobalRouterOptions, build_graph, pin_access_candidates};
-    let (board, lattice, channels, pair) = planned_pair();
-    let found = unit(&channels, pair.0);
-    let path = found.pair.clone().expect("a planned path");
-    let options = GlobalRouterOptions::default();
-    let graph = build_graph(&board, &options, false).expect("a graph");
-    let clearance = crate::routing_clearance::RoutingClearanceIndex::new(&board).expect("an index");
-    let rule = board.net_routing_rules.iter().find(|rule| rule.net == found.nets[0]);
-    let layers = crate::routing_layers::routing_layers(&board, &found.nets[0], rule);
-    let accesses = || {
-        pin_access_candidates(&board, &graph, &found.pads[0], &found.nets[0], &layers, rule, &clearance, &options)
-            .expect("candidates")
-    };
-    // On its own the search offers a differential ball no via.
-    assert!(accesses().iter().all(|access| access.via.is_none()));
-    let _in_use = use_lattice_pairs(Some(LatticePairs::new(&lattice.lattices).with_paths(&channels)));
-    let planned = accesses();
-    assert!(!planned.is_empty());
-    for access in &planned {
-        assert_eq!(access.layer, path.layer);
-        assert_eq!(access.via.as_ref().map(|via| via.position), path.first.first().copied());
-        let inner: Vec<Point> =
-            access.tracks.iter().filter(|piece| piece.layer == path.layer).map(|piece| piece.end).collect();
-        assert!(inner.starts_with(&path.first[1..]), "{inner:?} against {:?}", path.first);
-    }
-}
-
-#[test]
 fn without_planned_paths_the_pair_plan_is_unchanged() {
     use crate::pair_vias::field_plan::{LatticePairs, field_pair_plans, use_lattice_pairs};
     let (board, lattice, _, pair) = planned_pair();
@@ -740,26 +710,32 @@ fn two_pairs_between_facing_grids_leave_both_in_the_same_order() {
 }
 
 #[test]
-fn a_pair_that_takes_vias_at_one_grid_takes_them_at_the_other() {
+fn a_pair_that_stays_on_the_surface_at_one_grid_is_known_to_the_plan_of_the_other() {
     let n = 10;
-    // Two balls of V's outer column could stay on the surface; at U the pair lies inside.
+    // Two balls of V's outer column stay on the surface (no via site, no unit).
     let (near, far) = ((ball(n, 6, 4), ball(n, 7, 4)), (ball(n, 0, 7), ball(n, 0, 8)));
     let board = facing_grids(n, &[(near, far)]);
     let (lattice, channels) = plan(&board);
     let sited = |component: &str| {
         lattice.lattices.iter().find(|package| package.component == component).map(|package| package.pair_sites.len())
     };
-    // The pair changes layer inside both grids, not between them.
-    assert_eq!((sited("U"), sited("V")), (Some(2), Some(2)));
+    assert_eq!((sited("U"), sited("V")), (Some(2), Some(0)));
     let package = channels.packages.iter().find(|package| package.component == "V").expect("V's plan");
-    assert_eq!((package.pairs(), package.surface_pairs.len()), (1, 0), "{:?}", package.surface_pairs);
-    // So both ends have a planned exit, and the second is planned from the first's.
-    let (inner, outer) = (end(&channels, "U", near.0), end(&channels, "V", far.0));
-    assert_eq!((inner.side, outer.side), (Some("+x"), Some("-x")));
-    assert_eq!(inner.layer, outer.layer);
-    let planned = |unit: &ChannelUnit| unit.joint.as_ref().is_some_and(|joint| joint.basis == "planned exit");
-    assert_eq!(usize::from(planned(inner)) + usize::from(planned(outer)), 1);
-    assert!((exit_y(inner) - exit_y(outer)).abs() <= 800_000, "{} against {}", exit_y(inner), exit_y(outer));
+    assert_eq!(package.pairs(), 0);
+    assert_eq!(package.surface_pairs.len(), 1, "{:?}", package.surface_pairs);
+    let surface = &package.surface_pairs[0];
+    assert_eq!(surface.facing, Some("-x"));
+    assert_eq!(surface.at.y_nm, 10_000_000 + 7 * 800_000 + 400_000);
+    assert_eq!(surface.nets, vec![format!("N{}", near.0), format!("N{}", near.1)]);
+    // The inner end leaves where the surface pair lies, three rows from its balls.
+    let inner = end(&channels, "U", near.0);
+    let joint = inner.joint.as_ref().expect("planned from the surface pair");
+    assert_eq!((joint.with.as_str(), joint.basis), ("V", "surface pair"));
+    assert!((exit_y(inner) - surface.at.y_nm).abs() <= 400_000, "{} against {}", exit_y(inner), surface.at.y_nm);
+    let listed = channels.report();
+    let listed = listed.get("packages").and_then(Value::as_array).expect("packages");
+    let listed = listed.iter().find(|item| item.get("component") == Some(&Value::from("V"))).expect("V");
+    assert_eq!(listed.get("surface_pairs").and_then(Value::as_array).map(<[Value]>::len), Some(1));
 }
 
 #[test]

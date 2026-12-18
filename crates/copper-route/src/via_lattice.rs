@@ -1221,38 +1221,6 @@ pub fn plan_via_lattices_without(
     let (mut lattices, mut tracks, mut vias) = (Vec::new(), Vec::new(), Vec::new());
     let mut poses: Vec<_> = board.placements.iter().collect();
     poses.sort_by(|a, b| a.reference.cmp(&b.reference));
-    // Where every ball of a net lies in its grid and whether it may stay on
-    // the surface there, by component: a pair between two ball grids changes
-    // layer inside a grid at both ends or at neither (E16).
-    let mut grid_ends: IndexMap<&str, Vec<(&str, i64, bool, i64)>> = IndexMap::new();
-    for pose in &poses {
-        let Ok(Some(array)) = ball_grid(board, &pose.reference) else { continue };
-        let (nx, ny) = (array.xs_nm.len() as i64, array.ys_nm.len() as i64);
-        for land in board.footprints[&pose.footprint].pads.iter().filter(|land| array.balls.contains(&land.number)) {
-            let reference = PadReference { component: pose.reference.clone(), pad: land.number.clone() };
-            let (Some(&net), Some((ix, iy))) = (net_of.get(&reference), array.index(land.position)) else { continue };
-            let (ix, iy) = (ix as i64, iy as i64);
-            let ring = ix.min(iy).min(nx - 1 - ix).min(ny - 1 - iy);
-            let on_surface = ring < surface_rings.max(0) && surface.is_none_or(|surface| surface.contains(&reference));
-            grid_ends.entry(net).or_default().push((
-                pose.reference.as_str(),
-                ring,
-                on_surface,
-                array.pitch_nm - array.land_diameter_nm,
-            ));
-        }
-    }
-    // Whether the pair of `first` and `second` takes vias at another grid than `here`.
-    let vias_elsewhere = |here: &str, first: &str, second: &str| -> bool {
-        let ends = |net: &str| grid_ends.get(net).into_iter().flatten().filter(move |end| end.0 != here);
-        ends(first).any(|a| {
-            ends(second).filter(|b| b.0 == a.0).any(|b| {
-                let between =
-                    rules.get(first).is_some_and(|rule| crate::escape_plan::pair_between_pads(board, rule, a.3));
-                !(a.2 && b.2 && ((a.1 == 0 && b.1 == 0) || between))
-            })
-        })
-    };
     for pose in poses {
         // `ball_grid` raising ValueError means no array.
         let array = match ball_grid(board, &pose.reference) {
@@ -1390,10 +1358,8 @@ pub fn plan_via_lattices_without(
         // Pairs (E14c): both members take a via (split and re-pair) unless
         // both may stay on the surface and the pair leaves there coupled: two
         // balls of the outer ring, or a pair that passes between two pads.
-        // A pair that takes vias at another ball grid takes them here too (E16).
         let pad_gap = array.pitch_nm - array.land_diameter_nm;
         let mut pairs: Vec<[usize; 2]> = Vec::new();
-        let mut surface_fallback: IndexSet<usize> = IndexSet::new();
         for (first, second) in pair_members(&members) {
             let (a, b) = (&members[first], &members[second]);
             let surface = a.on_surface
@@ -1402,15 +1368,6 @@ pub fn plan_via_lattices_without(
                     || rules
                         .get(a.net.as_str())
                         .is_some_and(|rule| crate::escape_plan::pair_between_pads(board, rule, pad_gap)));
-            // The other end takes vias in its grid: so does this one, and the
-            // pair changes layer nowhere between the two. Without a pair of
-            // sites here it stays on the surface after all.
-            let both_ends =
-                surface && a.ball.is_ok() && b.ball.is_ok() && vias_elsewhere(&pose.reference, &a.net, &b.net);
-            if both_ends {
-                surface_fallback.extend([a.coverage_index, b.coverage_index]);
-            }
-            let surface = surface && !both_ends;
             if surface {
                 for member in [a, b] {
                     coverage[member.coverage_index].status = BallSiteStatus::SurfacePolicy;
@@ -1835,12 +1792,7 @@ pub fn plan_via_lattices_without(
                 } else {
                     failure.to_owned()
                 };
-                coverage[balls[member].coverage_index].status =
-                    if surface_fallback.contains(&balls[member].coverage_index) {
-                        BallSiteStatus::SurfacePolicy
-                    } else {
-                        BallSiteStatus::Pending(reason)
-                    };
+                coverage[balls[member].coverage_index].status = BallSiteStatus::Pending(reason);
                 let mut rejections = std::mem::take(&mut refused[member]);
                 for &(cell, site, _, _) in &candidates[member] {
                     let (reason, blockers) = match holders.get(&cell) {
