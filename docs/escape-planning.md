@@ -729,14 +729,19 @@ agree on more than the layer and the lane order:
   with no legal choice in order takes any other, so the order never costs a
   pair its path, and it is reported (`in_order: false`). The two repairs
   move a targeted pair only to a choice in order.
-- **Refusal.** A package with targets is planned twice: with them, and on
-  its own against the board and the packages planned before it. If a unit
-  with a path in its own plan has none in the joint plan, the own plan is
-  used and the package reports `joint.refused` with that unit.
+- **Release and refusal.** A pair with no path under its target is planned
+  again without it, as it is on its own. A package with targets is also
+  planned on its own, against the board and the packages planned before it.
+  While a unit with a path in the own plan has none in the joint plan, one
+  more pair is released from its target and the package planned again: the
+  lost pair itself, else a pair holding the channels that close the lost
+  unit in, else the pair furthest from its target; after four such plans
+  the own plan is used and the package reports `joint.refused` with the
+  unit and its reason. Released pairs are listed (`joint.released`).
 
 The report gives per pair unit `joint` (`with`, `basis`, `target_nm`,
 `offset_nm`, `in_order`), per package `joint` (`pairs`, `in_order`,
-`refused`) and `surface_pairs` (`pads`, `nets`, `facing`, `at_nm`);
+`released`, `refused`) and `surface_pairs` (`pads`, `nets`, `facing`, `at_nm`);
 `copper state escape` prints a line per joint exit and surface pair.
 
 Not done: a surface pair's own exit is not planned or checked (its place is
