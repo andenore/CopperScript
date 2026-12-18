@@ -367,6 +367,12 @@ fn channel_text(package: &PackageChannels, lines: &mut Vec<String>) {
     if !package.joint_released.is_empty() {
         lines.push(format!("  joint exits: planned without their target: {}", package.joint_released.join(", ")));
     }
+    if !package.joint_worse.is_empty() {
+        lines.push(format!(
+            "  joint exits: worse off than on their own (longer, or off the facing side): {}",
+            package.joint_worse.join(", ")
+        ));
+    }
     if let Some(why) = &package.joint_refused {
         lines.push(format!("  joint exits: refused ({why}); the package is planned on its own"));
     }
