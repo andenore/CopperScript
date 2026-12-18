@@ -3011,10 +3011,18 @@ fn plan_once<'b>(
             // else the pair furthest from where it would leave on its own.
             // The package's own plan is the last resort for a lost path; a
             // pair that stays worse off is kept and named.
+            // Of the plans tried, the one that drops no path and leaves the
+            // fewest pairs worse off is the one kept.
             let mut tries = 0;
+            let mut best: Option<(PackageChannels, Vec<TrackSegment>, usize)> = None;
             loop {
                 let dropped = package.dropped_from(&package_alone);
                 let worse = package.worse_than(&package_alone);
+                if dropped.is_empty() && best.as_ref().is_none_or(|kept| worse.len() < kept.2) {
+                    let mut kept = package.clone();
+                    kept.joint_worse = worse.iter().map(|unit| unit.name()).collect();
+                    best = Some((kept, added.clone(), worse.len()));
+                }
                 let Some(lost) = dropped.first().or(worse.first()).copied() else { break };
                 let harmed: Vec<&ChannelUnit> = dropped.iter().chain(&worse).copied().collect();
                 let first_net = |unit: &ChannelUnit| unit.nets[0].clone();
@@ -3043,8 +3051,13 @@ fn plan_once<'b>(
                     })
                     .map(first_net);
                 let Some(next) = next.filter(|_| tries < JOINT_RETRIES) else {
-                    if dropped.is_empty() {
-                        package.joint_worse = worse.iter().map(|unit| unit.name()).collect();
+                    if let Some((kept, kept_added, _)) = best.take() {
+                        let mut again = fresh(&copper)?;
+                        for piece in &kept_added {
+                            again.add_track(piece.clone(), false, None)?;
+                        }
+                        (package, added) = (kept, kept_added);
+                        *index = again;
                         break;
                     }
                     package_alone.joint_refused = Some(format!(
