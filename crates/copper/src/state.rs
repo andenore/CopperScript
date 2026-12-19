@@ -370,6 +370,20 @@ fn channel_text(package: &PackageChannels, lines: &mut Vec<String>) {
     if let Some(why) = &package.joint_refused {
         lines.push(format!("  joint exits: refused ({why}); the package is planned on its own"));
     }
+    // The pair router cannot join two ends whose members leave in opposite order.
+    let opposed: Vec<String> = package
+        .units
+        .iter()
+        .filter(|unit| unit.lane_order_agrees == Some(false))
+        .map(|unit| format!("{} {}", unit.name(), unit.nets.join("/")))
+        .collect();
+    if !opposed.is_empty() {
+        lines.push(format!(
+            "  pairs whose members leave in the opposite order to their other end ({}): {}",
+            opposed.len(),
+            opposed.join(", ")
+        ));
+    }
     // Pairs planned from their other end at a facing ball grid (E16).
     for unit in &package.units {
         let Some(joint) = &unit.joint else { continue };
