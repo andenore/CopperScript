@@ -710,6 +710,24 @@ fn two_pairs_between_facing_grids_leave_both_in_the_same_order() {
 }
 
 #[test]
+fn a_pair_leaves_in_the_lane_order_its_other_end_needs_before_it_keeps_the_order_of_the_targets() {
+    let n = 10;
+    // Side by side in a row at both ends; and one above the other, the far balls exchanged.
+    let one = ((ball(n, 6, 3), ball(n, 7, 3)), (ball(n, 2, 3), ball(n, 3, 3)));
+    let two = ((ball(n, 6, 5), ball(n, 6, 6)), (ball(n, 2, 6), ball(n, 2, 5)));
+    let (_, channels) = plan(&facing_grids(n, &[one, two]));
+    // Two ports of the same lane order cannot be joined, however well they line up.
+    for pair in [&one, &two] {
+        let sign = |component: &str, pad: i64| end(&channels, component, pad).pair.as_ref().map(|path| path.sign);
+        let (near, far) = (sign("U", pair.0.0), sign("V", pair.1.0));
+        assert!(near.is_some() && far.is_some(), "{near:?} {far:?}");
+        assert_eq!(near, far.map(|sign| -sign), "lane orders of {pair:?}");
+    }
+    let agrees = channels.packages.iter().flat_map(|package| &package.units).map(|unit| unit.lane_order_agrees);
+    assert!(!agrees.collect::<Vec<_>>().contains(&Some(false)));
+}
+
+#[test]
 fn a_pair_that_takes_vias_at_one_grid_takes_them_at_the_other() {
     let n = 10;
     // Two balls of V's outer column could stay on the surface; at U the pair lies inside.

@@ -2153,16 +2153,17 @@ impl Planner<'_, '_> {
         let mut failure: Option<String> = None;
         // With the other end planned, the choices whose lane order that end
         // needs come first (E16): a path of the other order gives the pair
-        // router two ports it cannot join. With a target, the choices that
-        // keep the order of the targets come before both: two pairs out of
-        // order on one layer cross between the packages. Any other choice is
-        // the fallback, so neither preference costs the pair its path.
+        // router two ports it cannot join, wherever they lie. Within those,
+        // and with a target, the choices that keep the order of the targets
+        // come first: two pairs out of order on one layer cross between the
+        // packages. Any other choice is the fallback, so neither preference
+        // costs the pair its path.
         let wanted = self.units[unit].wanted_sign;
         let targeted = self.units[unit].target.is_some();
         let in_order: Vec<bool> = choices.iter().map(|choice| targeted && self.choice_in_order(unit, choice)).collect();
         let mut passes: Vec<(bool, bool)> = Vec::new();
-        for ordered in if targeted { vec![true, false] } else { vec![false] } {
-            for agreeing in if wanted.is_some() { vec![true, false] } else { vec![false] } {
+        for agreeing in if wanted.is_some() { vec![true, false] } else { vec![false] } {
+            for ordered in if targeted { vec![true, false] } else { vec![false] } {
                 passes.push((ordered, agreeing));
             }
         }
@@ -2458,7 +2459,14 @@ impl Planner<'_, '_> {
                     }
                     self.remove_copper(pair);
                     let kept = self.units[pair].target.is_none() || self.choice_in_order(pair, option);
-                    let geometry = self.pair_geometry(pair, option)?.ok().filter(|_| kept);
+                    // Nor does it give up the lane order its other end needs.
+                    let agreed = self.units[pair]
+                        .wanted_sign
+                        .filter(|sign| current.pair.as_ref().is_some_and(|path| path.sign == *sign));
+                    let geometry = self
+                        .pair_geometry(pair, option)?
+                        .ok()
+                        .filter(|(path, _)| kept && agreed.is_none_or(|sign| path.sign == sign));
                     let Some((path, copper)) = geometry else {
                         self.layers = saved;
                         self.add_copper(&current.copper)?;

@@ -724,8 +724,9 @@ agree on more than the layer and the lane order:
 - **Order.** A choice is in order when its exit lies on the same side of
   every planned pair on its layer and side (with a target from the same
   package) as its target lies of theirs. The search goes on past the
-  cheapest choices until it has some in order; choices in order are tried
-  first, then (within those) the lane order the other end needs. A pair
+  cheapest choices until it has some in order. Choices with the lane order
+  the other end needs are tried first, because the pair router cannot join
+  two ends of the same lane order; within those, choices in order. A pair
   with no legal choice in order takes any other, so the order never costs a
   pair its path, and it is reported (`in_order: false`). The two repairs
   move a targeted pair only to a choice in order.
