@@ -103,7 +103,9 @@ const TOWARDS: i64 = STEP - 1;
 const JOINT_RETRIES: usize = 4;
 /// Plans tried with pairs moved to another of their layers, to take faults
 /// between two facing packages out of the joint plan.
-const LAYER_TRIALS: usize = 256;
+const LAYER_TRIALS: usize = 384;
+/// How many pitches longer than the shortest way a planned path is before it counts as a detour.
+const DETOUR_PITCHES: i64 = 4;
 
 /// A pair's planned escape on its inner layer (E15): the two member
 /// polylines from their vias, in the order of the pair's nets, to the point
@@ -2651,29 +2653,50 @@ struct Faults {
     /// Pairs whose packages face each other but which leave one of them by
     /// another side, and two pairs that cross on their layer between them.
     tangled: Vec<Vec<String>>,
+    /// Pairs led through a field the long way round.
+    detoured: Vec<Vec<String>>,
+}
+
+/// Whether a planned path is led the long way round: more than twice the shortest way in 45-degree steps from its
+/// via to its end, and at least [`DETOUR_PITCHES`] pitches longer.
+fn detours(path: &PairPath, pitch_nm: i64) -> bool {
+    [&path.first, &path.second].into_iter().any(|points| {
+        let (Some(from), Some(to)) = (points.first(), points.last()) else { return false };
+        let length: f64 = points
+            .windows(2)
+            .map(|ends| ((ends[1].x_nm - ends[0].x_nm) as f64).hypot((ends[1].y_nm - ends[0].y_nm) as f64))
+            .sum();
+        let (dx, dy) = ((to.x_nm - from.x_nm).abs() as f64, (to.y_nm - from.y_nm).abs() as f64);
+        let shortest = dx.max(dy) + (std::f64::consts::SQRT_2 - 1.0) * dx.min(dy);
+        length > 2.0 * shortest && length - shortest >= (DETOUR_PITCHES * pitch_nm) as f64
+    })
 }
 
 impl Faults {
-    /// Less is better: a pair that cannot be joined counts as two tangles.
+    /// Less is better: a pair that cannot be joined counts as two tangles, and a tangle as two detours (a detour
+    /// is long, a crossing cannot be routed on its layer).
     fn score(&self) -> usize {
-        2 * self.open.len() + self.tangled.len()
+        4 * self.open.len() + 2 * self.tangled.len() + self.detoured.len()
     }
 
     fn nets(&self) -> IndexSet<String> {
-        self.open.iter().chain(&self.tangled).flatten().cloned().collect()
+        self.open.iter().chain(&self.tangled).chain(&self.detoured).flatten().cloned().collect()
     }
 }
 
 /// The faults between the two ends of every pair planned at two packages.
 fn plan_faults(packages: &[PackageChannels]) -> Faults {
     let mut ends: IndexMap<&String, Vec<(&str, &ChannelUnit)>> = IndexMap::new();
+    let mut faults = Faults::default();
     for package in packages {
         for unit in package.units.iter().filter(|unit| unit.is_pair()) {
             ends.entry(&unit.nets[0]).or_default().push((&package.component, unit));
+            if unit.pair.as_ref().is_some_and(|path| detours(path, package.pitch_nm)) {
+                faults.detoured.push(vec![unit.nets[0].clone()]);
+            }
         }
     }
     let opposite = |a: &str, b: &str| a != b && a[1..] == b[1..];
-    let mut faults = Faults::default();
     // Per pair that runs straight between two packages: those, the layer, the
     // side it leaves the first by, and its place along the boundary at both.
     type Lane<'a> = ((&'a str, &'a str, CopperLayer, &'a str), [i64; 2], &'a String);
@@ -3041,6 +3064,9 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
     // the pairs beside it. While the plan has such faults, their pairs are
     // tried on their other layers, alone or in exchange for a pair there: a plan with fewer faults
     // in which every unit that had a path still has one is kept (E16).
+    // Some faults take two moves to clear, the first of which only trades one
+    // fault for another: when no move helps, the plans with as many faults
+    // are searched from in turn, and one is kept only if it leads to fewer.
     let rules: IndexMap<&str, &NetRoutingRule> =
         check.net_routing_rules.iter().map(|rule| (rule.net.as_str(), rule)).collect();
     let may_use = |net: &String, layer: CopperLayer| {
@@ -3048,22 +3074,35 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
             .get(net.as_str())
             .is_none_or(|rule| rule.allowed_layers.is_empty() || rule.allowed_layers.contains(&layer))
     };
+    let layers_of = |packages: &[PackageChannels]| -> Vec<(String, Option<CopperLayer>, Option<i64>)> {
+        let mut layers: Vec<_> = packages
+            .iter()
+            .flat_map(|package| &package.units)
+            .filter(|unit| unit.is_pair())
+            .map(|unit| (unit.nets[0].clone(), unit.layer, unit.pair.as_ref().map(|path| path.sign)))
+            .collect();
+        layers.sort();
+        layers
+    };
     let mut trials = 0;
+    let mut level = best.clone();
+    let mut seen = IndexSet::from([layers_of(&best)]);
+    let mut equals: std::collections::VecDeque<(Vec<PackageChannels>, Asks)> = std::collections::VecDeque::new();
     'moves: loop {
-        let faults = plan_faults(&best);
+        let faults = plan_faults(&level);
         let nets = faults.nets();
         if nets.is_empty() {
             break;
         }
         // The layer each pair has now, and every layer a package uses.
         let mut planned: IndexMap<String, CopperLayer> = IndexMap::new();
-        for unit in best.iter().flat_map(|package| &package.units).filter(|unit| unit.is_pair()) {
+        for unit in level.iter().flat_map(|package| &package.units).filter(|unit| unit.is_pair()) {
             if let Some(layer) = unit.layer {
                 planned.entry(unit.nets[0].clone()).or_insert(layer);
             }
         }
         let used: IndexSet<CopperLayer> =
-            best.iter().flat_map(|package| &package.layers).map(|layer| layer.layer).collect();
+            level.iter().flat_map(|package| &package.layers).map(|layer| layer.layer).collect();
         let ask = |changes: &[(&String, CopperLayer)]| {
             let mut asks = granted.clone();
             asks.layers.extend(changes.iter().map(|(net, layer)| ((*net).clone(), *layer)));
@@ -3072,7 +3111,7 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
         // The lane order the second end has; one pair to another layer; then
         // one there in exchange for a pair of that layer.
         let mut moves: Vec<Asks> = Vec::new();
-        for unit in best.iter().flat_map(|package| &package.units).filter(|unit| unit.lane_order_agrees == Some(false))
+        for unit in level.iter().flat_map(|package| &package.units).filter(|unit| unit.lane_order_agrees == Some(false))
         {
             if let Some(path) = &unit.pair {
                 let mut asks = granted.clone();
@@ -3097,13 +3136,25 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
             trials += 1;
             let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
             let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial, &ends)?;
-            if plan_faults(&plan).score() < faults.score() && with_path(&best).is_subset(&with_path(&plan)) {
-                best = plan;
+            let score = plan_faults(&plan).score();
+            if score > faults.score() || !with_path(&best).is_subset(&with_path(&plan)) {
+                continue;
+            }
+            if score < faults.score() {
+                seen.insert(layers_of(&plan));
+                equals.clear();
+                best = plan.clone();
+                level = plan;
                 granted = trial;
                 continue 'moves;
             }
+            if seen.insert(layers_of(&plan)) {
+                equals.push_back((plan, trial));
+            }
         }
-        break;
+        let Some((plan, asks)) = equals.pop_front() else { break };
+        level = plan;
+        granted = asks;
     }
     Ok(ChannelPlan { packages: best })
 }

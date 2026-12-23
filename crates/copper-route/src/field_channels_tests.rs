@@ -799,7 +799,12 @@ fn pairs_that_cross_between_the_grids_are_moved_to_another_of_their_layers() {
     }
     let (_, channels) = plan(&board);
     let faults = plan_faults(&channels.packages);
-    assert!(faults.nets().is_empty(), "open {:?}, tangled {:?}", faults.open, faults.tangled);
+    assert!(
+        faults.open.is_empty() && faults.tangled.is_empty(),
+        "open {:?}, tangled {:?}",
+        faults.open,
+        faults.tangled
+    );
     let mut layers = IndexSet::new();
     for (near, far) in &pairs {
         let (first, second) = (end(&channels, "U", near.0), end(&channels, "V", far.0));
@@ -842,5 +847,26 @@ fn faults_name_the_pairs_that_cross_turn_away_or_cannot_be_joined() {
     path.sign = -path.sign;
     open[at].units[second].pair = None;
     let faults = plan_faults(&open);
-    assert_eq!((faults.open.len(), faults.tangled.len(), faults.score()), (2, 0, 4));
+    assert_eq!((faults.open.len(), faults.tangled.len(), faults.score()), (2, 0, 8));
+}
+
+/// A plan's path is a detour when it is led round the field, not when it only sidesteps on its way out.
+#[test]
+fn a_path_led_round_the_field_counts_as_a_detour() {
+    let mm = |x: i64, y: i64| Point::new(x * 1_000_000, y * 1_000_000);
+    let path = |first: Vec<Point>| PairPath {
+        layer: CopperLayer::parse("In2.Cu").expect("a layer"),
+        second: first.clone(),
+        center: *first.last().expect("an end"),
+        first,
+        heading: 0,
+        sign: 1,
+        coupled: false,
+    };
+    let round = path(vec![mm(85, 51), mm(80, 51), mm(80, 44), mm(92, 44)]);
+    assert!(detours(&round, 1_000_000));
+    let sidestep = path(vec![mm(85, 51), mm(85, 44), mm(92, 44)]);
+    assert!(!detours(&sidestep, 1_000_000));
+    let short = path(vec![mm(90, 50), mm(90, 51), mm(91, 51), mm(91, 50)]);
+    assert!(!detours(&short, 1_000_000), "a few channels are no detour");
 }
