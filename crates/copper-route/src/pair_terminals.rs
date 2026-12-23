@@ -1364,11 +1364,11 @@ pub fn matched_local_candidates(
     };
     let shorter = if lengths[0] < lengths[1] { 0 } else { 1 };
     let rule = [first, second][shorter];
-    let Some(amplitude) = rule.tuning_amplitude_limit_nm else {
+    if rule.tuning_amplitude_limit_nm.is_none() {
         return each(LocalProposal::Rejected(
             "local contact skew exceeds the source limit without a tuning amplitude contract".to_owned(),
         ));
-    };
+    }
     let vias: Vec<Via> = candidate
         .via_pairs
         .iter()
@@ -1378,15 +1378,44 @@ pub fn matched_local_candidates(
     let mut obstacles = board.clone();
     obstacles.tracks.extend(tracks[1 - shorter].iter().cloned());
     obstacles.vias.extend(vias.iter().cloned());
-    let index = crate::routing_clearance::RoutingClearanceIndex::new(&obstacles)?;
     let own_vias: Vec<Via> = vias.iter().filter(|via| via.net == rule.net).cloned().collect();
+    lane_tuning_proposals(board, &obstacles, rule, tracks[shorter], own_vias, (delta, limit), &mut |proposal| {
+        each(match proposal {
+            Err(reason) => LocalProposal::Rejected(reason),
+            Ok(proposed) => {
+                let mut tuned = candidate.clone();
+                if shorter == 0 {
+                    tuned.first = proposed;
+                } else {
+                    tuned.second = proposed;
+                }
+                LocalProposal::Tuned(Box::new(tuned))
+            }
+        })
+    })
+}
+
+/// At most two bumped versions of `lane`, the shorter member of a pair whose
+/// lengths differ by `delta` nm, clear of the copper of `obstacles`: matched
+/// to its partner, then lengthened by the least that meets `limit`. A plan
+/// without room gives its reason. Lazily: `each` returns true to stop.
+pub(crate) fn lane_tuning_proposals(
+    board: &PhysicalBoard,
+    obstacles: &PhysicalBoard,
+    rule: &NetRoutingRule,
+    lane: &[TrackSegment],
+    own_vias: Vec<Via>,
+    (delta, limit): (i64, i64),
+    each: &mut dyn FnMut(std::result::Result<Vec<TrackSegment>, String>) -> Result<bool>,
+) -> Result<bool> {
+    let index = crate::routing_clearance::RoutingClearanceIndex::new(obstacles)?;
     let tuner = crate::critical_tuning::UnitTuner::new(
         board,
         &index,
-        tracks[shorter].clone(),
+        lane.to_vec(),
         std::slice::from_ref(&rule.net),
         0,
-        amplitude,
+        rule.tuning_amplitude_limit_nm.unwrap_or(0),
         board.rules.minimum_clearance_nm.max(rule.clearance_nm.unwrap_or(0)),
         crate::critical_tuning::TunerOptions {
             style: rule.tuning_style,
@@ -1404,20 +1433,11 @@ pub fn matched_local_candidates(
     let width = rule.width_nm.filter(|width| *width != 0).unwrap_or(board.rules.default_track_width_nm);
     for amount in amounts {
         let plan = tuner.plan(amount + amount.rem_euclid(2))?;
-        let Some(planned) = plan.tracks else {
-            if each(LocalProposal::Rejected(plan.reason))? {
-                return Ok(true);
-            }
-            continue;
+        let proposal = match plan.tracks {
+            Some(planned) => Ok(index.breakout.split_tracks(&planned, Some(width))),
+            None => Err(plan.reason),
         };
-        let proposed = index.breakout.split_tracks(&planned, Some(width));
-        let mut tuned = candidate.clone();
-        if shorter == 0 {
-            tuned.first = proposed;
-        } else {
-            tuned.second = proposed;
-        }
-        if each(LocalProposal::Tuned(Box::new(tuned)))? {
+        if each(proposal)? {
             return Ok(true);
         }
     }

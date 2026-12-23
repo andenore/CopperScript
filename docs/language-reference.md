@@ -2193,6 +2193,18 @@ copper and keep-outs are tried; when neither passes, the pair is kept without
 bumps, connected, with the skew warning. Without `tuning_amplitude_limit` no
 bump is placed and `max_skew` is only reported.
 
+In the staged pipeline a pair is not bumped while other nets are still to
+route. The critical stage only checks that bumps of this kind could bring the
+path within `max_skew`, keeps the path as it is, and notes the skew in the
+pair's `assumptions`. After ordinary routing (progress phase
+`length_matching`) the shorter member is lengthened clear of all finished
+copper: matched to the longer one, or else by the least that meets `max_skew`.
+New copper may add no DRC error, and the longer member never changes. The
+`length_match` groups of those pairs are then measured again and tuned where
+they still fail. A pair without room stays connected, with the skew warning.
+Two cases are still tuned while routing: arc-style pairs, and local pair
+contacts prepared before the search.
+
 Tuning bumps have no 90° corners (D-PHY plan R9): each keeps its perpendicular
 legs, and every corner is a 45° chamfer. For a bump of height h on track width
 w, the member inside a turn gets chamfer leg c = min(w, ⌊h/4⌋, ⌊(h − d)/2⌋)

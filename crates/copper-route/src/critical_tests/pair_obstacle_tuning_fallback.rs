@@ -1,15 +1,15 @@
 //! `tests/test_pair_obstacle_tuning_fallback.py`: clearance-aware tuning of
 //! an exact pair whose legacy bumps would collide with held copper.
 
-use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, TrackSegment};
+use copper_pcb::board::{NetMatchGroup, NetRoutingRule, PadReference, PhysicalBoard, TrackSegment};
 use copper_physical::CopperKeepout;
 use copper_physical::CopperLayer::Front as FRONT;
 use copper_physical::Point;
 use indexmap::IndexMap;
 
 use crate::critical::{
-    CriticalNetResult, reject_bumps_in_holds, rejection_gate, retry_rejected_tuning, route_pair_exact,
-    validate_candidate, without_tuning,
+    CriticalNetResult, CriticalRoutingResult, CriticalRoutingStatus, reject_bumps_in_holds, rejection_gate,
+    retry_rejected_tuning, route_pair_exact, validate_candidate, without_tuning,
 };
 use crate::pair_search::PairSearchCandidate;
 use crate::routing::GlobalNetRoute;
@@ -211,4 +211,107 @@ fn a_legal_path_without_tuning_room_is_kept_over_its_skew_limit() {
     assert!(result.connected && result.skew_nm > 100_000 && result.tuned_length_nm == 0, "{result:?}");
     assert!(result.warnings.iter().any(|warning| warning.starts_with("pair skew ")), "{:?}", result.warnings);
     assert_eq!(super::pair_vias::hard_errors(&routed), Vec::<String>::new());
+}
+
+/// The scene's pair as the critical stage leaves it, then the matching after
+/// routing against the held copper: what was left, and both stage results.
+fn run_late(scene: &Scene) -> (CriticalNetResult, CriticalRoutingResult, crate::detailed::DetailedRoutingResult) {
+    run_late_beside(scene, &[])
+}
+
+/// `run_late` with `ordinary` copper routed after the pair.
+fn run_late_beside(
+    scene: &Scene,
+    ordinary: &[TrackSegment],
+) -> (CriticalNetResult, CriticalRoutingResult, crate::detailed::DetailedRoutingResult) {
+    let (left, mut routed) = {
+        let _late = crate::pair_tuning::use_late_tuning(true);
+        run(scene, false)
+    };
+    routed.tracks.extend(ordinary.iter().cloned());
+    let metrics = crate::detailed::DetailedRoutingMetrics {
+        routed_net_count: 0,
+        unrouted_net_count: 0,
+        conflict_resource_count: 0,
+        total_conflict_overflow: 0,
+        track_count: 0,
+        via_count: 0,
+        total_length_nm: 0,
+        passes: 1,
+    };
+    let mut critical = CriticalRoutingResult {
+        status: CriticalRoutingStatus::Warning,
+        board: routed.clone(),
+        nets: vec![left.clone()],
+        locked_tracks: routed.tracks.clone(),
+        locked_vias: Vec::new(),
+        global_routing_fingerprint: String::new(),
+        routing_fingerprint: String::new(),
+        reserved_track_count: 0,
+        reserved_via_count: 0,
+        bundles: Vec::new(),
+        match_tuning: Vec::new(),
+        plane_reservation_track_count: 0,
+        plane_reservation_via_count: 0,
+    };
+    let mut detailed = crate::detailed::DetailedRoutingResult {
+        status: crate::detailed::DetailedRoutingStatus::Success,
+        locked_track_count: routed.tracks.len() as i64,
+        locked_via_count: 0,
+        board: routed,
+        nets: Vec::new(),
+        metrics,
+        global_routing_fingerprint: String::new(),
+        routing_fingerprint: String::new(),
+        congestion: None,
+    };
+    crate::late_matching::match_after_routing(&mut critical, None, &mut detailed, None, &mut None).expect("matched");
+    (left, critical, detailed)
+}
+
+/// The critical stage leaves the pair unbumped and does not count its skew
+/// against it; after routing, the short member is matched clear of the held
+/// rail, the other member and every stage's locked copper following it.
+#[test]
+fn pairs_are_matched_after_all_routing() {
+    let mut scene = scene(false, false);
+    scene.board.match_groups =
+        vec![NetMatchGroup { id: "pair".to_owned(), nets: vec!["A".to_owned(), "B".to_owned()], max_skew_nm: 100_000 }];
+    let (left, critical, detailed) = run_late(&scene);
+    assert!(left.connected && left.warnings.is_empty() && left.tuned_length_nm == 0, "{left:?}");
+    assert!(left.skew_nm > 100_000 && left.assumptions.iter().any(|a| a.starts_with("pair skew is left")), "{left:?}");
+    let result = &critical.nets[0];
+    assert!(result.skew_nm <= 100_000 && result.tuned_length_nm > 0 && result.warnings.is_empty(), "{result:?}");
+    assert!(!result.assumptions.iter().any(|a| a.starts_with("pair skew is left")), "{result:?}");
+    let long: Vec<_> = detailed.board.tracks.iter().filter(|t| t.net == "B").cloned().collect();
+    assert_eq!(long, scene.lanes.1);
+    assert_eq!(super::pair_vias::hard_errors(&detailed.board), Vec::<String>::new());
+    assert_eq!(critical.board.tracks, detailed.board.tracks);
+    assert_eq!(critical.locked_tracks, detailed.board.tracks);
+    assert_eq!(detailed.locked_track_count, detailed.board.tracks.len() as i64);
+    assert_eq!(critical.match_tuning[0].get("status").and_then(copper_json::Value::as_str), Some("within_limit"));
+}
+
+/// Without room after routing the path stays as it was, reported over its limit.
+#[test]
+fn a_pair_without_room_after_routing_keeps_its_path() {
+    let scene = walled(true);
+    let (left, critical, detailed) = run_late(&scene);
+    assert!(left.connected && left.warnings.is_empty());
+    let result = &critical.nets[0];
+    assert!(result.connected && result.skew_nm == left.skew_nm && result.tuned_length_nm == 0, "{result:?}");
+    assert_eq!(result.warnings.iter().filter(|w| w.starts_with("pair skew ")).count(), 1, "{result:?}");
+    assert_eq!(detailed.board.tracks, [scene.lanes.0, scene.lanes.1].concat());
+}
+
+/// An error the finished board already has elsewhere does not stop the
+/// matching, though the bumps renumber the tracks its message names.
+#[test]
+fn errors_of_other_copper_do_not_stop_the_matching() {
+    let scene = scene(false, false);
+    let thin = track("GND", at(6 * MM, 5 * MM), at(8 * MM, 5 * MM), 10_000, FRONT);
+    let (_, critical, detailed) = run_late_beside(&scene, &[thin]);
+    let errors = super::pair_vias::hard_errors(&detailed.board);
+    assert!(errors.iter().any(|error| error.contains("TRACK-WIDTH") || error.contains("width")), "{errors:?}");
+    assert!(critical.nets[0].skew_nm <= 100_000 && critical.nets[0].warnings.is_empty(), "{:?}", critical.nets[0]);
 }

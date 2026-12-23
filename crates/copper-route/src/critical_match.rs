@@ -927,7 +927,7 @@ fn tune_group(
 
 /// `_retuned_result`: an accepted group's metrics and profile gates for new
 /// copper.
-fn retuned_result(
+pub(crate) fn retuned_result(
     board: &PhysicalBoard,
     rules: &Rules,
     original: &CriticalNetResult,
@@ -958,6 +958,7 @@ fn retuned_result(
     let skews: Vec<i64> = [first.max_skew_nm, second.max_skew_nm].into_iter().flatten().collect();
     if let Some(limit) = skews.iter().min()
         && skew > *limit
+        && !original.assumptions.iter().any(|item| item.starts_with(crate::pair_tuning::LEFT_TO_LATE_MATCHING))
     {
         warnings.push(format!("pair skew {skew} nm exceeds {limit} nm"));
     }

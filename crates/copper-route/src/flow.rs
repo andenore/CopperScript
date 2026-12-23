@@ -1214,6 +1214,7 @@ fn route_critical_stage(
         unified_options: Some(unified_options),
         reserved_accesses: bypass_accesses.as_ref(),
         fixed_prefix: fixed_prefix.as_ref(),
+        late_pair_tuning: true,
         ..Default::default()
     };
     // A keepout release re-proves held copper against these inputs.
@@ -1865,7 +1866,12 @@ fn complete_critical_stage(
     Ok((critical, plane_stitch))
 }
 
-/// `_route_ordinary_stage`: ordinary routing then land closure and DRC.
+/// The length matching between ordinary routing and land closure.
+type LateMatch<'a> = &'a mut dyn FnMut(&mut DetailedRoutingResult, &mut Option<ProgressCallback<'_>>) -> Result<()>;
+
+/// `_route_ordinary_stage`: ordinary routing, length matching of the critical
+/// pairs, then land closure and DRC.
+#[allow(clippy::too_many_arguments)]
 fn route_ordinary_stage(
     unified_options: &UnifiedRouterOptions,
     fanout_options: Option<&FanoutOptions>,
@@ -1874,6 +1880,7 @@ fn route_ordinary_stage(
     global_route: &GlobalRoutingResult,
     drc_policy: Policy,
     on_progress: &mut Option<ProgressCallback<'_>>,
+    finish: LateMatch<'_>,
 ) -> Result<(DetailedRoutingResult, DrcReport, DuplicatePadStitchResult)> {
     emit(on_progress, "ordinary_area", "started", Vec::new());
     // `_route_unified_compat`: failed signal nets get pad escapes
@@ -1885,7 +1892,7 @@ fn route_ordinary_stage(
     };
     let escape_seeder: Option<&mut crate::unified_router::route::EscapeSeeder<'_>> =
         if fanout_options.is_some() && !unified_options.direct { Some(&mut seeder) } else { None };
-    let detailed = crate::unified_router::route::route_unified(
+    let mut detailed = crate::unified_router::route::route_unified(
         pre_detailed,
         global_route,
         unified_options,
@@ -1910,6 +1917,7 @@ fn route_ordinary_stage(
             ("passes", int(detailed.metrics.passes)),
         ],
     );
+    finish(&mut detailed, on_progress)?;
     emit(on_progress, "land_closure_native_drc", "started", Vec::new());
     let (detailed, drc, duplicate) = close_detailed_lands(&detailed, drc_policy)?;
     emit(
@@ -2479,6 +2487,15 @@ fn route_tail(
         &placement.global_route,
         tail.drc_policy,
         on_progress,
+        &mut |detailed, on_progress| {
+            crate::late_matching::match_after_routing(
+                &mut critical,
+                plane_stitch.as_mut().map(|stitch| &mut stitch.board),
+                detailed,
+                retained_prefix.as_ref(),
+                on_progress,
+            )
+        },
     )?;
     Ok(TailResult {
         critical,

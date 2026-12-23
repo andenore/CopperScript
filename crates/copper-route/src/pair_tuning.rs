@@ -29,6 +29,32 @@ pub struct PairTuning {
     pub replaced: Vec<usize>,
 }
 
+/// Starts the assumption of a pair whose skew the critical stage leaves to
+/// the length matching after routing (`late_matching`).
+pub(crate) const LEFT_TO_LATE_MATCHING: &str = "pair skew is left to length matching after routing";
+
+thread_local! {
+    static LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, routed pairs get no skew bumps: they are matched after
+/// all routing. When dropped, the earlier choice is restored.
+pub(crate) struct LateTuningInUse(bool);
+
+impl Drop for LateTuningInUse {
+    fn drop(&mut self) {
+        LATE.set(self.0);
+    }
+}
+
+pub(crate) fn use_late_tuning(late: bool) -> LateTuningInUse {
+    LateTuningInUse(LATE.replace(late))
+}
+
+pub(crate) fn late_tuning() -> bool {
+    LATE.get()
+}
+
 fn track_length(tracks: &[TrackSegment]) -> i64 {
     tracks.iter().map(|track| copper_physical::pyfloat::round_int(segment_length(track))).sum()
 }

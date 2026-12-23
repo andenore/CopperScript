@@ -69,6 +69,7 @@ pub mod global_reserved_access;
 pub mod global_terminals;
 pub mod iteration_checkpoints;
 pub mod ladder;
+pub mod late_matching;
 pub mod layer_assignment;
 pub mod local_critical;
 pub mod native_stub_cleanup;

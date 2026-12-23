@@ -814,6 +814,10 @@ pub struct CriticalOptions<'a> {
     /// Freshly admitted on every use. This is not a complete channel/escape
     /// claim and does not turn generated mutable channels into hard macros.
     pub fixed_prefix: Option<&'a crate::fixed_prefix::AdmittedFixedPrefix>,
+    /// Leave pair skew to the matching after all routing
+    /// (`late_matching::match_after_routing`) instead of adding bumps while
+    /// other nets are still to route.
+    pub late_pair_tuning: bool,
 }
 
 impl Default for CriticalOptions<'_> {
@@ -827,6 +831,7 @@ impl Default for CriticalOptions<'_> {
             pair_state_escalation: None,
             reserved_accesses: None,
             fixed_prefix: None,
+            late_pair_tuning: false,
         }
     }
 }
@@ -996,6 +1001,7 @@ pub fn route_critical_nets(
     options: &CriticalOptions<'_>,
     mut on_progress: Option<ProgressCallback<'_>>,
 ) -> Result<CriticalRoutingResult> {
+    let _late = crate::pair_tuning::use_late_tuning(options.late_pair_tuning);
     let escalation = options.pair_state_escalation.unwrap_or_else(|| {
         options.unified_options.map_or_else(
             || crate::unified_router::UnifiedRouterOptions::default().critical_pair_state_escalation,
@@ -1837,6 +1843,7 @@ pub fn replay_critical(
             plane_stitch_options: plane_options.as_ref(),
             reserved_accesses: reserved.as_ref(),
             fixed_prefix: fixed_prefix.as_ref(),
+            late_pair_tuning: true,
             ..Default::default()
         },
         None,
@@ -2445,6 +2452,10 @@ fn finish_pair(
             crate::pair_tuning::tune_pair(a, b, skew, limit, margin, regions)
         }
     };
+    // Left to the matching after routing: the bumps are only sized here, so a
+    // path they cannot bring within the limit is still searched past.
+    let late = crate::pair_tuning::late_tuning() && !arched;
+    let unbumped = late.then(|| (first_tracks.clone(), second_tracks.clone()));
     if let Some(max_skew) = max_skew {
         let amplitude = min_declared(first.tuning_amplitude_limit_nm, second.tuning_amplitude_limit_nm).unwrap_or(0);
         let margin = if breakout.any() { crate::pair_tuning::BREAKOUT_TUNING_MARGIN_NM } else { 0 };
@@ -2457,6 +2468,11 @@ fn finish_pair(
             breakout.any().then_some(&breakout),
         )
         .added_nm;
+    }
+    let left_to_late = late && tuned_length != 0;
+    if let Some(unbumped) = unbumped {
+        (first_tracks, second_tracks) = unbumped;
+        tuned_length = 0;
     }
     if tuned_length != 0 && breakout.any() {
         // Cut the new serpentine bumps too.
@@ -2585,6 +2601,7 @@ fn finish_pair(
     }
     if let Some(max_skew) = max_skew
         && skew > max_skew
+        && !left_to_late
     {
         warnings.push(format!("pair skew {skew} nm exceeds {max_skew} nm"));
     }
@@ -2611,6 +2628,13 @@ fn finish_pair(
     assumptions.extend(external_assumptions(second));
     assumptions.push("coupled pin fanout remains subject to authoritative physical DRC".to_owned());
     let mut assumptions = dedupe(assumptions);
+    if left_to_late {
+        assumptions.push(format!(
+            "{}: {skew} nm, limit {} nm",
+            crate::pair_tuning::LEFT_TO_LATE_MATCHING,
+            max_skew.unwrap_or(0)
+        ));
+    }
     if !via_pairs.is_empty() {
         assumptions.push("layer transitions require layer-specific impedance and via-stub qualification".to_owned());
         assumptions.push("reference-via placement does not verify refilled ground-plane continuity".to_owned());
