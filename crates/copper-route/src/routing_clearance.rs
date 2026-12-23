@@ -657,6 +657,12 @@ impl<'b> RoutingClearanceIndex<'b> {
             && self.clear(net, &shape, &[layer], 0))
     }
 
+    /// Whether `track` stays out of every keepout and macro region.
+    pub(crate) fn track_clears_keepouts(&self, track: &TrackSegment) -> Result<bool> {
+        let shape = shape(vec![track.start, track.end], track.width_nm.div_euclid(2))?;
+        self.keepout_clear(&shape, &[track.layer], false)
+    }
+
     /// Copper added by a prospective plane contact. This overlay is queried
     /// against previously checked surface paths without mutating the index.
     pub(crate) fn contact_overlay(&self, tracks: &[TrackSegment], via: Option<&Via>) -> Result<Vec<CopperObject>> {

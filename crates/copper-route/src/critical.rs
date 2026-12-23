@@ -1850,13 +1850,14 @@ pub fn replay_critical(
 pub(crate) const SPACING_GATES: [&str; 4] = ["DRC-CLEARANCE", "DRC-SHORT", "DRC-HOLE-CLEARANCE", "DRC-DRILL-SPACING"];
 
 /// `_GATE_PREFIXES`: candidate gates in evaluation order.
-const GATE_PREFIXES: [(&str, &str); 10] = [
+const GATE_PREFIXES: [(&str, &str); 11] = [
     ("route length ", "length_budget"),
     ("via count ", "via_budget"),
     ("explicit differential transition geometry is not paired", "via_pairing"),
     ("explicit via transitions require exact joint tracks", "via_pairing"),
     ("paired transition lacks a permitted nearby return via", "return_via"),
     ("pair skew ", "skew"),
+    ("skew bump ", "pending_escape"),
     ("pair uncoupled length ", "uncoupled_length"),
     ("differential via transitions are not geometrically paired", "via_pairing"),
     ("return via distance ", "return_via"),
@@ -2653,6 +2654,85 @@ fn finish_pair(
 /// A routed pair or single: its result, tracks and vias.
 type Routed = (CriticalNetResult, Vec<TrackSegment>, Vec<Via>);
 
+/// The rule with intra-pair tuning off; every other limit is kept.
+pub(crate) fn without_tuning(rule: &NetRoutingRule) -> NetRoutingRule {
+    NetRoutingRule { tuning_amplitude_limit_nm: None, ..rule.clone() }
+}
+
+/// Rejects an accepted tuned pair when a bump enters the space held for the
+/// planned escape of a pair without copper yet: the bump is legal now, but it
+/// would close that pair's via site or lane. `holds` is the board with those
+/// keepouts; `path` is the pair before tuning, whose own copper was searched
+/// clear of them.
+pub(crate) fn reject_bumps_in_holds(
+    holds: &crate::routing_clearance::RoutingClearanceIndex<'_>,
+    path: &crate::pair_search::PairSearchCandidate,
+    (mut result, tracks, vias): Routed,
+) -> Result<Routed> {
+    // A nanometre or two: breakout cuts round points of an oblique segment.
+    let on = |point: Point, other: &TrackSegment| {
+        let point = (point.x_nm as f64, point.y_nm as f64);
+        crate::pair_tuning::nearest_on_segment(point, other.start, other.end).0 <= 2.0
+    };
+    if !result.connected {
+        return Ok((result, tracks, vias));
+    }
+    for track in &tracks {
+        let kept = path.first.iter().chain(&path.second).any(|other| {
+            other.net == track.net && other.layer == track.layer && on(track.start, other) && on(track.end, other)
+        });
+        if !kept && !holds.track_clears_keepouts(track)? {
+            result.connected = false;
+            result.candidate_rejected = true;
+            (result.track_count, result.via_count, result.return_via_count) = (0, 0, 0);
+            (result.paired_via_transitions, result.shared_reference_transition_count) = (0, 0);
+            result.diagnostics.push(format!(
+                "skew bump of {} at ({}, {}) nm on {} enters the planned escape of a pair not routed yet",
+                track.net,
+                track.start.x_nm,
+                track.start.y_nm,
+                track.layer.value()
+            ));
+            return Ok((result, Vec::new(), Vec::new()));
+        }
+    }
+    Ok((result, tracks, vias))
+}
+
+/// A pair whose geometric skew bumps were rejected: the bumps are placed
+/// without looking at other copper, so they may hit a track, a land or a
+/// keepout that the path itself clears. When the path without bumps passes
+/// every gate, at most two clearance-aware tuning proposals are tried; when
+/// none passes, the untuned path is returned, connected and over its skew
+/// limit. `None` when the path itself is rejected. `admit` validates a
+/// candidate, with the geometric tuning on or off.
+pub(crate) fn retry_rejected_tuning(
+    held: &PhysicalBoard,
+    first: &NetRoutingRule,
+    second: &NetRoutingRule,
+    complete: &crate::pair_search::PairSearchCandidate,
+    admit: &mut dyn FnMut(&crate::pair_search::PairSearchCandidate, bool) -> Result<Routed>,
+) -> Result<Option<Routed>> {
+    let untuned = admit(complete, false)?;
+    if !untuned.0.connected {
+        return Ok(None);
+    }
+    let length = |items: &[TrackSegment]| track_length(&items.iter().collect::<Vec<_>>());
+    let mut found = None;
+    crate::pair_terminals::matched_local_candidates(held, first, second, complete, &mut |proposal| {
+        let crate::pair_terminals::LocalProposal::Tuned(tuned) = proposal else { return Ok(false) };
+        let mut revised = admit(&tuned, true)?;
+        if !revised.0.connected {
+            return Ok(false);
+        }
+        revised.0.tuned_length_nm +=
+            length(&tuned.first) + length(&tuned.second) - length(&complete.first) - length(&complete.second);
+        found = Some(revised);
+        Ok(true)
+    })?;
+    Ok(Some(found.unwrap_or(untuned)))
+}
+
 /// `_route_pair_group`: route one symmetric pair against the committed
 /// `tracks`/`vias`. A planned nested exit (plan R7) is tried first; a
 /// planned crossing (plan R5) tries only paired-via candidates on its
@@ -2895,6 +2975,13 @@ pub(crate) fn route_pair_group(
         let mut best = (result, pair_tracks, pair_vias);
         let planned = crossing.is_some();
         let branched = !first_branches.is_empty() || !second_branches.is_empty();
+        let untuned = (without_tuning(first), without_tuning(second));
+        let mut held = board_with(board, tracks, vias);
+        held.copper_keepouts.extend(pending.iter().cloned());
+        let holds = match pending.is_empty() {
+            true => None,
+            false => Some(crate::routing_clearance::RoutingClearanceIndex::new(&held)?),
+        };
         // `checked_candidate`: every candidate passes the coarse candidate's gates.
         let check = |candidate: crate::pair_search::PairSearchCandidate,
                      best: &mut Routed,
@@ -2910,15 +2997,17 @@ pub(crate) fn route_pair_group(
                 branch_return_vias.iter().cloned().chain(candidate.return_vias.iter().cloned()).collect();
             let mut candidate_blockers: IndexSet<String> = IndexSet::new();
             let admit = |proposal: &crate::pair_search::PairSearchCandidate,
+                         tuning: bool,
                          candidate_blockers: &mut IndexSet<String>|
              -> Result<Routed> {
                 let exact = (proposal.first.clone(), proposal.second.clone());
                 let transitions = (proposal.via_pairs.as_slice(), proposal.return_vias.as_slice());
+                let (first, second) = if tuning { (first, second) } else { (&untuned.0, &untuned.1) };
                 let (attempt, proposed_tracks, proposed_vias) =
                     route_pair_exact(board, first, second, &routes, &exact, transitions, tracks)?;
                 let (attempt, proposed_tracks, proposed_vias) =
                     reject_reserved_plane_tracks(board, attempt, proposed_tracks, proposed_vias, rules);
-                validate_candidate(
+                let outcome = validate_candidate(
                     board,
                     attempt,
                     proposed_tracks,
@@ -2926,32 +3015,25 @@ pub(crate) fn route_pair_group(
                     tracks,
                     vias,
                     Some(candidate_blockers),
-                )
+                )?;
+                match &holds {
+                    Some(holds) if tuning => reject_bumps_in_holds(holds, &complete, outcome),
+                    _ => Ok(outcome),
+                }
             };
-            let (mut attempt, mut proposed_tracks, mut proposed_vias) = admit(&complete, &mut candidate_blockers)?;
+            let (mut attempt, mut proposed_tracks, mut proposed_vias) =
+                admit(&complete, true, &mut candidate_blockers)?;
+            // What stopped the geometric bumps explains a pair kept without them.
+            let mut bumps_rejected = None;
             if !attempt.connected
                 && attempt.tuned_length_nm > 0
-                && SPACING_GATES.contains(&rejection_gate(&attempt.diagnostics).0.as_str())
+                && let Some(revised) =
+                    retry_rejected_tuning(&held, first, second, &complete, &mut |proposal, tuning| {
+                        admit(proposal, tuning, &mut candidate_blockers)
+                    })?
             {
-                // The legacy geometric skew bump may hit a foreign land. Retry
-                // at most two existing clearance-aware tuning proposals on the
-                // complete generated group; every gate is checked again.
-                let held = board_with(board, tracks, vias);
-                crate::pair_terminals::matched_local_candidates(&held, first, second, &complete, &mut |proposal| {
-                    let crate::pair_terminals::LocalProposal::Tuned(tuned) = proposal else { return Ok(false) };
-                    let (revised, revised_tracks, revised_vias) = admit(&tuned, &mut candidate_blockers)?;
-                    if !revised.connected {
-                        return Ok(false);
-                    }
-                    let length = |items: &[TrackSegment]| track_length(&items.iter().collect::<Vec<_>>());
-                    let added = length(&tuned.first) + length(&tuned.second)
-                        - length(&complete.first)
-                        - length(&complete.second);
-                    attempt = revised;
-                    attempt.tuned_length_nm += added;
-                    (proposed_tracks, proposed_vias) = (revised_tracks, revised_vias);
-                    Ok(true)
-                })?;
+                bumps_rejected = Some(rejection_gate(&attempt.diagnostics));
+                (attempt, proposed_tracks, proposed_vias) = revised;
             }
             if attempt.connected {
                 if planned {
@@ -2975,7 +3057,7 @@ pub(crate) fn route_pair_group(
             }
             if attempt.connected {
                 keep(fallback, "validated_exact_search", &attempt, &proposed_tracks, &proposed_vias);
-                rejected.push(rejection_gate(&attempt.warnings));
+                rejected.push(bumps_rejected.unwrap_or_else(|| rejection_gate(&attempt.warnings)));
                 return Ok(false);
             }
             if SPACING_GATES.contains(&rejection_gate(&attempt.diagnostics).0.as_str()) {

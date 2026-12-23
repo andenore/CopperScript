@@ -2,22 +2,26 @@
 //! an exact pair whose legacy bumps would collide with held copper.
 
 use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, TrackSegment};
+use copper_physical::CopperKeepout;
 use copper_physical::CopperLayer::Front as FRONT;
 use copper_physical::Point;
 use indexmap::IndexMap;
 
 use crate::critical::{
-    CriticalNetResult, SPACING_GATES, rejection_gate, route_pair_exact, track_length, validate_candidate,
+    CriticalNetResult, reject_bumps_in_holds, rejection_gate, retry_rejected_tuning, route_pair_exact,
+    validate_candidate, without_tuning,
 };
 use crate::pair_search::PairSearchCandidate;
-use crate::pair_terminals::{LocalProposal, matched_local_candidates};
 use crate::routing::GlobalNetRoute;
+use crate::routing_clearance::RoutingClearanceIndex;
 use crate::test_support_critical::*;
 
 struct Scene {
     board: PhysicalBoard,
     lanes: (Vec<TrackSegment>, Vec<TrackSegment>),
     routes: IndexMap<String, GlobalNetRoute>,
+    /// Space held for the planned escapes of pairs not routed yet.
+    pending: Vec<CopperKeepout>,
 }
 
 /// `scene(renamed, blocked)`: the pair-via board on F.Cu only with J2 at
@@ -82,23 +86,17 @@ fn scene(renamed: bool, blocked: bool) -> Scene {
     // Python cleared the coarse guides and let the group owner prepare the
     // terminals; the exact owner here takes the real terminal accesses.
     let coarse = global_route(&bare, crate::routing::GlobalRouterOptions::default().tile_size_nm);
-    Scene { board, lanes: (first, second), routes: guides_by_net(&coarse) }
+    Scene { board, lanes: (first, second), routes: guides_by_net(&coarse), pending: Vec::new() }
 }
 
 /// The exact candidate through the pair owner against the held copper:
-/// `_route_pair_group` with the candidate injected as the only search
-/// result. A legacy bump rejected by a spacing gate retries the existing
-/// clearance-aware tuning proposals (`retry = false` stops before them).
+/// `route_pair_group` with the candidate injected as the only search result.
+/// Rejected geometric bumps take the owner's retry (`retry = false` stops
+/// before it).
 fn run(scene: &Scene, retry: bool) -> (CriticalNetResult, PhysicalBoard) {
     let board = &scene.board;
     let rules = &board.net_routing_rules;
-    let admit = |proposal: &PairSearchCandidate| {
-        let exact = (proposal.first.clone(), proposal.second.clone());
-        let (proposed, tracks, vias) =
-            route_pair_exact(board, &rules[0], &rules[1], &scene.routes, &exact, (&[], &[]), &board.tracks)
-                .expect("pair");
-        validate_candidate(board, proposed, tracks, vias, &board.tracks, &board.vias, None).expect("validated")
-    };
+    let untuned = [without_tuning(&rules[0]), without_tuning(&rules[1])];
     let complete = PairSearchCandidate {
         first: scene.lanes.0.clone(),
         second: scene.lanes.1.clone(),
@@ -110,24 +108,26 @@ fn run(scene: &Scene, retry: bool) -> (CriticalNetResult, PhysicalBoard) {
         via_pairs: Vec::new(),
         return_vias: Vec::new(),
     };
-    let (mut result, mut tracks, mut vias) = admit(&complete);
+    let mut held = board.clone();
+    held.copper_keepouts.extend(scene.pending.iter().cloned());
+    let holds = RoutingClearanceIndex::new(&held).expect("index");
+    let path = complete.clone();
+    let mut admit = |proposal: &PairSearchCandidate, tuning: bool| {
+        let exact = (proposal.first.clone(), proposal.second.clone());
+        let pair = if tuning { [&rules[0], &rules[1]] } else { [&untuned[0], &untuned[1]] };
+        let (proposed, tracks, vias) =
+            route_pair_exact(board, pair[0], pair[1], &scene.routes, &exact, (&[], &[]), &board.tracks)?;
+        let outcome = validate_candidate(board, proposed, tracks, vias, &board.tracks, &board.vias, None)?;
+        if tuning { reject_bumps_in_holds(&holds, &path, outcome) } else { Ok(outcome) }
+    };
+    let (mut result, mut tracks, mut vias) = admit(&complete, true).expect("pair");
     if retry
         && !result.connected
         && result.tuned_length_nm > 0
-        && SPACING_GATES.contains(&rejection_gate(&result.diagnostics).0.as_str())
+        && let Some(revised) =
+            retry_rejected_tuning(&held, &rules[0], &rules[1], &complete, &mut admit).expect("retried")
     {
-        matched_local_candidates(board, &rules[0], &rules[1], &complete, &mut |proposal| {
-            let LocalProposal::Tuned(tuned) = proposal else { return Ok(false) };
-            let (revised, revised_tracks, revised_vias) = admit(&tuned);
-            if !revised.connected {
-                return Ok(false);
-            }
-            (result, tracks, vias) = (revised, revised_tracks, revised_vias);
-            result.tuned_length_nm += track_length(&tuned.first.iter().chain(&tuned.second).collect::<Vec<_>>())
-                - track_length(&complete.first.iter().chain(&complete.second).collect::<Vec<_>>());
-            Ok(true)
-        })
-        .expect("local candidates");
+        (result, tracks, vias) = revised;
     }
     let mut routed = board.clone();
     routed.tracks.extend(tracks);
@@ -157,4 +157,58 @@ fn no_clear_tuning_room_keeps_all_generated_copper_disposable() {
     let (result, routed) = run(&scene, true);
     assert!(!result.connected, "{result:?}");
     assert!(routed.tracks == scene.board.tracks && routed.vias == scene.board.vias);
+}
+
+/// The scene without rails, and with a keepout just above lane A (whose
+/// copper spans y 11.375 to 11.625 mm) and, when `both`, just below it.
+fn walled(both: bool) -> Scene {
+    let mut scene = scene(false, false);
+    scene.board.tracks.clear();
+    let wall = |id: &str, y0: i64, y1: i64| front_wall(id, 5_500_000, y0, 24_500_000, y1);
+    scene.board.copper_keepouts = vec![wall("above", 10_700_000, 11_374_000)];
+    if both {
+        scene.board.copper_keepouts.push(wall("below", 11_626_000, 11_800_000));
+    }
+    scene
+}
+
+/// Bumps that enter a keepout, not another net's copper, are retried too.
+#[test]
+fn bumps_in_a_keepout_are_retried_elsewhere() {
+    let scene = walled(false);
+    let (failed, _) = run(&scene, false);
+    assert_eq!(rejection_gate(&failed.diagnostics).0, "DRC-COPPER-KEEPOUT", "{failed:?}");
+    let (result, routed) = run(&scene, true);
+    assert!(result.connected && result.skew_nm <= 100_000 && result.tuned_length_nm > 0, "{result:?}");
+    assert_eq!(super::pair_vias::hard_errors(&routed), Vec::<String>::new());
+}
+
+/// Bumps that are legal now but close the planned escape of a pair not
+/// routed yet move elsewhere, or are left out when there is no other room.
+#[test]
+fn bumps_leave_the_planned_escapes_of_later_pairs_free() {
+    for both in [false, true] {
+        let mut scene = walled(both);
+        let (first, _) = run(&scene, false);
+        assert!(!first.connected);
+        scene.pending = std::mem::take(&mut scene.board.copper_keepouts);
+        let (failed, _) = run(&scene, false);
+        assert_eq!(rejection_gate(&failed.diagnostics).0, "pending_escape", "{failed:?}");
+        let (result, routed) = run(&scene, true);
+        assert!(result.connected && (result.skew_nm > 100_000) == both, "{both}: {result:?}");
+        let mut held = routed.clone();
+        held.copper_keepouts = scene.pending.clone();
+        assert_eq!(super::pair_vias::hard_errors(&held), Vec::<String>::new());
+    }
+}
+
+/// With no room for bumps the legal path stays, reported over its limit.
+#[test]
+fn a_legal_path_without_tuning_room_is_kept_over_its_skew_limit() {
+    let scene = walled(true);
+    assert!(!run(&scene, false).0.connected);
+    let (result, routed) = run(&scene, true);
+    assert!(result.connected && result.skew_nm > 100_000 && result.tuned_length_nm == 0, "{result:?}");
+    assert!(result.warnings.iter().any(|warning| warning.starts_with("pair skew ")), "{:?}", result.warnings);
+    assert_eq!(super::pair_vias::hard_errors(&routed), Vec::<String>::new());
 }

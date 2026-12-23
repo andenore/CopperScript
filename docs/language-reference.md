@@ -2185,7 +2185,13 @@ most the member's narrowest width). At most eight bumps are used; when they do
 not fit, the geometry is unchanged and the skew gate reports it. On a board
 with breakout regions the compensation aims 32 nm inside `max_skew`, because a
 45° piece re-cut at a region boundary may round a nanometre differently. Tuned
-candidates pass the same atomic budget and native DRC gates.
+candidates pass the same atomic budget and native DRC gates. In the exact
+paired searches a bump must also stay out of the space held for the planned
+escape of a pair not routed yet. When bumps are rejected but the path without
+them passes every gate, at most two tuning proposals that see the surrounding
+copper and keep-outs are tried; when neither passes, the pair is kept without
+bumps, connected, with the skew warning. Without `tuning_amplitude_limit` no
+bump is placed and `max_skew` is only reported.
 
 Tuning bumps have no 90° corners (D-PHY plan R9): each keeps its perpendicular
 legs, and every corner is a 45° chamfer. For a bump of height h on track width
