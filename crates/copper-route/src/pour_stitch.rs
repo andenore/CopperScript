@@ -17,13 +17,18 @@
 //!   holes, and the vias added before it);
 //! - its pad is at least the board clearance from every pad of its own net (no via in a pad).
 //!
-//! A zone that is not on every copper layer gets no via (a through via would pierce a layer it does not fill):
+//! A zone on only some of the layers (a power pour beside a regulator, over the inner plane it feeds) joins what
+//! its net fills there: a site needs the net's fill on each layer of the zone and on at least two layers in all,
+//! and on the layers without that fill the via must clear other nets' tracks, pads, holes and keepouts (other
+//! nets' fills open an antipad around it). A net with fill on one layer only gets no via, and
 //! [`StitchOutcome::skipped`] says so. The vias are ordinary board copper afterwards: the exact DRC, the native
 //! refill and its verification see them like any other.
 
 use copper_cam::poly::{self, Shapes};
 use copper_pcb::board::{PhysicalBoard, Via};
 use copper_physical::{CopperLayer, Point};
+
+use crate::routing_clearance::RoutingClearanceIndex;
 
 /// What stitching did for one zone.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +120,7 @@ pub fn stitch_pours(board: &PhysicalBoard) -> Result<(PhysicalBoard, Vec<StitchO
         return Err("pour stitching needs a stack-up with copper layers".to_owned());
     };
     let fills = fills(board)?;
+    let index = RoutingClearanceIndex::new(board).map_err(|error| format!("clearance index: {error:?}"))?;
     let rules = &board.rules;
     let (size, drill) = (rules.default_via_size_nm, rules.default_via_drill_nm);
     let mut existing = drills(board);
@@ -130,11 +136,11 @@ pub fn stitch_pours(board: &PhysicalBoard) -> Result<(PhysicalBoard, Vec<StitchO
             added: 0,
             skipped: None,
         };
-        if let Some(missing) = layers.iter().find(|l| !zone.layers.contains(l)) {
-            outcome.skipped = Some(format!(
-                "the zone is not on {} (a through via would pierce a layer it does not fill)",
-                missing.value()
-            ));
+        let everywhere = layers.iter().all(|layer| zone.layers.contains(layer));
+        let filled = |layer: &CopperLayer| fills.iter().any(|(net, l, _)| *net == zone.net && l == layer);
+        if !everywhere && layers.iter().filter(|layer| filled(layer)).count() < 2 {
+            outcome.skipped =
+                Some("the net is filled on fewer than two layers, so there is nothing to join".to_owned());
             outcomes.push(outcome);
             continue;
         }
@@ -165,24 +171,34 @@ pub fn stitch_pours(board: &PhysicalBoard) -> Result<(PhysicalBoard, Vec<StitchO
             while x < x1 {
                 outcome.sites += 1;
                 let p = Point::new(x, y);
-                let inside = shrunk.iter().all(|s| poly::shapes_contain(s, (x as f64, y as f64)));
+                let on: Vec<bool> = shrunk.iter().map(|s| poly::shapes_contain(s, (x as f64, y as f64))).collect();
+                let own = layers.iter().zip(&on).all(|(layer, inside)| *inside || !zone.layers.contains(layer));
+                let inside = own && on.iter().filter(|inside| **inside).count() >= 2.min(layers.len());
                 let hole_clear = existing.iter().all(|(q, d)| {
                     let gap = ((q.x_nm - x) as f64).hypot((q.y_nm - y) as f64) - (*d + drill) as f64 / 2.0;
                     gap >= rules.minimum_hole_clearance_nm as f64
                 });
                 let pad_clear =
                     pads.iter().all(|b| distance_to_box(p, *b) >= (size / 2 + rules.minimum_clearance_nm) as f64);
-                if inside && hole_clear && pad_clear {
-                    out.vias.push(Via {
-                        net: zone.net.clone(),
-                        position: p,
-                        size_nm: size,
-                        drill_nm: drill,
-                        from_layer: top,
-                        to_layer: bottom,
-                        technology: None,
-                        finish: "standard".to_owned(),
-                    });
+                let via = Via {
+                    net: zone.net.clone(),
+                    position: p,
+                    size_nm: size,
+                    drill_nm: drill,
+                    from_layer: top,
+                    to_layer: bottom,
+                    technology: None,
+                    finish: "standard".to_owned(),
+                };
+                if inside
+                    && hole_clear
+                    && pad_clear
+                    && (on.iter().all(|inside| *inside)
+                        || index
+                            .candidate_vias_clear(std::slice::from_ref(&via))
+                            .map_err(|error| format!("stitching via of {}: {error:?}", zone.net))?)
+                {
+                    out.vias.push(via);
                     existing.push((p, drill));
                     outcome.added += 1;
                 }
@@ -197,9 +213,52 @@ pub fn stitch_pours(board: &PhysicalBoard) -> Result<(PhysicalBoard, Vec<StitchO
 
 #[cfg(test)]
 mod tests {
+    use super::stitch_pours;
     use crate::state_codec::{encode_board, physical_board};
-    use crate::test_support_critical::{board, mm, net, zone};
+    use crate::test_support_critical::{board, hard_findings, mm, net, zone};
+    use copper_pcb::board::{PhysicalBoard, TrackSegment};
     use copper_physical::CopperLayer;
+
+    /// A 30 x 20 mm board with GND on the back, and a V1 pour on the front over the left third only.
+    fn partial(v1_on_the_back: bool) -> PhysicalBoard {
+        let mut b = board("partial", 30, 20, Vec::new(), Vec::new(), vec![net("V1", &[]), net("S", &[])]);
+        let patch = vec![mm(1, 1), mm(9, 1), mm(9, 9), mm(1, 9)];
+        let mut front = zone("patch", "V1", &[CopperLayer::Front], patch);
+        front.stitch_pitch_nm = Some(1_000_000);
+        b.zones.push(front);
+        if v1_on_the_back {
+            b.zones.push(zone("plane", "V1", &[CopperLayer::Back], vec![mm(1, 1), mm(5, 1), mm(5, 19), mm(1, 19)]));
+        }
+        b
+    }
+
+    #[test]
+    fn a_pour_on_one_layer_is_joined_to_the_plane_of_its_net_where_they_overlap() {
+        let mut b = partial(true);
+        b.tracks.push(TrackSegment {
+            net: "S".to_owned(),
+            start: mm(3, 0),
+            end: mm(3, 6),
+            width_nm: 200_000,
+            layer: CopperLayer::Back,
+        });
+        let before = hard_findings(&b);
+        let (out, outcomes) = stitch_pours(&b).expect("the stitching");
+        assert_eq!(outcomes[0].skipped, None);
+        assert!(outcomes[0].added > 10, "{outcomes:?}");
+        for via in &out.vias {
+            assert_eq!(via.net, "V1");
+            assert!(via.position.x_nm < 5_000_000 && via.position.y_nm < 9_000_000, "outside the overlap: {via:?}");
+        }
+        assert_eq!(hard_findings(&out), before, "the vias keep clear of the track");
+    }
+
+    #[test]
+    fn a_pour_with_nothing_to_join_gets_no_via() {
+        let (out, outcomes) = stitch_pours(&partial(false)).expect("the stitching");
+        assert!(out.vias.is_empty());
+        assert!(outcomes[0].skipped.is_some());
+    }
 
     #[test]
     fn a_stitch_pitch_survives_the_state_round_trip_and_its_absence_writes_nothing() {

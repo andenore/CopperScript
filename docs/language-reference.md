@@ -1648,10 +1648,12 @@ verification, which see them like any other via: a grid site takes a via only
 where the zone's net is filled on every copper layer with the via's pad inside
 the fill (so clear of other nets' copper, keepouts and antipads), its drill is
 at least the board's hole clearance from every other drill, and its pad is at
-least the board clearance from every pad of the net. A zone that is not on
-every copper layer gets none (a through via would pierce a layer it does not
-fill), and the route report's `pour_stitching` says so per zone, with the grid
-sites and the vias added. Two pours of one net joined only where pads and
+least the board clearance from every pad of the net. A zone on only some of the
+layers, such as a surface pour at a regulator over the inner plane it feeds,
+takes a via where its net is filled on each of the zone's layers and on at
+least two layers in all, and where the via clears other nets' tracks, pads and
+keepouts on the remaining layers. The route report's `pour_stitching` gives the
+grid sites and the vias added per zone, and says why when a zone gets none. Two pours of one net joined only where pads and
 routed vias happen to join them are, at radio frequencies, a parallel-plate
 cavity that couples every port inside it (see
 [the coupling plan](coupling-query-plan.md), section 3.1).
