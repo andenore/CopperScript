@@ -787,3 +787,60 @@ fn a_joint_plan_that_drops_a_path_the_package_has_on_its_own_is_named() {
     assert!(better.dropped_from(&own).is_empty());
     assert!(own.dropped_from(&own).is_empty());
 }
+
+#[test]
+fn pairs_that_cross_between_the_grids_are_moved_to_another_of_their_layers() {
+    let n = 8;
+    // With every pair on the layer U, planned first, prefers, two of them cross.
+    let pairs = [((46, 45), (26, 27)), ((29, 21), (44, 43)), ((13, 12), (12, 13))];
+    let mut board = facing_grids(n, &pairs);
+    for rule in &mut board.net_routing_rules {
+        rule.allowed_layers = vec![CopperLayer::Front, IN1, CopperLayer::In2];
+    }
+    let (_, channels) = plan(&board);
+    let faults = plan_faults(&channels.packages);
+    assert!(faults.nets().is_empty(), "open {:?}, tangled {:?}", faults.open, faults.tangled);
+    let mut layers = IndexSet::new();
+    for (near, far) in &pairs {
+        let (first, second) = (end(&channels, "U", near.0), end(&channels, "V", far.0));
+        assert!(first.layer.is_some() && first.layer == second.layer, "{:?} {:?}", first.layer, second.layer);
+        layers.insert(first.layer);
+    }
+    assert_eq!(layers.len(), 2);
+}
+
+#[test]
+fn faults_name_the_pairs_that_cross_turn_away_or_cannot_be_joined() {
+    let n = 10;
+    let one = ((ball(n, 6, 2), ball(n, 7, 2)), (ball(n, 2, 2), ball(n, 3, 2)));
+    let two = ((ball(n, 6, 6), ball(n, 7, 6)), (ball(n, 2, 6), ball(n, 3, 6)));
+    let (_, channels) = plan(&facing_grids(n, &[one, two]));
+    assert_eq!(plan_faults(&channels.packages).score(), 0);
+    let units = |packages: &[PackageChannels]| {
+        let at = packages.iter().position(|package| package.component == "V").expect("V's plan");
+        let of =
+            |pad: i64| packages[at].units.iter().position(|unit| unit.pads.iter().any(|p| p.pad == pad.to_string()));
+        (at, of(one.1.0).expect("a unit"), of(two.1.0).expect("a unit"))
+    };
+    let (at, first, second) = units(&channels.packages);
+    // The two exits exchanged at V.
+    let mut crossed = channels.packages.clone();
+    let center = |unit: &ChannelUnit| unit.pair.as_ref().expect("a path").center;
+    let (a, b) = (center(&crossed[at].units[first]), center(&crossed[at].units[second]));
+    crossed[at].units[first].pair.as_mut().expect("a path").center = b;
+    crossed[at].units[second].pair.as_mut().expect("a path").center = a;
+    let faults = plan_faults(&crossed);
+    assert_eq!((faults.open.len(), faults.tangled.len(), faults.nets().len()), (0, 1, 2));
+    // By another side than the one that faces U.
+    let mut turned = channels.packages.clone();
+    turned[at].units[first].side = Some("+y");
+    let faults = plan_faults(&turned);
+    assert_eq!((faults.open.len(), faults.tangled.len(), faults.nets().len()), (0, 1, 1));
+    // Ends of the same lane order, and no path at one end: neither can be joined.
+    let mut open = channels.packages.clone();
+    let path = open[at].units[first].pair.as_mut().expect("a path");
+    path.sign = -path.sign;
+    open[at].units[second].pair = None;
+    let faults = plan_faults(&open);
+    assert_eq!((faults.open.len(), faults.tangled.len(), faults.score()), (2, 0, 4));
+}

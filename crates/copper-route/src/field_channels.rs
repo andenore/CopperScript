@@ -43,7 +43,8 @@
 //! no unit in that package's plan, but its place along the boundary is a
 //! fact both plans read). A pair takes a choice out of order only when it
 //! has none in order, and a package keeps its joint plan only when every
-//! unit that has a path in the plan it makes on its own still has one.
+//! unit that has a path in the plan it makes on its own still has one. Pairs
+//! that still cross, turn away or have no path are tried on their other layers.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -100,6 +101,9 @@ const TOWARDS: i64 = STEP - 1;
 /// Plans of a package with one more pair released from its target, before
 /// the joint plan is refused.
 const JOINT_RETRIES: usize = 4;
+/// Plans tried with pairs moved to another of their layers, to take faults
+/// between two facing packages out of the joint plan.
+const LAYER_TRIALS: usize = 256;
 
 /// A pair's planned escape on its inner layer (E15): the two member
 /// polylines from their vias, in the order of the pair's nets, to the point
@@ -2627,12 +2631,92 @@ fn pair_ends(board: &PhysicalBoard, lattice: &LatticeResult) -> Result<IndexMap<
     Ok(ends)
 }
 
+/// What the end of a pair that is planned first is asked for, by the pair's
+/// first net, because of what the other end could not adapt to (E16).
+#[derive(Clone, Default)]
+struct Asks {
+    /// The lane order.
+    signs: IndexMap<String, i64>,
+    /// The layer.
+    layers: IndexMap<String, CopperLayer>,
+}
+
+/// What a plan leaves the pair router to solve between the packages: per
+/// fault the first nets of the pairs that take part in it.
+#[derive(Default)]
+struct Faults {
+    /// Pairs without a path at an end, or with ends of the same lane order:
+    /// the router cannot join these from their planned exits.
+    open: Vec<Vec<String>>,
+    /// Pairs whose packages face each other but which leave one of them by
+    /// another side, and two pairs that cross on their layer between them.
+    tangled: Vec<Vec<String>>,
+}
+
+impl Faults {
+    /// Less is better: a pair that cannot be joined counts as two tangles.
+    fn score(&self) -> usize {
+        2 * self.open.len() + self.tangled.len()
+    }
+
+    fn nets(&self) -> IndexSet<String> {
+        self.open.iter().chain(&self.tangled).flatten().cloned().collect()
+    }
+}
+
+/// The faults between the two ends of every pair planned at two packages.
+fn plan_faults(packages: &[PackageChannels]) -> Faults {
+    let mut ends: IndexMap<&String, Vec<(&str, &ChannelUnit)>> = IndexMap::new();
+    for package in packages {
+        for unit in package.units.iter().filter(|unit| unit.is_pair()) {
+            ends.entry(&unit.nets[0]).or_default().push((&package.component, unit));
+        }
+    }
+    let opposite = |a: &str, b: &str| a != b && a[1..] == b[1..];
+    let mut faults = Faults::default();
+    // Per pair that runs straight between two packages: those, the layer, the
+    // side it leaves the first by, and its place along the boundary at both.
+    type Lane<'a> = ((&'a str, &'a str, CopperLayer, &'a str), [i64; 2], &'a String);
+    let mut lanes: Vec<Lane<'_>> = Vec::new();
+    for (net, found) in &ends {
+        let [(one, a), (two, b)] = found[..] else { continue };
+        let (Some(from), Some(to)) = (a.pair.as_ref(), b.pair.as_ref()) else {
+            faults.open.push(vec![(*net).clone()]);
+            continue;
+        };
+        if from.layer != to.layer || from.sign == to.sign {
+            faults.open.push(vec![(*net).clone()]);
+            continue;
+        }
+        let (Some(a_side), Some(b_side), Some(a_facing), Some(b_facing)) = (a.side, b.side, a.facing, b.facing) else {
+            continue;
+        };
+        if !opposite(a_facing, b_facing) {
+            continue;
+        }
+        if (a_side, b_side) != (a_facing, b_facing) {
+            faults.tangled.push(vec![(*net).clone()]);
+            continue;
+        }
+        let frame = Frame(from.heading);
+        let places = [frame.across(from.center), frame.across(to.center)];
+        let key = (one, two, from.layer, a_side);
+        for (_, theirs, other) in lanes.iter().filter(|lane| lane.0 == key) {
+            if (places[0] - theirs[0]).signum() * (places[1] - theirs[1]).signum() < 0 {
+                faults.tangled.push(vec![(*other).clone(), (*net).clone()]);
+            }
+        }
+        lanes.push((key, places, net));
+    }
+    faults
+}
+
 /// What a package is planned from besides the board.
 struct Others<'a> {
     /// Pairs planned at their other end, by first net.
     exits: &'a IndexMap<String, FarExit>,
-    /// Lane orders asked of the end planned first, by first net.
-    wants: &'a IndexMap<String, i64>,
+    /// What is asked of the end planned first.
+    asks: &'a Asks,
     /// Every pair's ends, for the joint exits (E16); None plans the package on its own.
     ends: Option<&'a IndexMap<String, Vec<PairEnd>>>,
     /// Pairs (by first net) planned without their target.
@@ -2647,7 +2731,7 @@ fn plan_package<'b>(
     supplies: &IndexSet<String>,
     others: &Others<'_>,
 ) -> Result<(PackageChannels, Vec<TrackSegment>)> {
-    let (far_layers, wants) = (others.exits, others.wants);
+    let (far_layers, asks) = (others.exits, others.asks);
     let mut result = PackageChannels {
         component: package.component.clone(),
         pitch_nm: package.pitch_nm,
@@ -2682,7 +2766,10 @@ fn plan_package<'b>(
             unit.wanted_sign = Some(-far.sign);
         } else if far.is_none() {
             // Planned first: the order its other end could not adapt to, if any.
-            unit.wanted_sign = wants.get(&unit.nets[0]).copied();
+            unit.wanted_sign = asks.signs.get(&unit.nets[0]).copied();
+            if let Some(layer) = asks.layers.get(&unit.nets[0]).filter(|layer| unit.layers.contains(layer)) {
+                unit.layers = vec![*layer];
+            }
         }
         // Two packages that face each other (E16): the pair's exit at the
         // other end, or where it lies there, is where it should leave here.
@@ -2902,7 +2989,7 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
     let mut order: Vec<usize> = (0..lattice.lattices.len()).collect();
     order.sort_by_key(|number| (lattice.lattices[*number].pitch_nm, *number));
     let ends = pair_ends(&check, lattice)?;
-    let first = plan_once(&check, &mut index, lattice, &supplies, &order, &IndexMap::new(), &ends)?;
+    let first = plan_once(&check, &mut index, lattice, &supplies, &order, &Asks::default(), &ends)?;
     // A pair's two ends are planned one after the other, and the end planned
     // second cannot always take the lane order the first needs (its two
     // vias may leave side by side one way only). Then the first end is asked
@@ -2915,9 +3002,6 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
         .filter(|unit| unit.lane_order_agrees == Some(false))
         .filter_map(|unit| unit.pair.as_ref().map(|path| (unit.nets[0].clone(), -path.sign)))
         .collect();
-    if wants.is_empty() {
-        return Ok(ChannelPlan { packages: first });
-    }
     let disagreeing = |packages: &[PackageChannels]| -> usize {
         let nets: IndexSet<&String> = packages
             .iter()
@@ -2940,10 +3024,10 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
             .collect()
     };
     let mut best = first;
-    let mut granted: IndexMap<String, i64> = IndexMap::new();
+    let mut granted = Asks::default();
     for (net, sign) in &wants {
         let mut trial = granted.clone();
-        trial.insert(net.clone(), *sign);
+        trial.signs.insert(net.clone(), *sign);
         // Each plan is checked against the board alone, without another plan's copper.
         let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
         let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial, &ends)?;
@@ -2952,11 +3036,80 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
             granted = trial;
         }
     }
+    // The end planned first also chooses the layer, without knowing whether
+    // the other end has a path there that faces it and keeps the order of
+    // the pairs beside it. While the plan has such faults, their pairs are
+    // tried on their other layers, alone or in exchange for a pair there: a plan with fewer faults
+    // in which every unit that had a path still has one is kept (E16).
+    let rules: IndexMap<&str, &NetRoutingRule> =
+        check.net_routing_rules.iter().map(|rule| (rule.net.as_str(), rule)).collect();
+    let may_use = |net: &String, layer: CopperLayer| {
+        rules
+            .get(net.as_str())
+            .is_none_or(|rule| rule.allowed_layers.is_empty() || rule.allowed_layers.contains(&layer))
+    };
+    let mut trials = 0;
+    'moves: loop {
+        let faults = plan_faults(&best);
+        let nets = faults.nets();
+        if nets.is_empty() {
+            break;
+        }
+        // The layer each pair has now, and every layer a package uses.
+        let mut planned: IndexMap<String, CopperLayer> = IndexMap::new();
+        for unit in best.iter().flat_map(|package| &package.units).filter(|unit| unit.is_pair()) {
+            if let Some(layer) = unit.layer {
+                planned.entry(unit.nets[0].clone()).or_insert(layer);
+            }
+        }
+        let used: IndexSet<CopperLayer> =
+            best.iter().flat_map(|package| &package.layers).map(|layer| layer.layer).collect();
+        let ask = |changes: &[(&String, CopperLayer)]| {
+            let mut asks = granted.clone();
+            asks.layers.extend(changes.iter().map(|(net, layer)| ((*net).clone(), *layer)));
+            asks
+        };
+        // The lane order the second end has; one pair to another layer; then
+        // one there in exchange for a pair of that layer.
+        let mut moves: Vec<Asks> = Vec::new();
+        for unit in best.iter().flat_map(|package| &package.units).filter(|unit| unit.lane_order_agrees == Some(false))
+        {
+            if let Some(path) = &unit.pair {
+                let mut asks = granted.clone();
+                asks.signs.insert(unit.nets[0].clone(), -path.sign);
+                moves.push(asks);
+            }
+        }
+        let mut exchanges: Vec<Asks> = Vec::new();
+        for net in &nets {
+            let Some(&from) = planned.get(net) else { continue };
+            for &to in used.iter().filter(|to| **to != from && may_use(net, **to)) {
+                moves.push(ask(&[(net, to)]));
+                for (other, _) in planned.iter().filter(|(other, layer)| **layer == to && may_use(other, from)) {
+                    exchanges.push(ask(&[(net, to), (other, from)]));
+                }
+            }
+        }
+        for trial in moves.into_iter().chain(exchanges) {
+            if trials >= LAYER_TRIALS {
+                break 'moves;
+            }
+            trials += 1;
+            let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
+            let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial, &ends)?;
+            if plan_faults(&plan).score() < faults.score() && with_path(&best).is_subset(&with_path(&plan)) {
+                best = plan;
+                granted = trial;
+                continue 'moves;
+            }
+        }
+        break;
+    }
     Ok(ChannelPlan { packages: best })
 }
 
-/// One plan of every package in `order`. `wants` asks the end of a pair that
-/// is planned first for a lane order (by the pair's first net).
+/// One plan of every package in `order`. `asks` asks the end of a pair that
+/// is planned first for a lane order or a layer.
 ///
 /// A package with pairs to a facing ball grid is planned with their targets
 /// (E16) and, on a copy of the index, on its own; the joint plan is kept
@@ -2967,7 +3120,7 @@ fn plan_once<'b>(
     lattice: &LatticeResult,
     supplies: &IndexSet<String>,
     order: &[usize],
-    wants: &IndexMap<String, i64>,
+    asks: &Asks,
     ends: &IndexMap<String, Vec<PairEnd>>,
 ) -> Result<Vec<PackageChannels>> {
     let mut exits: IndexMap<String, FarExit> = IndexMap::new();
@@ -2984,11 +3137,11 @@ fn plan_once<'b>(
     for &number in order {
         let source = &lattice.lattices[number];
         let mut released: IndexSet<String> = IndexSet::new();
-        let joint = Others { exits: &exits, wants, ends: Some(ends), released: &released };
+        let joint = Others { exits: &exits, asks, ends: Some(ends), released: &released };
         let (mut package, mut added) = plan_package(check, index, lattice, source, supplies, &joint)?;
         if package.joint_pairs() > 0 {
             let mut alone = fresh(&copper)?;
-            let own = Others { exits: &exits, wants, ends: None, released: &released };
+            let own = Others { exits: &exits, asks, ends: None, released: &released };
             let (mut package_alone, added_alone) = plan_package(check, &mut alone, lattice, source, supplies, &own)?;
             // A unit that loses its path to the joint exits: the pair itself is
             // planned without its target, else the pair furthest from where it
@@ -3029,7 +3182,7 @@ fn plan_once<'b>(
                 tries += 1;
                 released.insert(next);
                 let mut again = fresh(&copper)?;
-                let joint = Others { exits: &exits, wants, ends: Some(ends), released: &released };
+                let joint = Others { exits: &exits, asks, ends: Some(ends), released: &released };
                 (package, added) = plan_package(check, &mut again, lattice, source, supplies, &joint)?;
                 *index = again;
             }

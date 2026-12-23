@@ -739,6 +739,17 @@ agree on more than the layer and the lane order:
   unit in, else the pair furthest from its target; after four such plans
   the own plan is used and the package reports `joint.refused` with the
   unit and its reason. Released pairs are listed (`joint.released`).
+- **Other layers.** The package planned first also chooses each pair's layer,
+  before anything is known of the other end. While the finished plan leaves
+  faults between two packages, it is made again with one change at a time: a
+  pair asked for the other lane order, a pair moved to another layer its rule
+  allows, or that with a pair of that layer moved back in exchange. The faults
+  are pairs without a path at an end or with ends of the same lane order
+  (these count double), pairs whose packages face each other but which leave
+  one of them by another side, and two pairs that cross on their layer. A
+  change is kept when it leaves fewer faults and every unit that had a path
+  still has one; at most 256 plans are tried. A plan without faults is left as
+  it is.
 
 The report gives per pair unit `joint` (`with`, `basis`, `target_nm`,
 `offset_nm`, `in_order`), per package `joint` (`pairs`, `in_order`,
