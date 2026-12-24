@@ -1006,6 +1006,7 @@ pub fn physicalize(
         match_groups.iter().map(|(id, nets, _)| (id.clone(), nets.clone())).collect();
     check_tuning_groups(&flat, &groups)?;
     let hole_clearances = lower_hole_clearances(&flat, &footprints, &placements, &rules, proxy)?;
+    let pad_clearances = lower_pad_clearances(&flat, &rules, proxy)?;
 
     let component_heights = mechanical.map_or_else(Vec::new, |m| {
         m.component_heights
@@ -1072,6 +1073,7 @@ pub fn physicalize(
             })
             .collect(),
         component_hole_clearances: hole_clearances,
+        component_pad_clearances: pad_clearances,
         decoupling_links,
         silkscreen,
         power_feeds,
@@ -1345,6 +1347,7 @@ fn lower_physical_constraints(
             }
             ConstraintKind::LengthMatch
             | ConstraintKind::HoleClearance
+            | ConstraintKind::PadClearance
             | ConstraintKind::Emission
             | ConstraintKind::EmiAccept => continue,
             _ => {}
@@ -1955,6 +1958,47 @@ pub fn lower_hole_clearances(
         );
     }
     let mut result: Vec<ComponentHoleClearance> = lowered.into_values().collect();
+    result.sort_by(|a, b| a.reference.cmp(&b.reference));
+    Ok(result)
+}
+
+/// Component-scoped spacing between a component's own pads (none for proxies).
+pub fn lower_pad_clearances(
+    flat: &FlatElectricalView,
+    rules: &DesignRules,
+    proxy: bool,
+) -> Result<Vec<ComponentPadClearance>> {
+    if proxy {
+        return Ok(Vec::new());
+    }
+    let mut result: Vec<ComponentPadClearance> = Vec::new();
+    for constraint in &flat.constraints {
+        if constraint.kind != ConstraintKind::PadClearance {
+            continue;
+        }
+        let origin = constraint.origins.first().cloned().unwrap_or_else(|| "pad_clearance".to_owned());
+        let reference = &constraint.targets[0];
+        let fail = |message: String| Err(Error::Value(format!("{origin}: CMP135: {message}")));
+        if !flat.components.iter().any(|component| component.reference == *reference) {
+            return fail(format!("pad_clearance target {} is not a component", repr(reference)));
+        }
+        if result.iter().any(|rule| rule.reference == *reference) {
+            return fail(format!("component {} already has a pad_clearance constraint", repr(reference)));
+        }
+        let clearance_nm = constraint_length(&constraint.parameters, "clearance")?;
+        if clearance_nm < rules.minimum_clearance_nm {
+            return fail(format!(
+                "pad_clearance for {} may not go below the board minimum clearance ({} nm)",
+                repr(reference),
+                rules.minimum_clearance_nm
+            ));
+        }
+        let reason = constraint.parameters.get("reason").map(parameter_str).unwrap_or_default();
+        if crate::py_strip(&reason).is_empty() {
+            return fail(format!("pad_clearance for {} requires a reason", repr(reference)));
+        }
+        result.push(ComponentPadClearance { reference: reference.clone(), clearance_nm, reason });
+    }
     result.sort_by(|a, b| a.reference.cmp(&b.reference));
     Ok(result)
 }
@@ -2591,6 +2635,17 @@ fn validate_references(
         if rule.clearance_nm > board.rules.minimum_hole_clearance_nm {
             return Err(Error::Value(format!(
                 "hole clearance for {} may only relax (not exceed) the board minimum hole clearance",
+                repr(&rule.reference)
+            )));
+        }
+    }
+    for (index, rule) in board.component_pad_clearances.iter().enumerate() {
+        if board.component_pad_clearances[..index].iter().any(|other| other.reference == rule.reference) {
+            return Err(Error::Value(format!("component {} has more than one pad clearance", repr(&rule.reference))));
+        }
+        if rule.clearance_nm < board.rules.minimum_clearance_nm {
+            return Err(Error::Value(format!(
+                "pad clearance for {} may not go below the board minimum clearance",
                 repr(&rule.reference)
             )));
         }

@@ -1401,7 +1401,7 @@ nonzero zone inset still requires a rectangular boundary.
 Known constraint kinds are `max_distance`, `min_distance`, `courtyard_gap`,
 `placement_region`, `fixed_placement`, `allowed_orientations`, `align`,
 `placement_group`, `keepout`, `routing`, `copper_zone`, `via_in_pad`,
-`length_match`, `hole_clearance`, `antenna` (see
+`length_match`, `hole_clearance`, `pad_clearance`, `antenna` (see
 [trace antenna synthesis](#trace-antenna-synthesis)), and `note`. Coordinates and rectangle dimensions
 are lengths in the physical board coordinate system; orientation values are
 unitless degrees. The legalizer accepts any explicitly permitted angle,
@@ -1470,7 +1470,7 @@ board.copper:847:16: CMP110: unknown routing parameter 'layers' (did you mean 'a
 The hint names the closest accepted name, or lists them all. The error uses the
 kind's own code where it has one (`CMP110` routing, `CMP111` `length_match`,
 `CMP112` `hole_clearance`, `CMP123` `courtyard_gap`, `CMP126` `antenna`,
-`CMP131` `emission`, `CMP132` `emi_accept`) and `CMP134` for the other kinds.
+`CMP131` `emission`, `CMP132` `emi_accept`, `CMP135` `pad_clearance`) and `CMP134` for the other kinds.
 The accepted names per kind:
 
 | Kind | Parameters |
@@ -1487,7 +1487,7 @@ The accepted names per kind:
 | `copper_zone` | `layers`, `x`, `y`, `width`, `height`, `polygon_mm`, `region`, `inset`, `priority`, `clearance`, `minimum_width`, `pad_connection`, `thermal_gap`, `thermal_spoke_width`, `island_policy`, `stitch_pitch`, `reserve_routing`, `allow_same_net_hard_macro_overlap` |
 | `via_in_pad` | `process`, `rows`, `columns`, `pitch` |
 | `length_match` | `max_skew` |
-| `hole_clearance` | `clearance`, `reason` |
+| `hole_clearance`, `pad_clearance` | `clearance`, `reason` |
 | `antenna` | see [trace antenna synthesis](#trace-antenna-synthesis) |
 | `emission` | `standard`, `cable_length` |
 | `emi_accept` | `code`, `reason` |
@@ -2050,6 +2050,27 @@ including one declared inside its module. These are compile errors.
 `CMP115` (the component has no footprint with non-plated holes) and `CMP116`
 (`clearance` exceeds the board `minimum_hole_clearance`) need the resolved
 footprint and rules, so physicalization reports them.
+
+A component-scoped pad clearance does the same for the spacing between a
+component's own pads, when its land pattern puts them closer than the routing
+`clearance` of their nets:
+
+```copper
+constraint pad_clearance(J1) {
+    clearance = 0.2mm;
+    reason = "Vendor hole pattern: 1.46 mm pitch, so 1.25 mm pads are 0.21 mm apart";
+}
+```
+
+It takes one component and the same two required parameters. It applies only
+between two pads of that component; tracks, vias, zones and other components
+keep the clearance of the nets. The value may not go below the board
+`minimum_clearance`, and pads closer than it are still `DRC-CLEARANCE`. Pairs
+that pass only because of it are listed in `pad_clearance_relaxations` of the
+DRC report, with coverage entry `component_pad_clearance`. The KiCad export
+adds one custom `clearance` rule per component after the net rules, naming
+only the nets it relaxes. Errors are `CMP135`. The constraint states that the
+spacing is acceptable; it does not show that it is safe at the working voltage.
 
 Package escape sampling on `route-board` steps 0.5 mm, and
 `--fanout-refinement-step-mm` (default 0.1 mm) sets the finer pass. Empty

@@ -2374,29 +2374,35 @@ fn validate_courtyard_gap(
     Ok(())
 }
 
-fn validate_hole_clearance(declaration: &ConstraintDecl, parameters: &IndexMap<String, ParameterValue>) -> Result<()> {
+/// `hole_clearance` and `pad_clearance`: one component, a positive length and a reason.
+fn validate_component_clearance(
+    kind: ConstraintKind,
+    declaration: &ConstraintDecl,
+    parameters: &IndexMap<String, ParameterValue>,
+) -> Result<()> {
+    let (code, name) = (constraint_parameter_code(kind), kind.value());
     let location = &declaration.location;
     if declaration.targets.len() != 1 {
-        return Err(error("CMP112", "hole_clearance requires exactly one component", location));
+        return Err(error(code, format!("{name} requires exactly one component"), location));
     }
     if declaration.targets[0].contains('.') {
         return Err(error(
-            "CMP112",
-            format!("hole_clearance targets a component, not a pin ({})", repr(&declaration.targets[0])),
+            code,
+            format!("{name} targets a component, not a pin ({})", repr(&declaration.targets[0])),
             location,
         ));
     }
     let Some(clearance) = parameters.get("clearance") else {
-        return Err(error("CMP112", "hole_clearance requires 'clearance'", location));
+        return Err(error(code, format!("{name} requires 'clearance'"), location));
     };
     if !parameter_length(Some(clearance)).is_some_and(|length| *length.base_value() > Decimal::zero()) {
-        return Err(error("CMP112", "hole_clearance parameter 'clearance' must be a positive length", location));
+        return Err(error(code, format!("{name} parameter 'clearance' must be a positive length"), location));
     }
     let Some(reason) = parameters.get("reason") else {
-        return Err(error("CMP112", "hole_clearance requires 'reason'", location));
+        return Err(error(code, format!("{name} requires 'reason'"), location));
     };
     if !matches!(reason, ParameterValue::Text(text) if !blank(text)) {
-        return Err(error("CMP112", "hole_clearance parameter 'reason' must be a nonempty string", location));
+        return Err(error(code, format!("{name} parameter 'reason' must be a nonempty string"), location));
     }
     Ok(())
 }
@@ -2455,6 +2461,7 @@ pub fn constraint_parameter_code(kind: ConstraintKind) -> &'static str {
         ConstraintKind::Routing => "CMP110",
         ConstraintKind::LengthMatch => "CMP111",
         ConstraintKind::HoleClearance => "CMP112",
+        ConstraintKind::PadClearance => "CMP135",
         ConstraintKind::CourtyardGap => "CMP123",
         ConstraintKind::Antenna => crate::antenna::CODE,
         ConstraintKind::Emission => "CMP131",
@@ -2538,7 +2545,9 @@ pub fn constraint(declaration: &ConstraintDecl) -> Result<Constraint> {
     match kind {
         ConstraintKind::Routing => validate_routing(declaration, &parameters)?,
         ConstraintKind::LengthMatch => validate_length_match(declaration, &parameters)?,
-        ConstraintKind::HoleClearance => validate_hole_clearance(declaration, &parameters)?,
+        ConstraintKind::HoleClearance | ConstraintKind::PadClearance => {
+            validate_component_clearance(kind, declaration, &parameters)?
+        }
         ConstraintKind::Antenna => crate::antenna::validate_antenna(declaration, &parameters)?,
         ConstraintKind::CourtyardGap => validate_courtyard_gap(declaration, &parameters, mode)?,
         ConstraintKind::Emission => validate_emission(declaration, &parameters)?,
@@ -2778,6 +2787,13 @@ mod tests {
                 "reasons",
                 "CMP112",
                 Some("reason"),
+            ),
+            (
+                "pad_clearance(J1)",
+                "clearance = 0.2mm; reason = \"r\"; clearence = 0.2mm;".to_owned(),
+                "clearence",
+                "CMP135",
+                Some("clearance"),
             ),
             ("antenna(ANT1.FEED)", format!("{region} bandz = \"2.4GHz\";"), "bandz", "CMP126", Some("bands")),
             ("emission(J1)", "standard = \"cispr32_class_b\"; cable = 1m;".to_owned(), "cable", "CMP131", None),

@@ -1308,6 +1308,16 @@ fn hole_clearance(value: &StateValue) -> Result<ComponentHoleClearance> {
     })
 }
 
+fn pad_clearance(value: &StateValue) -> Result<ComponentPadClearance> {
+    let fields = Fields::of(value, "pcbir.physical:ComponentPadClearance")?;
+    fields.allow(&["reference", "clearance_nm", "reason"])?;
+    Ok(ComponentPadClearance {
+        reference: text(fields.required("reference")?)?,
+        clearance_nm: integer(fields.required("clearance_nm")?)?,
+        reason: text(fields.required("reason")?)?,
+    })
+}
+
 fn decoupling_link(value: &StateValue) -> Result<DecouplingLink> {
     let fields = Fields::of(value, "pcbir.physical:DecouplingLink")?;
     fields.allow(&["capacitor", "target", "return_pad", "net", "return_net"])?;
@@ -1446,6 +1456,7 @@ pub fn board(value: &StateValue) -> Result<PhysicalBoard> {
         "mechanical_references",
         "match_groups",
         "component_hole_clearances",
+        "component_pad_clearances",
         "decoupling_links",
         "silkscreen",
         "power_feeds",
@@ -1500,6 +1511,7 @@ pub fn board(value: &StateValue) -> Result<PhysicalBoard> {
         assembly_access: sequence(fields.get("assembly_access"), assembly_access)?,
         match_groups: sequence(fields.get("match_groups"), match_group)?,
         component_hole_clearances: sequence(fields.get("component_hole_clearances"), hole_clearance)?,
+        component_pad_clearances: sequence(fields.get("component_pad_clearances"), pad_clearance)?,
         decoupling_links: sequence(fields.get("decoupling_links"), decoupling_link)?,
         silkscreen: sequence(fields.get("silkscreen"), artwork)?,
         power_feeds: sequence(fields.get("power_feeds"), power_feed)?,

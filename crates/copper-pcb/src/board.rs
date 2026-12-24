@@ -484,6 +484,15 @@ pub struct ComponentHoleClearance {
     pub reason: String,
 }
 
+/// A component's `pad_clearance`: the spacing between its own pads, below the
+/// routing clearance of their nets and never below the board minimum.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComponentPadClearance {
+    pub reference: String,
+    pub clearance_nm: i64,
+    pub reason: String,
+}
+
 /// `ComponentHeight` as the backend reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ComponentHeight {
@@ -957,6 +966,7 @@ pub struct PhysicalBoard {
     pub assembly_access: Vec<AssemblyAccess>,
     pub match_groups: Vec<NetMatchGroup>,
     pub component_hole_clearances: Vec<ComponentHoleClearance>,
+    pub component_pad_clearances: Vec<ComponentPadClearance>,
     pub decoupling_links: Vec<DecouplingLink>,
     pub silkscreen: Vec<Artwork>,
     pub power_feeds: Vec<PowerFeedBoundary>,

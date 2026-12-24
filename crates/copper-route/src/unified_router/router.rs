@@ -513,6 +513,7 @@ fn same_but_copper(board: &PhysicalBoard, other: &PhysicalBoard) -> bool {
         assembly_access,
         match_groups,
         component_hole_clearances,
+        component_pad_clearances,
         decoupling_links,
         silkscreen,
         power_feeds,
@@ -551,6 +552,7 @@ fn same_but_copper(board: &PhysicalBoard, other: &PhysicalBoard) -> bool {
         && *assembly_access == other.assembly_access
         && *match_groups == other.match_groups
         && *component_hole_clearances == other.component_hole_clearances
+        && *component_pad_clearances == other.component_pad_clearances
         && *decoupling_links == other.decoupling_links
         && *silkscreen == other.silkscreen
         && *power_feeds == other.power_feeds

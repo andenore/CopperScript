@@ -187,6 +187,7 @@ fn board() -> PhysicalBoard {
         assembly_access: Vec::new(),
         match_groups: Vec::new(),
         component_hole_clearances: Vec::new(),
+        component_pad_clearances: Vec::new(),
         decoupling_links: Vec::new(),
         silkscreen: Vec::new(),
         power_feeds: Vec::new(),

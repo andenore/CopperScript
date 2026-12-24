@@ -19,7 +19,7 @@ use crate::source::{
 };
 use crate::{Error, Result, object, point_value};
 
-pub const CONSTRAINTS: [&str; 12] = [
+pub const CONSTRAINTS: [&str; 13] = [
     "max_distance",
     "min_distance",
     "placement_region",
@@ -32,6 +32,7 @@ pub const CONSTRAINTS: [&str; 12] = [
     "via_in_pad",
     "length_match",
     "hole_clearance",
+    "pad_clearance",
 ];
 
 /// One `_inventory` entry: its identity, declaration offset and container.
@@ -131,7 +132,7 @@ fn text_object(entries: &[(&str, &str)]) -> Value {
 
 /// `feature_catalog`: the default literal of every creatable feature.
 pub fn feature_catalog() -> Vec<Value> {
-    let constraints: [(&str, &[(&str, &str)]); 12] = [
+    let constraints: [(&str, &[(&str, &str)]); 13] = [
         ("max_distance", &[("distance", "3 mm")]),
         ("min_distance", &[("distance", "3 mm")]),
         (
@@ -147,6 +148,7 @@ pub fn feature_catalog() -> Vec<Value> {
         ("via_in_pad", &[("process", "\"filled-capped\"")]),
         ("length_match", &[("max_skew", "1 mm")]),
         ("hole_clearance", &[("clearance", "0.2 mm"), ("reason", "\"Replace with source-backed reason\"")]),
+        ("pad_clearance", &[("clearance", "0.2 mm"), ("reason", "\"Replace with source-backed reason\"")]),
     ];
     let mut result: Vec<Value> = constraints
         .iter()

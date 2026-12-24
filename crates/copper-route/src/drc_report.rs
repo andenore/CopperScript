@@ -184,6 +184,11 @@ impl DrcReport {
             let items = self.report.hole_clearance_relaxations.iter().map(hole_relaxation_document).collect();
             document.insert("hole_clearance_relaxations".to_owned(), Value::Array(items));
         }
+        if !self.report.pad_clearance_relaxations.is_empty() {
+            // Likewise present only when a component's pad_clearance relaxed a check.
+            let items = self.report.pad_clearance_relaxations.iter().map(pad_relaxation_document).collect();
+            document.insert("pad_clearance_relaxations".to_owned(), Value::Array(items));
+        }
         if include_token {
             document.insert("token".to_owned(), self.token.document());
         }
@@ -198,6 +203,20 @@ impl DrcReport {
 
 /// One `hole_clearance_relaxations` entry of the report document.
 fn hole_relaxation_document(item: &copper_drc::HoleClearanceRelaxation) -> Value {
+    let texts = |items: &[String]| Value::Array(items.iter().map(|item| Value::from(item.as_str())).collect());
+    let mut document = Object::new();
+    document.insert("component".to_owned(), Value::from(item.component.as_str()));
+    document.insert("objects".to_owned(), texts(&item.objects));
+    document.insert("nets".to_owned(), texts(&item.nets));
+    document.insert("required_nm".to_owned(), Value::from(item.required_nm));
+    document.insert("relaxed_nm".to_owned(), Value::from(item.relaxed_nm));
+    document.insert("measured_nm".to_owned(), Value::from(item.measured_nm));
+    document.insert("reason".to_owned(), Value::from(item.reason.as_str()));
+    Value::Object(document)
+}
+
+/// One `pad_clearance_relaxations` entry of the report document.
+fn pad_relaxation_document(item: &copper_drc::PadClearanceRelaxation) -> Value {
     let texts = |items: &[String]| Value::Array(items.iter().map(|item| Value::from(item.as_str())).collect());
     let mut document = Object::new();
     document.insert("component".to_owned(), Value::from(item.component.as_str()));

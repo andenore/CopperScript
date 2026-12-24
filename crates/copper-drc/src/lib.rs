@@ -207,6 +207,22 @@ pub struct Report {
     /// Pad-to-own-hole checks that passed only under a component-scoped
     /// `hole_clearance`, sorted by component and objects.
     pub hole_clearance_relaxations: Vec<HoleClearanceRelaxation>,
+    /// Pad-to-pad checks within one component that passed only under its
+    /// `pad_clearance`, sorted by component and objects.
+    pub pad_clearance_relaxations: Vec<PadClearanceRelaxation>,
+}
+
+/// `objects` are two pads of the component; `required_nm` is the clearance of
+/// their nets they do not meet, `relaxed_nm` the scoped one they do meet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadClearanceRelaxation {
+    pub component: String,
+    pub objects: Vec<String>,
+    pub nets: Vec<String>,
+    pub required_nm: i64,
+    pub relaxed_nm: i64,
+    pub measured_nm: i64,
+    pub reason: String,
 }
 
 /// `DrcHoleClearanceRelaxation`: `objects` are the component's pad and its
@@ -235,7 +251,7 @@ fn coverage(check: &str, status: CoverageStatus, required: bool, detail: &str) -
 pub fn placement_copper_findings(board: &PhysicalBoard) -> Result<Vec<Finding>> {
     let mut findings: Vec<Finding> = Vec::new();
     check_board_edge(board, &mut findings)?;
-    check_copper_spacing(board, &mut findings, &mut Vec::new())?;
+    check_copper_spacing(board, &mut findings, &mut Vec::new(), &mut Vec::new())?;
     check_fixed_polygons(board, &mut findings)?;
     check_copper_artwork(board, &mut findings)?;
     check_non_plated_hole_clearance(board, &mut findings, &mut Vec::new())?;
@@ -318,7 +334,8 @@ pub fn run_physical_drc(board: &PhysicalBoard, policy: Policy) -> Result<Report>
     }
     check_board_edge(board, &mut findings)?;
     covered.push(coverage("copper_to_board_edge", Executed, true, ""));
-    check_copper_spacing(board, &mut findings, &mut relaxations)?;
+    let mut pad_relaxations: Vec<PadClearanceRelaxation> = Vec::new();
+    check_copper_spacing(board, &mut findings, &mut relaxations, &mut pad_relaxations)?;
     check_fixed_polygons(board, &mut findings)?;
     check_copper_artwork(board, &mut findings)?;
     crate::arcs::check_arcs(board, &mut findings)?;
@@ -372,6 +389,15 @@ pub fn run_physical_drc(board: &PhysicalBoard, policy: Policy) -> Result<Report>
             "breakout width, pair gap and clearance apply only to copper within breakout_length of a terminal land; checks they relaxed are listed in breakout_relaxations",
         ));
     }
+    if !board.component_pad_clearances.is_empty() {
+        covered.push(coverage(
+            "component_pad_clearance",
+            Executed,
+            true,
+            "scoped pad_clearance applies only between a component's own pads; checks it relaxed are listed in pad_clearance_relaxations",
+        ));
+    }
+    pad_relaxations.sort_by(|a, b| (&a.component, &a.objects).cmp(&(&b.component, &b.objects)));
     let mut hole_relaxations: Vec<HoleClearanceRelaxation> = Vec::new();
     check_non_plated_hole_clearance(board, &mut findings, &mut hole_relaxations)?;
     covered.push(coverage("non_plated_hole_clearance", Executed, true, ""));
@@ -450,6 +476,7 @@ pub fn run_physical_drc(board: &PhysicalBoard, policy: Policy) -> Result<Report>
         coverage: covered,
         breakout_relaxations: relaxations,
         hole_clearance_relaxations: hole_relaxations,
+        pad_clearance_relaxations: pad_relaxations,
     })
 }
 
@@ -1084,6 +1111,7 @@ fn check_copper_spacing(
     board: &PhysicalBoard,
     findings: &mut Vec<Finding>,
     relaxations: &mut Vec<BreakoutRelaxation>,
+    pad_relaxations: &mut Vec<PadClearanceRelaxation>,
 ) -> Result<()> {
     let spacing = BreakoutSpacing::new(board);
     let track_lands: Vec<Option<String>> =
@@ -1394,6 +1422,33 @@ fn check_copper_spacing(
             );
             let clearance = left.clearance_nm.max(right.clearance_nm).max(relaxed);
             let normal = left.clearance_nm.max(right.clearance_nm).max(normal);
+            // A vendor land pattern may put a component's own pads closer than
+            // the routing clearance of their nets.
+            let own = board
+                .component_pad_clearances
+                .iter()
+                .find(|rule| rule.reference == left.component && rule.reference == right.component)
+                .filter(|rule| rule.clearance_nm < clearance);
+            if let Some(rule) = own
+                && shapes_clear(&left.shape, &right.shape, rule.clearance_nm)
+            {
+                if !shapes_clear(&left.shape, &right.shape, clearance) {
+                    let distance = shape_distance_squared(&left.shape, &right.shape);
+                    let radii = 2 * (left.shape.radius_nm + right.shape.radius_nm);
+                    let mut objects = vec![left.identity.clone(), right.identity.clone()];
+                    objects.sort();
+                    pad_relaxations.push(PadClearanceRelaxation {
+                        component: rule.reference.clone(),
+                        objects,
+                        nets: sorted_pair(&left.net, &right.net),
+                        required_nm: clearance,
+                        relaxed_nm: rule.clearance_nm,
+                        measured_nm: (fraction_sqrt_floor(&(rational(4) * distance)) - radii).div_euclid(2).max(0),
+                        reason: rule.reason.clone(),
+                    });
+                }
+                continue;
+            }
             let required = left.shape.radius_nm + right.shape.radius_nm + clearance;
             if clearance < normal
                 && shapes_clear(&left.shape, &right.shape, clearance)

@@ -248,6 +248,59 @@ fn routing_clearance_rules(board: &PhysicalBoard) -> Vec<String> {
     lines
 }
 
+/// The nets of `reference`'s pads whose routing clearance its `pad_clearance`
+/// relaxes; only these are named, so the rule never raises another pair.
+fn relaxed_pad_nets<'a>(board: &'a PhysicalBoard, rule: &ComponentPadClearance) -> Vec<&'a str> {
+    let mut nets: Vec<&str> = board
+        .net_routing_rules
+        .iter()
+        .filter(|item| item.clearance_nm.is_some_and(|clearance| clearance > rule.clearance_nm))
+        .filter(|item| {
+            board
+                .nets
+                .iter()
+                .any(|net| net.name == item.net && net.pads.iter().any(|pad| pad.component == rule.reference))
+        })
+        .map(|item| item.net.as_str())
+        .collect();
+    nets.sort_unstable();
+    nets.dedup();
+    nets
+}
+
+/// `pad_clearance` rules; they follow the net rules, because KiCad takes the last match.
+fn pad_clearance_rules(board: &PhysicalBoard, exported: &[String]) -> Result<Vec<String>> {
+    let mut lines = Vec::new();
+    for rule in &board.component_pad_clearances {
+        let reference = kicad_reference(&rule.reference);
+        if exported.iter().filter(|r| **r == reference).count() != 1 {
+            return Err(Error::Value(format!(
+                "cannot export pad_clearance for {}: KiCad reference {} is not unique on the board",
+                copper_json::python_str_repr(&rule.reference),
+                copper_json::python_str_repr(&reference)
+            )));
+        }
+        let nets = relaxed_pad_nets(board, rule);
+        if nets.is_empty() {
+            continue;
+        }
+        let named: Vec<String> = nets
+            .iter()
+            .map(|net| format!("A.NetName == '{}'", net.replace('\\', "\\\\").replace('\'', "\\'")))
+            .collect();
+        let reason: Vec<&str> = rule.reason.split_whitespace().collect();
+        lines.push(format!("# {}: {}", rule.reference, reason.join(" ")));
+        lines.push(format!("(rule {}", quote(&format!("{reference} pad clearance"))));
+        lines.push(format!("  (constraint clearance (min {}mm))", mm(rule.clearance_nm)));
+        let condition = format!(
+            "A.memberOfFootprint('{reference}') && B.memberOfFootprint('{reference}') && ({})",
+            named.join(" || ")
+        );
+        lines.push(format!("  (condition {}))", encode_str(&condition, true)));
+    }
+    Ok(lines)
+}
+
 fn render_rules(board: &PhysicalBoard) -> Result<String> {
     let exported: Vec<String> = board.placements.iter().map(|p| kicad_reference(&p.reference)).collect();
     let mut lines = vec!["(version 1)".to_owned(), KICAD_RULES_MARKER.to_owned()];
@@ -273,6 +326,7 @@ fn render_rules(board: &PhysicalBoard) -> Result<String> {
         ));
     }
     lines.extend(routing_clearance_rules(board));
+    lines.extend(pad_clearance_rules(board, &exported)?);
     Ok(lines.join("\n") + "\n")
 }
 

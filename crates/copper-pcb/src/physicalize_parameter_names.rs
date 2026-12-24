@@ -135,11 +135,12 @@ fn every_other_reader_reads_accepted_names() {
     assert_known(PHYSICALIZE, "lower_physical_constraints", &lowered);
     assert_known(PHYSICALIZE, "lower_match_groups", &[LengthMatch]);
     assert_known(PHYSICALIZE, "lower_hole_clearances", &[HoleClearance]);
+    assert_known(PHYSICALIZE, "lower_pad_clearances", &[PadClearance]);
     // A zone boundary may name a placement region, whose boundary it then reads.
     assert_known(ZONES, "lower_zone_outline", &[CopperZone, PlacementRegion]);
     assert_known(ZONES, "rectangle", &[CopperZone, PlacementRegion]);
     assert_known(LOWER, "validate_length_match", &[LengthMatch]);
-    assert_known(LOWER, "validate_hole_clearance", &[HoleClearance]);
+    assert_known(LOWER, "validate_component_clearance", &[HoleClearance, PadClearance]);
     assert_known(LOWER, "validate_emission", &[Emission]);
     assert_known(LOWER, "validate_emi_accept", &[EmiAccept]);
 }

@@ -707,6 +707,34 @@ fn evaluate(
             "current exact hole-clearance DRC (board-wide conservative scope)",
         );
     }
+    if constraint.kind == ConstraintKind::PadClearance {
+        let board = scene.board;
+        let proxy = board.metadata.get("prototype_footprints").is_some_and(|value| value == "true");
+        let expected = copper_pcb::physicalize::lower_pad_clearances(&selected, &board.rules, proxy)?;
+        if expected.is_empty() || !expected.iter().all(|rule| board.component_pad_clearances.contains(rule)) {
+            return outcome("blocked", "scoped pad-clearance rule absent or unresolved");
+        }
+        let drc = route.and_then(|route| route.drc.as_ref()).filter(|drc| {
+            drc.coverage.iter().any(|item| {
+                item.check == "component_pad_clearance" && item.status == copper_drc::CoverageStatus::Executed
+            })
+        });
+        let Some(drc) = drc else {
+            return outcome("blocked", "current scoped pad-clearance DRC coverage is missing");
+        };
+        let errors = drc.findings.iter().any(|item| {
+            item.code == "DRC-CLEARANCE"
+                && item.severity == copper_drc::Severity::Error
+                && expected.iter().any(|rule| {
+                    let own = format!("pad:{}.", rule.reference);
+                    item.objects.iter().all(|object| object.starts_with(&own))
+                })
+        });
+        return outcome(
+            if errors { "fail" } else { "pass" },
+            "current exact spacing DRC between the component's own pads",
+        );
+    }
     outcome("blocked", "no supported verifier for this declaration")
 }
 

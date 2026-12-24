@@ -1088,6 +1088,18 @@ pub fn board_document(board: &PhysicalBoard) -> Json {
             ),
         ));
     }
+    if !board.component_pad_clearances.is_empty() {
+        document.push((
+            "component_pad_clearances",
+            j_list(
+                board
+                    .component_pad_clearances
+                    .iter()
+                    .map(|c| j_list(vec![j_str(&c.reference), j_int(c.clearance_nm), j_str(&c.reason)]))
+                    .collect(),
+            ),
+        ));
+    }
     if board.via_in_pad_rules.iter().any(|r| r.rows.is_some()) {
         let mut arrays: Vec<&PadViaInPadRule> = board.via_in_pad_rules.iter().filter(|r| r.rows.is_some()).collect();
         arrays.sort_by(|a, b| a.pad.cmp(&b.pad));

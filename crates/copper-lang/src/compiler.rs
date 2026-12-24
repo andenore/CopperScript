@@ -890,22 +890,27 @@ fn component_path_exists(
     components.iter().any(|component| component.reference == *leaf)
 }
 
-fn module_hole_clearances(definition: &ModuleDefinition, modules: &IndexMap<String, ModuleDefinition>) -> Vec<String> {
+fn module_clearances(
+    kind: ConstraintKind,
+    definition: &ModuleDefinition,
+    modules: &IndexMap<String, ModuleDefinition>,
+) -> Vec<String> {
     let mut result: Vec<String> = definition
         .constraints
         .iter()
-        .filter(|constraint| constraint.kind == ConstraintKind::HoleClearance)
+        .filter(|constraint| constraint.kind == kind)
         .map(|constraint| constraint.targets[0].clone())
         .collect();
     for instance in &definition.module_instances {
-        for reference in module_hole_clearances(&modules[&instance.module], modules) {
+        for reference in module_clearances(kind, &modules[&instance.module], modules) {
             result.push(format!("{}/{reference}", instance.reference));
         }
     }
     result
 }
 
-fn validate_hole_clearance_targets(
+fn validate_clearance_targets(
+    kind: ConstraintKind,
     document: &Document,
     body: &Board,
     instances: &[ModuleInstance],
@@ -914,28 +919,28 @@ fn validate_hole_clearance_targets(
     let mut covered: Vec<String> = instances
         .iter()
         .flat_map(|instance| {
-            module_hole_clearances(&modules[&instance.module], modules)
+            module_clearances(kind, &modules[&instance.module], modules)
                 .into_iter()
                 .map(move |reference| format!("{}/{reference}", instance.reference))
         })
         .collect();
     for declaration in &document.declarations {
         let Declaration::Constraint(constraint) = declaration else { continue };
-        if constraint.kind != ConstraintKind::HoleClearance.value() {
+        if constraint.kind != kind.value() {
             continue;
         }
         let target = &constraint.targets[0];
         if !component_path_exists(target, &body.components, instances, modules) {
             return Err(error(
-                "CMP113",
-                format!("hole_clearance target {} is not a component", repr(target)),
+                if kind == ConstraintKind::HoleClearance { "CMP113" } else { "CMP135" },
+                format!("{} target {} is not a component", kind.value(), repr(target)),
                 &constraint.location,
             ));
         }
         if covered.contains(target) {
             return Err(error(
-                "CMP114",
-                format!("component {} already has a hole_clearance constraint", repr(target)),
+                if kind == ConstraintKind::HoleClearance { "CMP114" } else { "CMP135" },
+                format!("component {} already has a {} constraint", repr(target), kind.value()),
                 &constraint.location,
             ));
         }
@@ -1102,7 +1107,9 @@ fn compile_module(
         return Err(error("CMP072", "power states may only be declared on a board", &document.location));
     }
     let instances = validate_instances(&body, &unit.instances, modules)?;
-    validate_hole_clearance_targets(document, &body, &instances, modules)?;
+    for kind in [ConstraintKind::HoleClearance, ConstraintKind::PadClearance] {
+        validate_clearance_targets(kind, document, &body, &instances, modules)?;
+    }
     validate_courtyard_gap_targets(document, &body, &instances, modules)?;
     if !body.physical_macros.is_empty() {
         let view = Board { module_instances: instances.clone(), module_definitions: modules.clone(), ..body.clone() };
@@ -1133,7 +1140,9 @@ fn compile_board(document: &Document, imported: &PackageContents) -> Result<Boar
         return Err(error("CMP024", "ports may only be declared inside a module", &document.location));
     }
     let instances = validate_instances(&unit.board, &unit.instances, &imported.modules)?;
-    validate_hole_clearance_targets(document, &unit.board, &instances, &imported.modules)?;
+    for kind in [ConstraintKind::HoleClearance, ConstraintKind::PadClearance] {
+        validate_clearance_targets(kind, document, &unit.board, &instances, &imported.modules)?;
+    }
     validate_courtyard_gap_targets(document, &unit.board, &instances, &imported.modules)?;
     for net in &unit.board.nets {
         if net.endpoints.iter().any(|endpoint| endpoint.component == "port") {

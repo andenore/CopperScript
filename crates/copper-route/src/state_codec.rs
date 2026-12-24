@@ -1700,7 +1700,7 @@ fn e_mechanical_reference(reference: &copper_lang::mechanical::MechanicalReferen
 
 /// `encode(board)`: the `PhysicalBoard` dataclass.
 pub fn encode_board(board: &PhysicalBoard) -> StateValue {
-    dc(
+    let mut state = dc(
         "pcbir.physical:PhysicalBoard",
         vec![
             ("name", s(&board.name)),
@@ -2223,7 +2223,20 @@ pub fn encode_board(board: &PhysicalBoard) -> StateValue {
                 }),
             ),
         ],
-    )
+    );
+    // Written only when declared, so other boards keep their saved bytes.
+    if !board.component_pad_clearances.is_empty()
+        && let StateValue::Dataclass { fields, .. } = &mut state
+    {
+        let rules = tuple(&board.component_pad_clearances, |c| {
+            dc(
+                "pcbir.physical:ComponentPadClearance",
+                vec![("reference", s(&c.reference)), ("clearance_nm", i(c.clearance_nm)), ("reason", s(&c.reason))],
+            )
+        });
+        fields.extend([("component_pad_clearances".to_owned(), rules)]);
+    }
+    state
 }
 
 /// `np.float64` rows as a little-endian C-order `$ndarray`.
