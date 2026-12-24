@@ -781,6 +781,7 @@ fn disposable_cleanup_trims_an_independent_tail_without_retiring_a_protected_via
         &native,
         &multiset(&board.tracks[..4]),
         Some(&multiset(&board.vias)),
+        &std::collections::BTreeSet::new(),
         &mut diagnostics,
     )
     .unwrap()
@@ -832,6 +833,7 @@ fn disposable_cleanup_keeps_unselected_critical_copper_but_requires_its_exact_na
         &native,
         &multiset(&board.tracks[..4]),
         Some(&multiset(&board.vias)),
+        &std::collections::BTreeSet::new(),
         &mut diagnostics,
     )
     .unwrap()
@@ -846,11 +848,127 @@ fn disposable_cleanup_keeps_unselected_critical_copper_but_requires_its_exact_na
             &native,
             &multiset(&board.tracks[..4]),
             Some(&multiset(&board.vias)),
+            &std::collections::BTreeSet::new(),
             &mut diagnostics,
         )
         .unwrap()
         .is_none()
     );
+}
+
+#[test]
+fn disposable_cleanup_is_not_blocked_by_violations_of_other_kinds() {
+    let mut board = fixture();
+    board.tracks.push(track("SIGNAL", (7.0, 11.0), (7.0, 13.0)));
+    let clearance = || NativeFinding {
+        category: "violation".to_owned(),
+        kind: "clearance".to_owned(),
+        description: String::new(),
+        items: vec![item(&board, "segment", 0), item(&board, "segment", 1)],
+    };
+    // More unrelated findings than the dead-end limit.
+    let mut findings: Vec<NativeFinding> = (0..70).map(|_| clearance()).collect();
+    let kept = findings.clone();
+    findings.push(finding(&board, "track", 4));
+    let native = evidence(&board, 0, findings);
+    let (guards, vias) = (multiset(&board.tracks[..4]), multiset(&board.vias));
+    let mut diagnostics = Vec::new();
+    let candidate = crate::native_stub_cleanup::disposable_stub_candidate(
+        &board,
+        &native,
+        &guards,
+        Some(&vias),
+        &std::collections::BTreeSet::new(),
+        &mut diagnostics,
+    )
+    .unwrap()
+    .expect("a clearance finding elsewhere must not veto the tail");
+    assert_eq!(candidate.tracks, board.tracks[..4]);
+    let after = evidence(&candidate, 0, kept);
+    assert_eq!(native_cleanup_trial_outcome(&board, &native, &candidate, &after).unwrap(), "accepted");
+    // A whole-batch trial still needs a record of dead ends only.
+    assert!(
+        crate::native_stub_cleanup::native_stub_candidate(&board, &native, &guards, Some(&vias), &mut diagnostics)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn disposable_cleanup_trims_every_passing_net_when_one_net_is_refused() {
+    let mut board = fixture();
+    // SIGNAL's reported segment 2 is its only pad-to-pad conductor.
+    let essential = finding(&board, "track", 2);
+    let start = board.tracks.len();
+    for (index, name) in ["EXTRA_A", "EXTRA_B"].into_iter().enumerate() {
+        let y = 2.0 + index as f64;
+        board.nets.push(copper_pcb::board::PhysicalNet { name: name.into(), pads: vec![] });
+        board.tracks.push(track(name, (15.0, y), (17.0, y)));
+        board.tracks.push(track(name, (16.0, y), (16.0, y + 0.5)));
+    }
+    let native = evidence(
+        &board,
+        0,
+        vec![essential, finding(&board, "track", start as i64 + 1), finding(&board, "track", start as i64 + 3)],
+    );
+    let mut guards = multiset(&board.tracks);
+    for index in [2, start + 1, start + 3] {
+        guards.shift_remove(&board.tracks[index]);
+    }
+    let candidate = crate::native_stub_cleanup::disposable_stub_candidate(
+        &board,
+        &native,
+        &guards,
+        Some(&multiset(&board.vias)),
+        &std::collections::BTreeSet::new(),
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .expect("both independent nets");
+    let kept: Vec<_> = board
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != start + 1 && *i != start + 3)
+        .map(|(_, t)| t.clone())
+        .collect();
+    assert_eq!(candidate.tracks, kept);
+}
+
+#[test]
+fn cleanup_follows_a_bent_stub_to_its_joint_with_the_native_checker() {
+    let mut board = pad_board(
+        &[("A", &[(3.0, 10.0), (11.0, 10.0)]), ("B", &[(3.0, 17.0), (13.0, 17.0)])],
+        2,
+        vec![
+            track("A", (6.0, 13.0), (14.0, 13.0)),
+            track("B", (6.0, 20.0), (16.0, 20.0)),
+            track("A", (10.0, 13.0), (10.7, 13.7)),
+            track("A", (10.7, 13.7), (10.7, 15.7)),
+        ],
+    );
+    board.zones.clear();
+    let checker = std::path::Path::new(crate::plane_verify::NATIVE_CHECKER);
+    let before = verify_filled_planes(&board, checker, 10, None).unwrap();
+    let dead = |evidence: &PlaneVerification| {
+        evidence.native_findings.iter().filter(|finding| finding.kind == "track_dangling").count()
+    };
+    assert_eq!((before.unconnected_count, dead(&before)), (0, 1));
+    let mut diagnostics = Vec::new();
+    let result = crate::plane_verify::cleanup_native_dead_ends(
+        &board,
+        &before,
+        &multiset(&board.tracks[..2]),
+        Some(&multiset(&board.vias)),
+        None,
+        checker,
+        None,
+        &mut diagnostics,
+    )
+    .unwrap();
+    assert!(result.changed, "{diagnostics:?}");
+    assert_eq!(result.board.tracks, board.tracks[..2]);
+    assert_eq!((result.verification.unconnected_count, dead(&result.verification)), (0, 0));
 }
 
 #[test]
@@ -926,6 +1044,7 @@ fn disposable_cleanup_does_not_exchange_a_dead_end_for_a_length_match_failure() 
             &native,
             &multiset(&[board.tracks[0].clone(), board.tracks[2].clone()]),
             Some(&multiset(&board.vias)),
+            &std::collections::BTreeSet::new(),
             &mut diagnostics,
         )
         .unwrap()
@@ -944,6 +1063,7 @@ fn disposable_cleanup_can_trial_a_fully_overlapped_segment_but_keeps_essential_c
         &native,
         &multiset(&board.tracks[..4]),
         Some(&multiset(&board.vias)),
+        &std::collections::BTreeSet::new(),
         &mut diagnostics,
     )
     .unwrap()
@@ -959,6 +1079,7 @@ fn disposable_cleanup_can_trial_a_fully_overlapped_segment_but_keeps_essential_c
             &essential,
             &guards,
             Some(&multiset(&board.vias)),
+            &std::collections::BTreeSet::new(),
             &mut diagnostics,
         )
         .unwrap()

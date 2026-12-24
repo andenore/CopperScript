@@ -1143,22 +1143,33 @@ pub fn cleanup_native_dead_ends(
     }
     let mut excluded = std::collections::BTreeSet::new();
     let mut dependencies = None;
-    let mut tentative: Option<NativeCleanupResult> = None;
+    // The unadopted trial of the previous round, and whether it retires prefix
+    // copper (true) or only trims disposable copper (false).
+    let mut tentative: Option<(NativeCleanupResult, bool)> = None;
     let mut tentative_rejections = std::collections::BTreeSet::new();
     for index in 0..4 {
         let trial = tentative.take();
-        let working = trial.as_ref().unwrap_or(&current);
-        let disposable = if trial.is_none() {
+        let retiring = trial.as_ref().is_some_and(|(_, retiring)| *retiring);
+        let trimming = trial.is_some() && !retiring;
+        let working = trial.as_ref().map_or(&current, |(trial, _)| trial);
+        let disposable = if !retiring {
             crate::native_stub_cleanup::disposable_stub_candidate(
                 &working.board,
                 &working.verification,
                 &working.protected_tracks,
                 working.protected_vias.as_ref(),
+                &excluded,
                 diagnostics,
             )?
         } else {
             None
         };
+        if trimming && disposable.is_none() {
+            excluded.extend(tentative_rejections.iter().cloned());
+            diagnostics
+                .push(Value::Object(Object::from([("reason".into(), Value::from("rollback_unfinished_trim_chain"))])));
+            continue;
+        }
         let (candidate, fresh, mut nets) = if let Some(candidate) = disposable {
             (candidate, None, std::collections::BTreeSet::new())
         } else if let (Some(prefix), Some(vias)) = (&working.retained_prefix, &working.protected_vias) {
@@ -1258,7 +1269,51 @@ pub fn cleanup_native_dead_ends(
         ])));
         if outcome != "accepted" {
             if fresh.is_none() {
-                break;
+                // Trimming the end of a bent stub exposes the leg before it.
+                // Follow such a chain without adopting it: the finished trim is
+                // judged against the incumbent. Nets that do not finish, or
+                // that fail for another reason, are left out of the last trial.
+                let on_trial = |finding: &&NativeFinding| {
+                    finding.items.iter().any(|item| item.net.as_ref().is_some_and(|net| nets.contains(net)))
+                };
+                let implicated: Vec<&NativeFinding> = checked.native_findings.iter().filter(on_trial).collect();
+                let rejected: std::collections::BTreeSet<String> = implicated
+                    .iter()
+                    .flat_map(|finding| &finding.items)
+                    .filter_map(|item| item.net.clone())
+                    .filter(|net| nets.contains(net))
+                    .collect();
+                if rejected.is_empty() {
+                    break;
+                }
+                let chain = index < 2
+                    && outcome == "native_new_violations"
+                    && checked.unconnected_count == 0
+                    && checked.island_count == 0
+                    && implicated
+                        .iter()
+                        .all(|finding| matches!(finding.kind.as_str(), "track_dangling" | "via_dangling"));
+                diagnostics.push(Value::Object(Object::from([
+                    (
+                        "reason".into(),
+                        Value::from(if chain {
+                            "follow_exposed_legs_without_adoption"
+                        } else {
+                            "rollback_trimmed_nets"
+                        }),
+                    ),
+                    ("nets".into(), Value::Array(rejected.iter().map(|n| Value::from(n.as_str())).collect())),
+                ])));
+                if chain {
+                    let mut pending = current.clone();
+                    pending.board = candidate;
+                    pending.verification = checked;
+                    tentative_rejections.extend(rejected);
+                    tentative = Some((pending, false));
+                } else {
+                    excluded.extend(rejected);
+                }
+                continue;
             }
             // Roll back whole net groups implicated by the rejected native
             // result, including an exposed old launch leg. These names only
@@ -1341,7 +1396,7 @@ pub fn cleanup_native_dead_ends(
                     "reason".into(),
                     Value::from("trial_owned_exposed_legs_without_adoption"),
                 )])));
-                tentative = Some(pending);
+                tentative = Some((pending, true));
                 continue;
             }
             diagnostics.push(Value::Object(Object::from([

@@ -385,6 +385,15 @@ pub(crate) fn cleanup_budgets_not_worse(
     before_board: &PhysicalBoard,
     after_board: &PhysicalBoard,
 ) -> copper_pcb::Result<bool> {
+    Ok(cleanup_budget_regressions(before_board, after_board)?.is_none())
+}
+
+/// The nets named by length, via and skew findings that `after_board` adds or
+/// worsens; None when there are no such findings.
+pub(crate) fn cleanup_budget_regressions(
+    before_board: &PhysicalBoard,
+    after_board: &PhysicalBoard,
+) -> copper_pcb::Result<Option<std::collections::BTreeSet<String>>> {
     type BudgetKey = (String, Vec<String>, Vec<String>);
     let budgets = |board: &PhysicalBoard| -> copper_pcb::Result<std::collections::BTreeMap<BudgetKey, i64>> {
         let mut budgets = std::collections::BTreeMap::new();
@@ -408,10 +417,17 @@ pub(crate) fn cleanup_budgets_not_worse(
         }
         Ok(budgets)
     };
+    let new = budgets(after_board)?;
+    if new.is_empty() {
+        return Ok(None);
+    }
     let old = budgets(before_board)?;
-    Ok(!budgets(after_board)?
+    let worse: Vec<&BudgetKey> = new
         .iter()
-        .any(|(key, excess)| *excess == i64::MAX || *excess > old.get(key).copied().unwrap_or(0)))
+        .filter(|(key, excess)| **excess == i64::MAX || **excess > old.get(*key).copied().unwrap_or(0))
+        .map(|(key, _)| key)
+        .collect();
+    Ok((!worse.is_empty()).then(|| worse.into_iter().flat_map(|(_, nets, _)| nets.iter().cloned()).collect()))
 }
 
 /// `_hard_findings`: physical DRC errors other than opens.

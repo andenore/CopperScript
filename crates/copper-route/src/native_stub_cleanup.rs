@@ -20,7 +20,7 @@ use copper_physical::{BoardSide, CopperLayer, Point, RoundedConvexShape};
 
 use crate::Result;
 use crate::dependency_reroute::{Multiset, multiset};
-use crate::plane_verify::{PlaneVerification, native_object_map};
+use crate::plane_verify::{NativeFinding, PlaneVerification, native_object_map};
 use crate::routing_clearance::RoutingClearanceIndex;
 
 /// Observe every native dangling occurrence, including those that prevent a
@@ -308,6 +308,19 @@ pub fn native_stub_candidate(
     native_stub_candidate_for_items(board, evidence, protected, protected_vias, None, diagnostics)
 }
 
+/// The most dead ends one cleanup transaction considers.
+const MAXIMUM_DEAD_ENDS: usize = 64;
+
+fn is_dead_end(finding: &NativeFinding) -> bool {
+    finding.kind == "track_dangling" || finding.kind == "via_dangling"
+}
+
+/// Only dead ends count against the limit: a board's other violations (one pad
+/// pair is reported once per copper layer) say nothing about the cleanup.
+fn too_many_dead_ends(evidence: &PlaneVerification) -> bool {
+    evidence.native_findings.iter().filter(|f| is_dead_end(f)).count() > MAXIMUM_DEAD_ENDS
+}
+
 /// Find a disposable subset without letting an unrelated protected finding
 /// veto every trim. The complete native record remains the validation input;
 /// selection grants no authority over source, macro, array or prefix copper.
@@ -316,9 +329,10 @@ pub(crate) fn disposable_stub_candidate(
     evidence: &PlaneVerification,
     protected: &Multiset<TrackSegment>,
     protected_vias: Option<&Multiset<Via>>,
+    excluded_nets: &BTreeSet<String>,
     diagnostics: &mut Vec<Value>,
 ) -> Result<Option<PhysicalBoard>> {
-    if evidence.native_findings.len() > 64 {
+    if too_many_dead_ends(evidence) {
         return native_stub_candidate(board, evidence, protected, protected_vias, diagnostics);
     }
     let mut groups: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -327,7 +341,8 @@ pub(crate) fn disposable_stub_candidate(
         let (Some(net), Some(index)) = (item.net.as_deref(), item.index.and_then(|i| usize::try_from(i).ok())) else {
             continue;
         };
-        if board.net_routing_rules.iter().any(|r| r.net == net && r.kind != RouteKind::General)
+        if excluded_nets.contains(net)
+            || board.net_routing_rules.iter().any(|r| r.net == net && r.kind != RouteKind::General)
             || board.zones.iter().any(|zone| zone.net == net)
         {
             continue;
@@ -346,41 +361,50 @@ pub(crate) fn disposable_stub_candidate(
             groups.entry(net).or_default().insert(item.uuid.clone());
         }
     }
-    let all: BTreeSet<String> = groups.values().flatten().cloned().collect();
-    if all.is_empty() {
+    if groups.is_empty() {
         diagnostics.push(Value::Object(copper_json::Object::from([(
             "reason".into(),
             Value::from("no_disposable_native_items"),
         )])));
         return Ok(None);
     }
-    if let Some(candidate) =
-        native_stub_candidate_for_items(board, evidence, protected, protected_vias, Some(&all), diagnostics)?
-    {
-        if crate::filled_feedback::cleanup_budgets_not_worse(board, &candidate)? {
-            return Ok(Some(candidate));
-        }
-        diagnostics.push(Value::Object(copper_json::Object::from([(
-            "reason".into(),
-            Value::from("cleanup_budget_regression"),
-        )])));
-    }
-    // At most one trial per native net (at most 64 findings), without another
-    // refill. Essential or unsupported geometry on one net stays unchanged.
-    if groups.len() > 1 {
-        for selection in groups.values() {
-            if let Some(candidate) = native_stub_candidate_for_items(
-                board,
-                evidence,
-                protected,
-                protected_vias,
-                Some(selection),
-                diagnostics,
-            )? && crate::filled_feedback::cleanup_budgets_not_worse(board, &candidate)?
-            {
-                return Ok(Some(candidate));
+    let mut trial = |groups: &BTreeMap<&str, BTreeSet<String>>| {
+        let selection: BTreeSet<String> = groups.values().flatten().cloned().collect();
+        native_stub_candidate_for_items(board, evidence, protected, protected_vias, Some(&selection), diagnostics)
+    };
+    // Essential or unsupported geometry on one net stays unchanged and does not
+    // hold back the others: the per-net trials are geometric and cheap, the
+    // design-rule comparison runs on the combined candidate only.
+    let mut candidate = trial(&groups)?;
+    if candidate.is_none() && groups.len() > 1 {
+        let mut passed = BTreeMap::new();
+        for (net, selection) in &groups {
+            let single = BTreeMap::from([(*net, selection.clone())]);
+            if trial(&single)?.is_some() {
+                passed.extend(single);
             }
         }
+        groups = passed;
+        candidate = if groups.is_empty() { None } else { trial(&groups)? };
+    }
+    // Drop the nets whose length, via or skew budgets would get worse, once.
+    let mut regressions = Vec::new();
+    while let Some(found) = candidate.take() {
+        let Some(worse) = crate::filled_feedback::cleanup_budget_regressions(board, &found)? else {
+            return Ok(Some(found));
+        };
+        let before = groups.len();
+        groups.retain(|net, _| !worse.contains(*net));
+        if regressions.is_empty() && !groups.is_empty() && groups.len() < before {
+            candidate = trial(&groups)?;
+        }
+        regressions.push(worse);
+    }
+    for worse in regressions {
+        diagnostics.push(Value::Object(copper_json::Object::from([
+            ("reason".into(), Value::from("cleanup_budget_regression")),
+            ("nets".into(), Value::Array(worse.into_iter().map(Value::from).collect())),
+        ])));
     }
     Ok(None)
 }
@@ -399,7 +423,7 @@ pub(crate) fn ordinary_retirement_candidate(
 ) -> Result<Option<(PhysicalBoard, crate::fixed_prefix::AdmittedFixedPrefix, BTreeSet<String>)>> {
     use crate::fixed_prefix::FixedPrefixRole;
     if evidence.unconnected_count != 0
-        || evidence.native_findings.len() > 64
+        || too_many_dead_ends(evidence)
         || !evidence.matches(board)?
         || prefix.missing_copper_occurrences(board) != (0, 0)
     {
@@ -494,6 +518,9 @@ pub(crate) fn ordinary_retirement_candidate(
 }
 
 /// Propose a caller-selected subset of the complete original native evidence.
+/// Violations of other kinds only disqualify a whole-batch trial: with an
+/// explicit selection they stay in the record, and the acceptance guard
+/// (`native_cleanup_trial_outcome`) proves them unchanged.
 pub(crate) fn native_stub_candidate_for_items(
     board: &PhysicalBoard,
     evidence: &PlaneVerification,
@@ -512,16 +539,16 @@ pub(crate) fn native_stub_candidate_for_items(
         Ok(None)
     };
     let objects = native_object_map(board)?;
-    let findings = &evidence.native_findings;
+    let (findings, others): (Vec<&NativeFinding>, Vec<&NativeFinding>) =
+        evidence.native_findings.iter().partition(|f| is_dead_end(f));
     if !evidence.matches(board)?
         || evidence.unconnected_count != 0
         || evidence.island_count != 0
         || findings.is_empty()
-        || findings.len() > 64
-        || findings.len() as i64 != evidence.other_violation_count
-        || findings.iter().any(|f| {
-            f.category != "violation" || (f.kind != "track_dangling" && f.kind != "via_dangling") || f.items.len() != 1
-        })
+        || findings.len() > MAXIMUM_DEAD_ENDS
+        || evidence.native_findings.len() as i64 != evidence.other_violation_count
+        || findings.iter().any(|f| f.category != "violation" || f.items.len() != 1)
+        || others.iter().any(|f| selected.is_none() || f.category != "violation")
     {
         return reject("native_evidence_not_eligible", Vec::new());
     }
@@ -557,7 +584,7 @@ pub(crate) fn native_stub_candidate_for_items(
     let critical: IndexSet<&str> =
         board.net_routing_rules.iter().filter(|r| r.kind != RouteKind::General).map(|r| r.net.as_str()).collect();
     let (mut indices, mut via_indices): (BTreeSet<usize>, BTreeSet<usize>) = (BTreeSet::new(), BTreeSet::new());
-    for finding in findings {
+    for finding in &findings {
         let item = &finding.items[0];
         let kind = if finding.kind == "track_dangling" { "segment" } else { "via" };
         if objects.get(&item.uuid) != Some(item) || item.kind != kind || item.index.is_none() {
