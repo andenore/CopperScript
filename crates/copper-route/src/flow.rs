@@ -551,6 +551,15 @@ pub fn plan_board_lattices_without(
     Ok((frame, planned))
 }
 
+/// The balls that escape on the surface with `options`, which the via lattice
+/// leaves out; None without the array flow.
+pub fn array_flow_surface_balls(
+    board: &PhysicalBoard,
+    options: &EscapePlanOptions,
+) -> Result<Option<IndexSet<copper_pcb::board::PadReference>>> {
+    Ok(plan_array_frames(board, Some(options), &mut None)?.1)
+}
+
 /// The `via_lattice` section of the route report: the lattice the pipeline
 /// plans for `board` with `options` (the array-flow surface balls included),
 /// or None when the lattice is off.

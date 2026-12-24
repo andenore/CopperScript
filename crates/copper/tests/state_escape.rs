@@ -165,6 +165,11 @@ fn state_escape_names_the_part_that_takes_a_ball_s_sites_without_routing() {
     };
     save(&inputs, "dict", value);
     assert_eq!(run(&["state", "escape", &text(&inputs), "--json"]), (0, first));
+    // Planned as a build with the array flow plans it; an option of this action only.
+    let (status, flowed) = run(&["state", "escape", &text(&state), "--array-flow"]);
+    assert_eq!(status, 0, "{flowed}");
+    assert!(flowed.contains("U (bga), pitch 0.800 mm"), "{flowed}");
+    assert_eq!(run(&["state", "show", &text(&inputs), "--array-flow"]).0, 2);
     // `show` still describes the file.
     assert_eq!(run(&["state", "show", &text(&inputs)]).0, 0);
 }

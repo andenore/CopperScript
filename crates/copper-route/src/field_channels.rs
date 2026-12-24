@@ -47,7 +47,7 @@
 //! that still cross, turn away or have no path are tried on their other layers.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -103,7 +103,11 @@ const TOWARDS: i64 = STEP - 1;
 const JOINT_RETRIES: usize = 4;
 /// Plans tried with pairs moved to another of their layers, to take faults
 /// between two facing packages out of the joint plan.
-const LAYER_TRIALS: usize = 384;
+const LAYER_TRIALS: usize = 1536;
+/// How much worse than the best plan (`Faults::score`) one may be that is searched on from: two crossings.
+const UPHILL: usize = 4;
+/// How many trials are planned side by side.
+const TRIALS_AT_ONCE: usize = 6;
 /// How many pitches longer than the shortest way a planned path is before it counts as a detour.
 const DETOUR_PITCHES: i64 = 4;
 
@@ -3064,9 +3068,10 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
     // the pairs beside it. While the plan has such faults, their pairs are
     // tried on their other layers, alone or in exchange for a pair there: a plan with fewer faults
     // in which every unit that had a path still has one is kept (E16).
-    // Some faults take two moves to clear, the first of which only trades one
-    // fault for another: when no move helps, the plans with as many faults
-    // are searched from in turn, and one is kept only if it leads to fewer.
+    // Some faults take several moves to clear, the first of which trade one
+    // fault for another or add one: when no move helps, the search goes on
+    // from the best of the other plans, and one is kept only if it leads to
+    // fewer faults than the best so far.
     let rules: IndexMap<&str, &NetRoutingRule> =
         check.net_routing_rules.iter().map(|rule| (rule.net.as_str(), rule)).collect();
     let may_use = |net: &String, layer: CopperLayer| {
@@ -3084,10 +3089,12 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
         layers.sort();
         layers
     };
-    let mut trials = 0;
+    let mut tried = 0;
     let mut level = best.clone();
     let mut seen = IndexSet::from([layers_of(&best)]);
-    let mut equals: std::collections::VecDeque<(Vec<PackageChannels>, Asks)> = std::collections::VecDeque::new();
+    let mut fewest = plan_faults(&best).score();
+    // Plans to search on from, fewest faults first, then in the order found.
+    let mut open: BTreeMap<(usize, usize), (Vec<PackageChannels>, Asks)> = BTreeMap::new();
     'moves: loop {
         let faults = plan_faults(&level);
         let nets = faults.nets();
@@ -3129,30 +3136,52 @@ pub fn plan_field_channels(lattice: &LatticeResult) -> Result<ChannelPlan> {
                 }
             }
         }
-        for trial in moves.into_iter().chain(exchanges) {
-            if trials >= LAYER_TRIALS {
-                break 'moves;
-            }
-            trials += 1;
-            let mut index = RoutingClearanceIndex::with_bin_size(&check, crate::nm_from_mm(2), &IndexSet::new())?;
-            let plan = plan_once(&check, &mut index, lattice, &supplies, &order, &trial, &ends)?;
-            let score = plan_faults(&plan).score();
-            if score > faults.score() || !with_path(&best).is_subset(&with_path(&plan)) {
-                continue;
-            }
-            if score < faults.score() {
-                seen.insert(layers_of(&plan));
-                equals.clear();
-                best = plan.clone();
-                level = plan;
-                granted = trial;
-                continue 'moves;
-            }
-            if seen.insert(layers_of(&plan)) {
-                equals.push_back((plan, trial));
+        // The trials are planned side by side but judged in this order, so
+        // the plan does not depend on how many run at once.
+        let trials: Vec<Asks> = moves.into_iter().chain(exchanges).collect();
+        for batch in trials.chunks(TRIALS_AT_ONCE) {
+            let plans: Vec<Result<Vec<PackageChannels>>> = std::thread::scope(|scope| {
+                let running: Vec<_> = batch
+                    .iter()
+                    .map(|trial| {
+                        let (check, supplies, order, ends) = (&check, &supplies, &order, &ends);
+                        scope.spawn(move || {
+                            let mut index =
+                                RoutingClearanceIndex::with_bin_size(check, crate::nm_from_mm(2), &IndexSet::new())?;
+                            plan_once(check, &mut index, lattice, supplies, order, trial, ends)
+                        })
+                    })
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|plan| plan.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                    .collect()
+            });
+            for (trial, plan) in batch.iter().zip(plans) {
+                if tried >= LAYER_TRIALS {
+                    break 'moves;
+                }
+                tried += 1;
+                let plan = plan?;
+                let score = plan_faults(&plan).score();
+                if score > fewest + UPHILL || !with_path(&best).is_subset(&with_path(&plan)) {
+                    continue;
+                }
+                if score < fewest {
+                    seen.insert(layers_of(&plan));
+                    fewest = score;
+                    open.retain(|(score, _), _| *score <= fewest + UPHILL);
+                    best = plan.clone();
+                    level = plan;
+                    granted = trial.clone();
+                    continue 'moves;
+                }
+                if seen.insert(layers_of(&plan)) {
+                    open.insert((score, tried), (plan, trial.clone()));
+                }
             }
         }
-        let Some((plan, asks)) = equals.pop_front() else { break };
+        let Some((_, (plan, asks))) = open.pop_first() else { break };
         level = plan;
         granted = asks;
     }

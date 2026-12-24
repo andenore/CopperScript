@@ -355,7 +355,7 @@ Each coverage entry of the lattice report has `rejections`. Each package has
 distinct candidate `cells` it refused and the unsited `balls` it touches,
 sorted by cells (descending), then name.
 
-`copper state escape FILE [--json]` decodes the board of any checkpoint that
+`copper state escape FILE [--json] [--array-flow]` (with `--array-flow` for a build that has it: its surface balls get no via site, which can change the whole lane plan) decodes the board of any checkpoint that
 holds one: a final-board state (`PhysicalBoard`), a placement checkpoint
 (`placement.state.json`) or saved critical or unified inputs. It prints the
 escape diagnostics and the lattice plan of that board without routing. The

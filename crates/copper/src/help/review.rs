@@ -105,11 +105,18 @@ pub const COMMANDS: &[Command] = &[
             Action {
                 name: "escape",
                 summary: "escape diagnostics and via-site lattice of a checkpoint's board, without routing",
-                options: &[Opt {
-                    flag: "--json",
-                    help: "print both reports as one JSON object (the text lists the ten largest site blockers \
+                options: &[
+                    Opt {
+                        flag: "--json",
+                        help: "print both reports as one JSON object (the text lists the ten largest site blockers \
                            and the first ten unsited balls per package)",
-                }],
+                    },
+                    Opt {
+                        flag: "--array-flow",
+                        help: "leave the balls that escape on the surface out of the lattice, as a build with \
+                           --array-flow does",
+                    },
+                ],
             },
         ],
     },

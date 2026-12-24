@@ -1,5 +1,5 @@
 //! `copper state show FILE`: inspect a `copperscript.state` file.
-//! `copper state escape FILE [--json]`: the escape diagnostics, via-site
+//! `copper state escape FILE [--json] [--array-flow]`: the escape diagnostics, via-site
 //! lattice and decoupling-capacitor site refusals of the board a checkpoint
 //! holds, without routing.
 
@@ -18,7 +18,7 @@ use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::option_parser::{self, flag};
 use crate::pypath;
 
-const USAGE: &str = "usage: copper state [-h] [--json] {show,escape} file";
+const USAGE: &str = "usage: copper state [-h] [--json] [--array-flow] {show,escape} file";
 
 /// Site blockers and unsited balls listed per package in the text output.
 const LISTED: usize = 10;
@@ -29,7 +29,7 @@ fn error(out: &mut dyn Write, message: &str) -> u8 {
 }
 
 pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let parsed = match option_parser::parse(arguments, &[flag("--json")]) {
+    let parsed = match option_parser::parse(arguments, &[flag("--json"), flag("--array-flow")]) {
         Ok(parsed) => parsed,
         Err(message) => {
             let _ = writeln!(err, "{USAGE}\ncopper state: error: {message}");
@@ -39,7 +39,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     if parsed.flag("--help") {
         if let Some(action) = parsed.positionals.first().filter(|action| ["show", "escape"].contains(&action.as_str()))
         {
-            let flags = if action == "escape" { " [--json]" } else { "" };
+            let flags = if action == "escape" { " [--json] [--array-flow]" } else { "" };
             let _ = writeln!(out, "usage: copper state {action} [-h]{flags} file");
             crate::help::action_options(out, "state", action);
             return 0;
@@ -68,6 +68,11 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         let _ = writeln!(err, "{USAGE}\ncopper state: error: --json applies to escape only");
         return 2;
     }
+    let array_flow = parsed.flag("--array-flow");
+    if array_flow && action == "show" {
+        let _ = writeln!(err, "{USAGE}\ncopper state: error: --array-flow applies to escape only");
+        return 2;
+    }
     let shown = pypath::display(file);
     let bytes = match std::fs::read(Path::new(file)) {
         Ok(bytes) => bytes,
@@ -83,7 +88,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     let document = document.replace("\r\n", "\n").replace('\r', "\n");
     let document = document.as_str();
     if action == "escape" {
-        return escape(document, &shown, json, out, err);
+        return escape(document, &shown, json, array_flow, out, err);
     }
     match describe(document, bytes.len() as u64) {
         Ok(summary) => match text::print(out, &Dumps::new().sort_keys(true).dumps(&summary)) {
@@ -131,8 +136,9 @@ struct Plans {
 }
 
 /// The escape diagnostics, the lattice plan and the decoupler site
-/// refusals of the checkpoint's board.
-fn plans(document: &str, shown: &str) -> Result<Plans, Failure> {
+/// refusals of the checkpoint's board. With `array_flow` the balls that
+/// escape on the surface get no via site, as in a build with that option.
+fn plans(document: &str, shown: &str, array_flow: bool) -> Result<Plans, Failure> {
     let state = StateDocument::read(document).map_err(|failure| {
         Failure::Caught(match failure {
             StateError::NotAStateFile => format!("{shown}: {}", StateError::NotAStateFile),
@@ -142,9 +148,11 @@ fn plans(document: &str, shown: &str) -> Result<Plans, Failure> {
         })
     })?;
     let board = copper_route::state_codec::checkpoint_board(&state.value)?;
-    let options = EscapePlanOptions::default();
+    let options = EscapePlanOptions { array_flow, ..EscapePlanOptions::default() };
     let diagnostics = copper_route::escape_plan::escape_diagnostics(&board, &options)?;
-    let (_, lattice) = copper_route::flow::plan_board_lattices(&board, None, options.lattice_band_rings)?;
+    let surface_balls = copper_route::flow::array_flow_surface_balls(&board, &options)?;
+    let (_, lattice) =
+        copper_route::flow::plan_board_lattices(&board, surface_balls.as_ref(), options.lattice_band_rings)?;
     let channels = copper_route::field_channels::plan_field_channels(&lattice)?;
     let decouplers = if lattice.lattices.is_empty() {
         DecouplerSites { movable: 0, sited_without: Vec::new(), refusing: Vec::new() }
@@ -154,8 +162,8 @@ fn plans(document: &str, shown: &str) -> Result<Plans, Failure> {
     Ok(Plans { board, diagnostics, lattice, decouplers, channels })
 }
 
-fn escape(document: &str, shown: &str, json: bool, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let Plans { board, diagnostics, lattice, decouplers, channels } = match plans(document, shown) {
+fn escape(document: &str, shown: &str, json: bool, array_flow: bool, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    let Plans { board, diagnostics, lattice, decouplers, channels } = match plans(document, shown, array_flow) {
         Ok(planned) => planned,
         Err(Failure::Caught(message)) => return error(out, &message),
         Err(Failure::Pending(what)) => {
