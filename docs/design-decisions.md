@@ -1250,3 +1250,29 @@ board with one ground needs one parameter. The stage does not reserve room
 during routing; the report's `largest_opening_nm` per net is the evidence a
 reader holds against the wavelength. An impedance or isolation claim needs a
 field solve and is not made.
+
+## CS-177 — Unused reserved exits are freed and ordinary nets routed again (Accepted)
+
+Package exits reserved before critical routing join the ordinary stage as
+fixed copper. A route may still leave its pad another way or join the exit
+part way, and what is left over then blocks every other net although nothing
+uses it. Cleaning the finished board does not help the nets that went around.
+
+After ordinary routing, `route-board` therefore frees the exit copper that
+connected ordinary nets do not need: vias and tracks whose net stays connected
+without them, and the part of a track past its last contact. Open, critical
+and plane nets keep their exits. When anything was freed, all ordinary nets
+are routed again on the freed board, at most twice. A new pass is kept only if
+it leaves fewer nets open, or as many with a lower cost (track length plus
+`via_cost_mm` per via) than the previous route with its unused exits already
+removed; otherwise the previous route, without them, stands. The
+`unused_escapes` progress events give both costs. Runs with verified retained
+accesses (`retain_escape_copper`) are not changed.
+
+The arc-corner stage is preceded by a geometric trim of loose track ends, with
+the native checker's definition of a dangling end. It covers plane nets as
+well, except tracks that touch a pour of their own net. A track is cut only at
+an exact point of its centre line with a minimum-width neck to the copper it
+meets, and only if every pad group and every piece it touched stays joined
+with copper shrunk by 1 µm. The native cleanup after the filled check remains
+as a second line.

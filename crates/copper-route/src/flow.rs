@@ -1886,6 +1886,7 @@ fn route_ordinary_stage(
     fanout_options: Option<&FanoutOptions>,
     required_accesses: Option<&IndexMap<PadReference, crate::pin_escape::RoutingAccess>>,
     pre_detailed: &PhysicalBoard,
+    joined_from: (usize, usize),
     global_route: &GlobalRoutingResult,
     drc_policy: Policy,
     on_progress: &mut Option<ProgressCallback<'_>>,
@@ -1915,6 +1916,16 @@ fn route_ordinary_stage(
         crate::unified_error::Error::Value(message) => Error::Value(message),
         other => Error::NotImplemented(other.crash_line()),
     })?;
+    reroute_without_unused_escapes(
+        &mut detailed,
+        unified_options,
+        fanout_options,
+        required_accesses,
+        pre_detailed,
+        joined_from,
+        global_route,
+        on_progress,
+    )?;
     let failed: Vec<Value> = detailed.nets.iter().filter(|net| !net.connected).map(|net| text(&net.net)).collect();
     emit(
         on_progress,
@@ -1936,6 +1947,106 @@ fn route_ordinary_stage(
         vec![("decision", text(crate::drc_report::decision_value(drc.decision())))],
     );
     Ok((detailed, drc, duplicate))
+}
+
+/// The most further ordinary passes with unused exits freed.
+const ESCAPE_RELEASE_PASSES: usize = 2;
+
+/// Reserved exits (the copper of `pre_detailed` from `joined_from` on) are
+/// fixed while ordinary nets route, so an exit its own net leaves unused, or
+/// uses in part, still blocks every other net. Free that copper and route the
+/// ordinary nets again; a pass is kept only when it leaves fewer nets open,
+/// or as many with less length and fewer vias, than the pass before it with
+/// its unused exits already taken out.
+#[allow(clippy::too_many_arguments)]
+fn reroute_without_unused_escapes(
+    detailed: &mut DetailedRoutingResult,
+    unified_options: &UnifiedRouterOptions,
+    fanout_options: Option<&FanoutOptions>,
+    required_accesses: Option<&IndexMap<PadReference, crate::pin_escape::RoutingAccess>>,
+    pre_detailed: &PhysicalBoard,
+    joined_from: (usize, usize),
+    global_route: &GlobalRoutingResult,
+    on_progress: &mut Option<ProgressCallback<'_>>,
+) -> Result<()> {
+    let mut base = pre_detailed.clone();
+    let mut tracks = base.tracks.split_off(joined_from.0);
+    let mut vias = base.vias.split_off(joined_from.1);
+    // Verified accesses name copper by exact occurrence; leave those runs alone.
+    if (tracks.is_empty() && vias.is_empty()) || required_accesses.is_some() {
+        return Ok(());
+    }
+    // The saved router inputs stay those of the first pass.
+    let options = UnifiedRouterOptions { save_inputs_path: None, ..unified_options.clone() };
+    let cost = |result: &DetailedRoutingResult| {
+        let length: i64 = result.board.tracks.iter().map(crate::routing_metrics::track_length_nm).sum();
+        let open = result.nets.iter().filter(|net| !net.connected).count();
+        (open, length as f64 + result.board.vias.len() as f64 * options.via_cost_mm * 1e6)
+    };
+    for pass in 1..=ESCAPE_RELEASE_PASSES {
+        let Some(unused) = crate::loose_ends::unused_escapes(&detailed.board, &tracks, &vias)? else { break };
+        let freed_tracks = tracks.len() - unused.tracks.len();
+        detailed.board = unused.routed;
+        (tracks, vias) = (unused.tracks, unused.vias);
+        let before = cost(detailed);
+        emit(
+            on_progress,
+            "unused_escapes",
+            "freed",
+            vec![
+                ("pass", int(pass as i64)),
+                ("tracks", int(freed_tracks as i64)),
+                ("vias", int(unused.freed_vias as i64)),
+                ("nets", Value::Array(unused.nets.iter().map(|net| text(net)).collect())),
+            ],
+        );
+        let mut board = base.clone();
+        board.tracks.extend(tracks.iter().cloned());
+        board.vias.extend(vias.iter().cloned());
+        let mut seeder = |partial: &PhysicalBoard, nets: &IndexSet<String>| {
+            crate::fanout::route_fanout(partial, fanout_options, Some(nets))
+                .map(|fanout| fanout.board)
+                .map_err(crate::unified_error::Error::from)
+        };
+        let escape_seeder: Option<&mut crate::unified_router::route::EscapeSeeder<'_>> =
+            if fanout_options.is_some() && !options.direct { Some(&mut seeder) } else { None };
+        let trial = crate::unified_router::route::route_unified(
+            &board,
+            global_route,
+            &options,
+            None,
+            None,
+            None,
+            escape_seeder,
+            reborrow(on_progress),
+        )
+        .map_err(|error| match error {
+            crate::unified_error::Error::Value(message) => Error::Value(message),
+            other => Error::NotImplemented(other.crash_line()),
+        })?;
+        let after = cost(&trial);
+        let better = after.0 < before.0 || (after.0 == before.0 && after.1 < before.1);
+        let millimetres = |cost: f64| Value::from((cost / 1e3).round() / 1e3);
+        emit(
+            on_progress,
+            "unused_escapes",
+            if better { "rerouted" } else { "kept_first_route" },
+            vec![
+                ("pass", int(pass as i64)),
+                ("open_before", int(before.0 as i64)),
+                ("open_after", int(after.0 as i64)),
+                ("cost_before_mm", millimetres(before.1)),
+                ("cost_after_mm", millimetres(after.1)),
+                ("vias_before", int(detailed.board.vias.len() as i64)),
+                ("vias_after", int(trial.board.vias.len() as i64)),
+            ],
+        );
+        if !better {
+            break;
+        }
+        *detailed = trial;
+    }
+    Ok(())
 }
 
 /// `_unified_profile_review`: report final profile copper without calling
@@ -2458,6 +2569,8 @@ fn route_tail(
     )?;
     let pre_detailed = plane_stitch.as_ref().map_or(&critical.board, |stitch| &stitch.board).clone();
     let deferred = copper_pcb::zones::deferred_zone_nets(&pre_detailed)?;
+    // Reserved exits are appended behind the copper already there.
+    let joined_from = (pre_detailed.tracks.len(), pre_detailed.vias.len());
     let pre_detailed = release_escape_masks(
         &placement.board,
         reserved.as_ref(),
@@ -2493,6 +2606,7 @@ fn route_tail(
         tail.unified_fanout,
         (!accesses.accesses.is_empty()).then_some(&accesses.accesses),
         &pre_detailed,
+        joined_from,
         &placement.global_route,
         tail.drc_policy,
         on_progress,

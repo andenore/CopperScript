@@ -1579,6 +1579,25 @@ fn finish(
     } else {
         copper_route::route_cleanup::trim_dangling_overhangs(&output_board, &fixed)?
     };
+    let (output_board, trimmed_overhangs) = if stopped {
+        (output_board, trimmed_overhangs)
+    } else {
+        let mut kept = fixed.clone();
+        if let Some(prefix) = &result.retained_prefix {
+            copper_route::route_cleanup::protect_fixed_prefix(
+                prefix,
+                &mut kept,
+                &mut copper_route::route_cleanup::ViaCounter::new(),
+            );
+        }
+        let (board, nets) = copper_route::loose_ends::trim_loose_ends(&output_board, &kept)?;
+        let trimmed = !nets.is_empty();
+        if trimmed {
+            let nets = nets.into_iter().map(Value::from).collect();
+            emit(progress, "loose_ends", "trimmed", vec![("nets", Value::Array(nets))]);
+        }
+        (board, trimmed_overhangs || trimmed)
+    };
     // CS-174: arched corners are the last change to the copper before the
     // exact DRC and the native checks, so no cleanup sees a trimmed leg as
     // dangling.

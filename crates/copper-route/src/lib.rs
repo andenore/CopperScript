@@ -72,6 +72,7 @@ pub mod ladder;
 pub mod late_matching;
 pub mod layer_assignment;
 pub mod local_critical;
+pub mod loose_ends;
 pub mod native_stub_cleanup;
 pub mod package_patterns;
 pub mod pad_stitch;
