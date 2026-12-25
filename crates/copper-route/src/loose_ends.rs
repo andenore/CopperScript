@@ -31,6 +31,21 @@ fn distance(a: Point, b: Point) -> f64 {
     ((a.x_nm - b.x_nm) as f64).hypot((a.y_nm - b.y_nm) as f64)
 }
 
+/// The width of the copper joining two round ends `gap` apart: the chord their
+/// outlines share, or the smaller diameter when one lies inside the other.
+/// Two ends a little off centre overlap less deeply than they join widely.
+fn neck_width(a_nm: i64, b_nm: i64, gap: f64) -> f64 {
+    let (a, b) = (a_nm as f64, b_nm as f64);
+    if gap >= a + b {
+        return 0.0;
+    }
+    if gap <= (a - b).abs() {
+        return 2.0 * a.min(b);
+    }
+    let along = (gap * gap + a * a - b * b) / (2.0 * gap);
+    2.0 * (a * a - along * along).max(0.0).sqrt()
+}
+
 /// Same-net copper a track touches on its layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Contact {
@@ -137,14 +152,14 @@ impl NetCopper<'_> {
         };
         let radius = track.width_nm.div_euclid(2);
         let neck = self.board.rules.minimum_track_width_nm;
-        let reach = |other: i64| (radius + other - neck) as f64;
+        let joined = |other: i64, gap: f64| gap < other as f64 && neck_width(radius, other, gap) >= neck as f64;
         match contact {
             Contact::Via(i) => {
                 let via = &self.vias[i];
                 let point = project(via.position);
                 let gap = distance(point, via.position);
                 let half = via.size_nm.div_euclid(2);
-                (gap <= reach(half) && gap < half as f64).then_some(point).into_iter().collect()
+                joined(half, gap).then_some(point).into_iter().collect()
             }
             Contact::Track(i) => {
                 let other = &self.tracks[i];
@@ -154,7 +169,7 @@ impl NetCopper<'_> {
                     .filter_map(|end| {
                         let point = project(end);
                         let gap = distance(point, end);
-                        (gap <= reach(half) && gap < half as f64).then_some(point)
+                        joined(half, gap).then_some(point)
                     })
                     .collect();
                 // Where the centre lines cross.
@@ -496,6 +511,29 @@ mod tests {
         // Protected copper stays.
         let (kept, nets) = trim_loose_ends(&board, &multiset(&copper)).unwrap();
         assert!(nets.is_empty() && kept == board);
+    }
+
+    #[test]
+    fn an_end_past_an_off_centre_track_end_is_cut_back_to_it() {
+        // Two 0.15 mm tracks meet 0.071 mm off centre: 0.132 mm of copper joins
+        // them, although their round ends overlap by 0.079 mm only.
+        let thin = |a, b| track("S", a, b, 0.15, Front);
+        // The first ends just short of the crossing, the second runs past it.
+        let near = thin((3.0, 6.0), (8.02, 6.0));
+        let back = [thin((7.0, 7.12), (17.0, 7.12)), thin((17.0, 7.12), (17.0, 6.0))];
+        let copper = |end| vec![near.clone(), back[0].clone(), back[1].clone(), thin((7.0, 7.12), end)];
+        let mut board = joined(copper((8.62, 5.5)), Vec::new());
+        board.rules.minimum_track_width_nm = 140_000;
+        assert_eq!(trimmed(&board), multiset(&board.tracks));
+        board.rules.minimum_track_width_nm = 90_000;
+        assert_eq!(trimmed(&board), multiset(&copper((8.07, 6.05))));
+    }
+
+    #[test]
+    fn the_neck_between_two_round_ends_is_their_shared_chord() {
+        assert_eq!(neck_width(100, 150, 250.0), 0.0);
+        assert_eq!(neck_width(100, 150, 50.0), 200.0);
+        assert_eq!(neck_width(100, 100, 120.0), 160.0);
     }
 
     #[test]
