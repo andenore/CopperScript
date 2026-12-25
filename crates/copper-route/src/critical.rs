@@ -2453,8 +2453,11 @@ fn finish_pair(
         }
     };
     // Left to the matching after routing: the bumps are only sized here, so a
-    // path they cannot bring within the limit is still searched past.
-    let late = crate::pair_tuning::late_tuning() && !arched;
+    // path they cannot bring within the limit is still searched past. That
+    // matching leaves nets with arched corners alone, so a pair with even one
+    // such member is tuned here.
+    let any_arched = corners.contains_key(&first.net) || corners.contains_key(&second.net);
+    let late = crate::pair_tuning::late_tuning() && !any_arched;
     let unbumped = late.then(|| (first_tracks.clone(), second_tracks.clone()));
     if let Some(max_skew) = max_skew {
         let amplitude = min_declared(first.tuning_amplitude_limit_nm, second.tuning_amplitude_limit_nm).unwrap_or(0);

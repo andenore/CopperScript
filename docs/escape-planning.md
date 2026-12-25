@@ -746,10 +746,12 @@ agree on more than the layer and the lane order:
   allows, or that with a pair of that layer moved back in exchange. The faults
   are pairs without a path at an end or with ends of the same lane order
   (these count double), pairs whose packages face each other but which leave
-  one of them by another side, and two pairs that cross on their layer. A
-  change is kept when it leaves fewer faults and every unit that had a path
-  still has one; at most 256 plans are tried. A plan without faults is left as
-  it is.
+  one of them by another side, two pairs that cross on their layer, and a path
+  led round its field (which counts half). The search goes on from the best plan so far, and also
+  from plans up to two crossings worse, because taking out one fault may first
+  add another. The plan with the fewest faults wins, and every unit that had a
+  path still has one; at most 1536 plans are tried. A plan without faults is
+  left as it is.
 
 The report gives per pair unit `joint` (`with`, `basis`, `target_nm`,
 `offset_nm`, `in_order`), per package `joint` (`pairs`, `in_order`,

@@ -1892,6 +1892,7 @@ fn route_ordinary_stage(
     on_progress: &mut Option<ProgressCallback<'_>>,
     finish: LateMatch<'_>,
 ) -> Result<(DetailedRoutingResult, DrcReport, DuplicatePadStitchResult)> {
+    let started = std::time::Instant::now();
     emit(on_progress, "ordinary_area", "started", Vec::new());
     // `_route_unified_compat`: failed signal nets get pad escapes
     // (`route_fanout`) in the seeded repair attempts.
@@ -1924,6 +1925,7 @@ fn route_ordinary_stage(
         pre_detailed,
         joined_from,
         global_route,
+        started,
         on_progress,
     )?;
     let failed: Vec<Value> = detailed.nets.iter().filter(|net| !net.connected).map(|net| text(&net.net)).collect();
@@ -1951,13 +1953,32 @@ fn route_ordinary_stage(
 
 /// The most further ordinary passes with unused exits freed.
 const ESCAPE_RELEASE_PASSES: usize = 2;
+/// The least part of the cost a kept pass must save, with as many nets open,
+/// for one more pass: 1 %.
+const ESCAPE_RELEASE_GAIN: f64 = 0.01;
+
+/// Whether a kept pass gained enough to try one more; `before` and `after`
+/// are (nets open, cost).
+fn worth_another_pass(before: (usize, f64), after: (usize, f64)) -> bool {
+    after.0 < before.0 || (after.0 == before.0 && before.1 - after.1 >= ESCAPE_RELEASE_GAIN * before.1)
+}
+
+/// What is left of the ordinary stage's time budget (none, or zero, is no
+/// limit) after `elapsed_s`; None when it is spent.
+fn remaining_budget(budget_s: Option<f64>, elapsed_s: f64) -> Option<Option<f64>> {
+    match budget_s.filter(|budget| *budget != 0.0) {
+        None => Some(None),
+        Some(budget) => (budget > elapsed_s).then_some(Some(budget - elapsed_s)),
+    }
+}
 
 /// Reserved exits (the copper of `pre_detailed` from `joined_from` on) are
 /// fixed while ordinary nets route, so an exit its own net leaves unused, or
 /// uses in part, still blocks every other net. Free that copper and route the
 /// ordinary nets again; a pass is kept only when it leaves fewer nets open,
 /// or as many with less length and fewer vias, than the pass before it with
-/// its unused exits already taken out.
+/// its unused exits already taken out. All passes share the time budget of
+/// the stage, which began at `started`.
 #[allow(clippy::too_many_arguments)]
 fn reroute_without_unused_escapes(
     detailed: &mut DetailedRoutingResult,
@@ -1967,6 +1988,7 @@ fn reroute_without_unused_escapes(
     pre_detailed: &PhysicalBoard,
     joined_from: (usize, usize),
     global_route: &GlobalRoutingResult,
+    started: std::time::Instant,
     on_progress: &mut Option<ProgressCallback<'_>>,
 ) -> Result<()> {
     let mut base = pre_detailed.clone();
@@ -1977,11 +1999,12 @@ fn reroute_without_unused_escapes(
         return Ok(());
     }
     // The saved router inputs stay those of the first pass.
-    let options = UnifiedRouterOptions { save_inputs_path: None, ..unified_options.clone() };
+    let mut options = UnifiedRouterOptions { save_inputs_path: None, ..unified_options.clone() };
+    let via_cost_nm = options.via_cost_mm * 1e6;
     let cost = |result: &DetailedRoutingResult| {
         let length: i64 = result.board.tracks.iter().map(crate::routing_metrics::track_length_nm).sum();
         let open = result.nets.iter().filter(|net| !net.connected).count();
-        (open, length as f64 + result.board.vias.len() as f64 * options.via_cost_mm * 1e6)
+        (open, length as f64 + result.board.vias.len() as f64 * via_cost_nm)
     };
     for pass in 1..=ESCAPE_RELEASE_PASSES {
         let Some(unused) = crate::loose_ends::unused_escapes(&detailed.board, &tracks, &vias)? else { break };
@@ -2000,6 +2023,12 @@ fn reroute_without_unused_escapes(
                 ("nets", Value::Array(unused.nets.iter().map(|net| text(net)).collect())),
             ],
         );
+        let Some(time_budget_s) = remaining_budget(unified_options.time_budget_s, started.elapsed().as_secs_f64())
+        else {
+            emit(on_progress, "unused_escapes", "no_time_left", vec![("pass", int(pass as i64))]);
+            break;
+        };
+        options.time_budget_s = time_budget_s;
         let mut board = base.clone();
         board.tracks.extend(tracks.iter().cloned());
         board.vias.extend(vias.iter().cloned());
@@ -2045,8 +2074,32 @@ fn reroute_without_unused_escapes(
             break;
         }
         *detailed = trial;
+        if !worth_another_pass(before, after) {
+            break;
+        }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod escape_release_tests {
+    use super::{remaining_budget, worth_another_pass};
+
+    #[test]
+    fn another_pass_needs_a_closed_net_or_one_per_cent() {
+        assert!(worth_another_pass((3, 100.0), (1, 120.0)), "a closed net counts whatever it costs");
+        assert!(worth_another_pass((2, 100.0), (2, 99.0)));
+        assert!(!worth_another_pass((2, 100.0), (2, 99.5)));
+        assert!(!worth_another_pass((0, 1040.464), (0, 1040.414)));
+    }
+
+    #[test]
+    fn the_passes_share_one_time_budget() {
+        assert_eq!(remaining_budget(Some(10.0), 4.0), Some(Some(6.0)));
+        assert_eq!(remaining_budget(Some(10.0), 10.0), None);
+        assert_eq!(remaining_budget(None, 1e6), Some(None));
+        assert_eq!(remaining_budget(Some(0.0), 1e6), Some(None), "zero is no limit, not a spent one");
+    }
 }
 
 /// `_unified_profile_review`: report final profile copper without calling

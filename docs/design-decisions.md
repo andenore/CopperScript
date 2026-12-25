@@ -1262,7 +1262,9 @@ After ordinary routing, `route-board` therefore frees the exit copper that
 connected ordinary nets do not need: vias and tracks whose net stays connected
 without them, and the part of a track past its last contact. Open, critical
 and plane nets keep their exits. When anything was freed, all ordinary nets
-are routed again on the freed board, at most twice. A new pass is kept only if
+are routed again on the freed board, at most twice: the second time only if
+the first left fewer nets open or lowered the cost below by at least 1 %. All
+passes share the ordinary stage's time budget. A new pass is kept only if
 it leaves fewer nets open, or as many with a lower cost (track length plus
 `via_cost_mm` per via) than the previous route with its unused exits already
 removed; otherwise the previous route, without them, stands. The

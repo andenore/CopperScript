@@ -213,7 +213,8 @@ pub(crate) fn match_after_routing(
     on_progress: &mut Option<ProgressCallback<'_>>,
 ) -> Result<()> {
     // Also the pairs whose bumps the critical stage could not size: the
-    // search here sees the real free space. Arched pairs are matched there.
+    // search here sees the real free space. Pairs with an arched member are
+    // matched there.
     let corners = crate::arc_corners::corner_policies(&detailed.board);
     let bumps: IndexSet<&str> = detailed
         .board

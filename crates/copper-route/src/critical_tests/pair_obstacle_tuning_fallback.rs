@@ -292,6 +292,22 @@ fn pairs_are_matched_after_all_routing() {
     assert_eq!(critical.match_tuning[0].get("status").and_then(copper_json::Value::as_str), Some("within_limit"));
 }
 
+/// The matching after routing leaves nets with arched corners alone, so a
+/// pair with one such member gets its bumps while it is routed.
+#[test]
+fn a_pair_with_one_arched_member_is_not_left_to_the_late_matching() {
+    for member in [0, 1] {
+        let mut scene = scene(false, false);
+        scene.board.net_routing_rules[member].corner_style = copper_pcb::board::CornerStyle::Arc;
+        assert_eq!(crate::arc_corners::corner_policies(&scene.board).len(), 1);
+        let _late = crate::pair_tuning::use_late_tuning(true);
+        let (result, routed) = run(&scene, true);
+        assert!(result.connected && result.tuned_length_nm > 0 && result.skew_nm <= 100_000, "{member}: {result:?}");
+        assert!(!result.assumptions.iter().any(|a| a.starts_with("pair skew is left")), "{member}: {result:?}");
+        assert_eq!(super::pair_vias::hard_errors(&routed), Vec::<String>::new());
+    }
+}
+
 /// Without room after routing the path stays as it was, reported over its limit.
 #[test]
 fn a_pair_without_room_after_routing_keeps_its_path() {
