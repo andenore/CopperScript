@@ -1349,6 +1349,9 @@ pub struct Continuation {
     pub return_vias: Vec<copper_pcb::board::Via>,
     pub active: bool,
     pub resumed: bool,
+    /// Whether a full spine step fits in front of the end port. A search whose
+    /// end has no such room comes close to its goal and rarely enters it.
+    pub end_open: bool,
     pub expanded_states: i64,
     pub legal_advances: i64,
     pub minimum_goal_distance_nm: f64,
@@ -2130,6 +2133,18 @@ pub fn paired_candidates(
             }
             continue;
         }
+        let end_open = can_depart(
+            &escaped_board,
+            &escaped_index,
+            &first_rule.net,
+            &second_rule.net,
+            end,
+            width,
+            offset,
+            clearance,
+            layer,
+            bounds.pitch_nm,
+        )?;
         stats.searches += 1;
         let mut continuation = Continuation {
             start: start.clone(),
@@ -2152,6 +2167,7 @@ pub fn paired_candidates(
             return_vias: Vec::new(),
             active: true,
             resumed: false,
+            end_open,
             expanded_states: 0,
             legal_advances: 0,
             minimum_goal_distance_nm: f64::INFINITY,
@@ -2230,8 +2246,10 @@ pub fn pair_search_attempts(stats: &PairSearchStats) -> Vec<PairSearchAttempt> {
 }
 
 /// `pair_search_resume.resume_pair_candidates`: continue measured viable
-/// frontiers under the original aggregate cap, closest observed approach
-/// first. No new portal or search slot is created.
+/// frontiers under the original aggregate cap: those with room in front of
+/// their end port first, then the closest observed approach. Distance alone
+/// spends the rest of the cap on a goal that is near but cannot be entered.
+/// No new portal or search slot is created.
 pub fn resume_pair_candidates(
     stats: &mut PairSearchStats,
     maximum_total_states: i64,
@@ -2245,10 +2263,10 @@ pub fn resume_pair_candidates(
         .filter(|&i| continuations[i].active && continuations[i].legal_advances != 0 && continuations[i].registered)
         .collect();
     eligible.sort_by(|&a, &b| {
-        continuations[a]
-            .minimum_goal_distance_nm
-            .partial_cmp(&continuations[b].minimum_goal_distance_nm)
-            .expect("distances")
+        let (a, b) = (&continuations[a], &continuations[b]);
+        (!a.end_open)
+            .cmp(&!b.end_open)
+            .then(a.minimum_goal_distance_nm.partial_cmp(&b.minimum_goal_distance_nm).expect("distances"))
     });
     let mut done = false;
     for i in eligible {

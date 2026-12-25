@@ -1888,6 +1888,18 @@ pub fn paired_via_candidates(
                 stats.reject_launch(&escaped_index, &launch)?;
                 continue;
             }
+            let end_open = can_depart(
+                &escaped,
+                &escaped_index,
+                &first.net,
+                &second.net,
+                end,
+                width,
+                offset,
+                clearance,
+                layer,
+                bounds.pitch_nm,
+            )?;
             stats.searches += 1;
             let via_pairs: Vec<(Via, Via)> = [&a.vias, &b.vias]
                 .iter()
@@ -1916,6 +1928,7 @@ pub fn paired_via_candidates(
                 return_vias: return_vias.clone(),
                 active: true,
                 resumed: false,
+                end_open,
                 expanded_states: 0,
                 legal_advances: 0,
                 minimum_goal_distance_nm: f64::INFINITY,

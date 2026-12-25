@@ -28,6 +28,16 @@ fn search_into(
     stats: &mut PairSearchStats,
     budget: i64,
 ) -> Option<crate::pair_search::SpineResult> {
+    search_toward(board, stats, budget, true)
+}
+
+/// `search_into` with the end port open to a full step, or not.
+fn search_toward(
+    board: &PhysicalBoard,
+    stats: &mut PairSearchStats,
+    budget: i64,
+    end_open: bool,
+) -> Option<crate::pair_search::SpineResult> {
     let (start, end) = (port(mm(5, 12), 0, 1), port(mm(35, 12), 4, -1));
     let search = SpineSearch::new("A", "B", &start, &end, 250_000, 225_000, 100_000, MM);
     let mut continuation = Continuation {
@@ -42,6 +52,7 @@ fn search_into(
         return_vias: Vec::new(),
         active: true,
         resumed: false,
+        end_open,
         expanded_states: 0,
         legal_advances: 0,
         minimum_goal_distance_nm: f64::INFINITY,
@@ -133,6 +144,22 @@ fn stable_frontier_priority_and_partial_candidate_rollback() {
     assert!(stats.searches == 2 && stats.expanded_states <= 1000);
     // A consumer rejecting either proposal has no committed board mutation.
     assert!(board == fixture() && board.tracks.is_empty() && board.vias.is_empty());
+}
+
+#[test]
+fn a_goal_without_room_in_front_of_it_waits_for_the_open_ones() {
+    let board = fixture();
+    let mut stats = PairSearchStats::default();
+    // The first search is the closer one, but its end port has no room.
+    for (budget, end_open) in [(3, false), (1, true)] {
+        stats.searches += 1;
+        search_toward(&board, &mut stats, budget, end_open);
+    }
+    let distance = |i: usize| stats.continuations[i].minimum_goal_distance_nm;
+    assert!(distance(0) < distance(1));
+    let candidates = resume(&mut stats, 1000);
+    // It is tried last, not dropped: the port may still be entered by a shorter step.
+    assert_eq!(candidates.iter().map(|c| c.search_index).collect::<Vec<_>>(), vec![2, 1]);
 }
 
 #[test]

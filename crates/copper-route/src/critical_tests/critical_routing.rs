@@ -454,6 +454,7 @@ fn joint_search_does_not_invent_copper_behind_a_tapered_port() {
         return_vias: Vec::new(),
         active: true,
         resumed: false,
+        end_open: true,
         expanded_states: 0,
         legal_advances: 0,
         minimum_goal_distance_nm: f64::INFINITY,

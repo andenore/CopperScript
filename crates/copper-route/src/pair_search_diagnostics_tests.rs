@@ -27,6 +27,7 @@ fn continuation(board: PhysicalBoard, end: Point) -> Continuation {
         return_vias: Vec::new(),
         active: true,
         resumed: false,
+        end_open: true,
         expanded_states: 0,
         legal_advances: 0,
         minimum_goal_distance_nm: f64::INFINITY,
