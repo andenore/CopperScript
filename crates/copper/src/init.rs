@@ -2,6 +2,8 @@
 //! checks offline as written. It has a `copper.mod` with no dependencies, a
 //! `board.copper` with a small supplied and decoupled circuit on the built-in
 //! `tiny` library, and a `.gitignore` for the package cache and build output.
+//! `AGENTS.md` sends coding agents to `copper agent-guide`, and `CLAUDE.md`
+//! loads it in Claude Code; either is left alone where it exists.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -87,6 +89,20 @@ fn source(board: &str) -> String {
 const GITIGNORE: &str =
     "# The package cache (`copper check --locked` refills it) and build output.\n.copper-cache/\nbuild/\n";
 
+/// Files the project's owner writes too: an existing one is kept, also with `--force`.
+const AGENT_FILES: [(&str, &str); 2] = [
+    (
+        "AGENTS.md",
+        "# Agent guidance\n\
+         \n\
+         Start with `copper agent-guide`; it names the topic for each stage. Follow\n\
+         `planning` and `layout` before routing, `diagnosis` when a run fails or gets\n\
+         worse, and `release` before ordering. Record decisions, with reason and source,\n\
+         in README.md.\n",
+    ),
+    ("CLAUDE.md", "@AGENTS.md\n"),
+];
+
 pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let usage_error = |err: &mut dyn Write, message: &str| {
         let _ = writeln!(err, "{USAGE}\ncopper init: error: {message}");
@@ -97,7 +113,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Err(message) => return usage_error(err, &message),
     };
     if parsed.help() {
-        let _ = writeln!(out, "{USAGE}\n\ncreate a new project: copper.mod, board.copper and .gitignore");
+        let _ = writeln!(
+            out,
+            "{USAGE}\n\ncreate a new project: copper.mod, board.copper, .gitignore and agent instructions"
+        );
         help::options(out, "init");
         return 0;
     }
@@ -140,8 +159,21 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             return 2;
         }
     }
+    let mut created: Vec<&str> = files.iter().map(|(name, _)| *name).collect();
+    for (name, text) in AGENT_FILES {
+        let path = directory.join(name);
+        // `symlink_metadata`: a dangling link is the owner's too.
+        if path.symlink_metadata().is_ok() {
+            continue;
+        }
+        if let Err(failure) = std::fs::write(&path, text) {
+            let _ = writeln!(err, "copper init: error: cannot write {}: {failure}", display(&path));
+            return 2;
+        }
+        created.push(name);
+    }
     let board_path = display(&directory.join("board.copper"));
-    let _ = writeln!(out, "Created {board} in {}: copper.mod, board.copper, .gitignore", display(&directory));
+    let _ = writeln!(out, "Created {board} in {}: {}", display(&directory), created.join(", "));
     let _ = writeln!(out, "Next: copper check {board_path}");
     let _ =
         writeln!(out, "      copper plan-layout {board_path} --allow-proxy-footprints -o build/placement.kicad_pcb");
@@ -186,7 +218,14 @@ mod tests {
         let (code, _, err) = call(&[&path]);
         assert_eq!(code, 2);
         assert!(err.contains("pass --force"), "{err}");
-        assert_eq!(call(&[&path, "--force", "--name", "other"]).0, 0);
+        assert!(out.contains("AGENTS.md, CLAUDE.md"), "{out}");
+        let agents = directory.join("AGENTS.md");
+        assert!(std::fs::read_to_string(&agents).unwrap().contains("copper agent-guide"));
+        std::fs::write(&agents, "mine").unwrap();
+        let (code, out, _) = call(&[&path, "--force", "--name", "other"]);
+        assert_eq!(code, 0);
+        assert!(!out.contains("AGENTS.md"), "{out}");
+        assert_eq!(std::fs::read_to_string(&agents).unwrap(), "mine", "the owner's file is kept");
         let source = std::fs::read_to_string(directory.join("board.copper")).unwrap();
         assert!(source.contains("board Other {"), "{source}");
         let _ = std::fs::remove_dir_all(directory.parent().unwrap());

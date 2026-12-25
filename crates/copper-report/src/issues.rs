@@ -2382,6 +2382,7 @@ pub fn render_issues(document: &IssuesDocument) -> Py<String> {
         );
     }
     lines.push("View one: copper view RUN --issue ID".to_owned());
+    lines.push("What to change: copper agent-guide diagnosis".to_owned());
     Ok(lines.join("\n"))
 }
 

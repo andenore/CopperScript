@@ -23,7 +23,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "init",
         group: Group::Start,
-        summary: "create a new project: copper.mod, board.copper and .gitignore",
+        summary: "create a new project: copper.mod, board.copper, .gitignore and agent instructions",
         options: &[
             Opt { flag: "--name NAME", help: "board name in the generated source (default: the directory name)" },
             Opt { flag: "--force", help: "overwrite existing files" },

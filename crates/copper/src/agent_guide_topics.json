@@ -51,6 +51,8 @@
     ],
     "guidance": [
      "Read the project's specification, agent instructions, README and build targets. Preserve its board configuration, dependency pins, macros and evidence.",
+     "Pick the topic for the stage the project is in, also when joining it midway: planning (parts, stackup, widths and limits not settled), layout (placement, pins, escapes, supplies, RF), iteration (tools for reading a run), diagnosis (what a failure means and what to change), release (routing is clean, before ordering). If an earlier stage was skipped, check its decisions first: late failures often come from there.",
+     "Decide yourself what is reversible, inside the source's limits and backed by a data sheet, standard, maker rule or reference design: placement, layers, routing order, widths for a given impedance, supply shapes, unsourced limits. Record the choice, reason and source in the project. Ask the owner, with a recommendation, before changing function or parts, cost (layers, process), connector positions or size, pins or polarity that firmware or a cable sees, or a sourced limit. Mark guesses as guesses.",
      "Use the active compiler's guide and command --help. Get only the topic needed; the guide is bundled with this CLI and does not inspect or modify the project.",
      "Find reusable definitions in the project's declared dependencies. CopperLib is one library provider; other repositories use the same interface.",
      "Inspect selected interfaces, requirements, source notes and dependencies. Follow omissions and inherited/imported contracts before integrating a definition.",
@@ -61,6 +63,99 @@
     "title": "Start here"
    },
    "name": "start"
+  },
+  {
+   "content": {
+    "commands": [
+     [
+      "copper",
+      "library",
+      "search",
+      "QUERY",
+      "--project",
+      ".",
+      "--limit",
+      "3"
+     ],
+     [
+      "copper",
+      "si-check",
+      "BOARD",
+      "--locked",
+      "--offline"
+     ],
+     [
+      "copper",
+      "si-check",
+      "BOARD",
+      "--layers",
+      "COUNT",
+      "--json"
+     ]
+    ],
+    "guidance": [
+     "Scale the work to the board: a simple two-layer board needs items 2, 4 and 5 in brief. Collect the owner's decisions in one sitting: interfaces needed now, fixed connectors, size and height, maker and layer cost, exchangeable pins and polarities, hard limits, assembly density, and what must pass before ordering. Leave out interfaces nobody needs yet; they take the space of those that matter.",
+     "References first: for each ball grid, RF part, fast connector and regulator, get the maker's reference design and, if possible, a working open board. Record layer roles, vias, widths, package distance, bus layers, capacitor positions, supply shapes and matching parts. Prefer the exact part and mode; note differences. If none exists, say so and use the maker's layout notes. Two references that agree outweigh a rule of thumb.",
+     "Channel arithmetic for a ball grid with through vias: keep-out radius = max(via pad/2 + clearance, drill/2 + hole clearance); free width between vias = pitch - 2 x radius. n tracks need n x width + (n-1) x gap. Example, 0.45/0.20 mm via, 0.09 mm clearance, 0.2 mm hole clearance: 0.17 mm free at 0.8 mm pitch (one 0.14 mm track), 0.37 mm at 1.0 mm (two). A coupled pair that does not fit must split through the field and join outside it.",
+     "Signal layers, first estimate: 0.6 x balls / (4 x (balls per side - 1) x tracks per channel), for the hardest package. The side facing the bus fills first, so also count bus tracks against channels on that side. Add layers when the count fails on that side and pins or rotation cannot help. Compare the result with the references; if they use more layers, assume they had a reason.",
+     "Stackup: use the maker's named build, with its real dielectric heights. Put a solid ground next to every fast signal layer, keep a supply area off fast lines as their only reference, and write a role for each layer. Smaller vias or tracks can save layers but cost process options; compare both prices.",
+     "Widths: get each impedance target from its standard or data sheet and the width from the maker's calculator, per layer. A narrower track, a higher dielectric or a wider pair gap raises impedance; solder mask and nearby ground pour lower it on outer layers. copper si-check screens before routing with a closed form that leaves out mask and pour, so judge outer lines near the limit on final copper. Set widths before the first route: changing them later means a new route.",
+     "Limits: write for each net group the limit, value, source and whether a chip can correct it. Turn time into length: about 6 ps/mm on outer and 7 ps/mm on inner FR-4 layers. Separate skew inside a pair (tight, mode conversion) from skew between lanes (often loose, set by the receiver's timing or its adjustable delay). A limit without a source is a preference: widen it when it costs routes. A sourced limit stays.",
+     "Freedom to look up in the data sheets: receiver polarity correction, lane or pair swap, adjustable input delay, exchangeable bank pins, balun or transformer sides. Each can remove a crossing without a layer.",
+     "Rules to declare: a pair rule for every pair on every segment, also between connector and series parts; max_vias enough for a layer change at both ends (usually 2 per member, more where a connector doubles its lands); return vias at reference changes; topology = \"tree\" for a net with more than two pads that must be routed as one; priority highest for the lines with fewest ways out."
+    ],
+    "title": "Decide what the board needs before layout"
+   },
+   "name": "planning"
+  },
+  {
+   "content": {
+    "commands": [
+     [
+      "copper",
+      "route-board",
+      "BOARD",
+      "--progress",
+      "--stop-after",
+      "placement",
+      "--checkpoint-dir",
+      "CK"
+     ],
+     [
+      "copper",
+      "state",
+      "escape",
+      "CK/placement.state.json"
+     ],
+     [
+      "copper",
+      "query",
+      "BOARD",
+      "pins",
+      "U1"
+     ],
+     [
+      "copper",
+      "view",
+      "RUN_DIR",
+      "--component",
+      "U1"
+     ]
+    ],
+    "guidance": [
+     "Order of work: fixed connectors, then ball grids and the fast or RF chain in signal order, their capacitors, regulators, and last slow parts, which go outside the fast chain. Draw supply and ground copper before signals are routed.",
+     "Turn each package so its bus faces the other end. Leave room between two ball grids for layer changes and pair spreading; take the distance from the references (often 5 mm or more). More distance alone does not fix crossed pins or a lack of layers.",
+     "Decoupling: smallest value nearest its ball, with short connections to supply and ground vias; larger values further out. Copy the reference's pattern. Back-side parts must not cover the via sites of signal pairs. A capacitor far from its ball is a fault even when connected.",
+     "RF: keep the reference's parts, order, distances and orientation, with one unbroken ground below, no foreign via or track in front of the RF pins, and no layer change without a reason. A changed width, stackup or distance changes the match, so record it and flag it for RF review.",
+     "Regulators: input capacitor loop smallest, switch node small and away from sensitive lines, feedback taken at the load side. Place each as one block beside the copper it feeds.",
+     "Supply copper: list current, source and loads. An area must cover its loads, reach its source, and not cut another supply or a fast line's ground. First sizing for 35 um copper and 10 C rise: about 1 A per 0.3 mm of outer width, half that on inner layers, 0.5 A per 0.2-0.3 mm via. For low voltages voltage drop decides instead: about 0.5 mohm per square. These are starting values, not thermal proof.",
+     "Pins and escape: save a placement and read copper state escape before a full route, with the lattice options the build uses. Look for pairs without a path at an end, pairs that cross on a layer, members in opposite order at the two ends, exits on a side facing away, and long detours. Try in this order: a layer the rules allow, another pin or polarity the parts permit, package rotation, moving back-side parts, more distance, more layers. Choose pins from the plan's result, not from schematic order. Change firmware pin files in the same step.",
+     "When a group works, fix its positions in source with the reason. A small move under a ball grid can change the whole escape plan. Hold only what has a reason; positions held just to compare runs should be marked so.",
+     "Good enough to route fully: placement legal, every capacitor near its pin, a clean or explained escape plan, every supply with a drawn path from source to loads, si-check without unexplained failures. A clean plan does not guarantee a route, but a faulty one rarely repairs itself."
+    ],
+    "title": "Place parts, choose pins and draw supplies"
+   },
+   "name": "layout"
   },
   {
    "content": {
@@ -291,6 +386,7 @@
      ]
     ],
     "guidance": [
+     "This topic covers the tools. For what a failure usually means and what to change, read topic diagnosis.",
      "Start every failed run with copper issues RUN: findings grouped by cause, each with an id, nets, layers and a mm window. Read copper issues RUN --issue ID --json for bounded solver details, search stop reasons, unresolved pad accesses and rejected-trial provenance. Rejected candidates are not retained-board DRC findings. Fix root causes first. Advisory X ids come from the placed board's escape model: nets between two parts that cross on one layer, or inner pins of a pad field with too few ring gaps. M ids (stage emi) are EMI screening estimates from the report's emi section, not EMC qualification; copper emi-check BOARD --run RUN --write adds the section to an older run. Filter with --stage, --net or --code.",
      "Look at one issue with copper view RUN --issue ID (add --filled to select saved native zone fills). Read the printed legend first; open the SVG when geometry matters. Saved fills are translucent; unfilled zones are dashed outlines. The viewer does not refill or show rule-area keepouts. Use --net, --pad, --component or --window x0,y0,x1,y1 for anything else.",
      "For a blocked package exit, overlay the manufacturer layout: copper view RUN --issue R1 --reference REF.kicad_pcb --align OURS:THEIRS. The legend states matched pads and fit RMS; an overlay is a comparison aid, not proof that the reference applies.",
@@ -303,6 +399,114 @@
     "title": "Iterate on routing and placement failures"
    },
    "name": "iteration"
+  },
+  {
+   "content": {
+    "commands": [
+     [
+      "copper",
+      "issues",
+      "RUN_DIR",
+      "--issue",
+      "ID",
+      "--json"
+     ],
+     [
+      "copper",
+      "view",
+      "RUN_DIR",
+      "--issue",
+      "ID"
+     ],
+     [
+      "copper",
+      "replay-critical",
+      "CK/critical-inputs.state.json",
+      "--only",
+      "NET",
+      "--pair-states",
+      "60000"
+     ],
+     [
+      "copper",
+      "si-check",
+      "BOARD",
+      "--run",
+      "CK",
+      "--json"
+     ],
+     [
+      "copper",
+      "route-board",
+      "BOARD",
+      "--progress",
+      "--reuse-placement",
+      "CK/placement.state.json"
+     ]
+    ],
+    "guidance": [
+     "Read copper issues RUN first. Fix in this order: missing fast or RF links, missing supply links, other missing links, clearance errors, skew and length, impedance, dangling ends. Later items often vanish with earlier ones. Advisory X, W and M items rarely reach zero; use them to explain a failure, not as a list to clear.",
+     "Out of budget (states at the limit, bound_exhausted, time limit): not proof that no route exists. Replay only that net with replay-critical and more --pair-states. If it then connects, raise the budget for the build. If it fails with many times the states, treat it as blocked. An exhausted frontier with states left means geometry blocks it: find the blocker with issues --issue ID --json and view.",
+     "The net routes alone but not on the full board: order or space. Give it higher priority, move the blocking net to another layer, or hold space for it. If priority only moves the failure to another net, the channel is full: change pins, layers or placement.",
+     "Many failures on one side of a package: escape capacity, not search. Count tracks against channels there and return to topic layout. Members in opposite order: use permitted polarity or pin swaps, or allow vias for both members to change order. No legal transition: look for pads, back-side parts, keepouts or reserved vias at that spot.",
+     "Supply or ground pads open: check that the area reaches the pad and its source, that another area does not cut it, that a via fits, and that the regulator sits on its copper. Isolated thermal spokes: narrower thermal gap or spokes, within the maker's minimum.",
+     "Skew or length over its limit: check first that the limit has a source, then that tuning is allowed (tuning_amplitude_limit) and has space. Matching belongs after routing. If the difference arises inside the ball fields, other pins or exits beat long serpentines.",
+     "Impedance off target: compare the closed form with si-check --run on final copper, and see where the length lies. Short necks at pads are normally acceptable; a whole line is not. Change the width per layer, then route again. Clearance errors between pads of one part: compare with the maker's limit and declare pad_clearance with a reason, never a looser board-wide rule.",
+     "A result got worse after a change: check that placement stayed the same before blaming the change; a fresh placement can move the result more than the change did. Compare on one saved placement, one change at a time, and keep a table of change, open links, violations, vias, length and time. Keep the better run's inputs and command.",
+     "Test an explanation before building on it: predict what a small replay will show, then run it. State what is measured and what is assumed. After about three runs without progress, stop varying and compare layers, pins, distances and vias with the reference again. If inputs are sound and a small case still fails, report a solver fault with that case instead of bending the board around it.",
+     "Accept a trade when it closes a link without breaking a sourced limit: a longer route within its budget, one more via with a return via, a wider unsourced limit. Do not accept shorter clearance than the maker allows, a cut reference under a fast line, or a passing check gained by removing a rule."
+    ],
+    "title": "What a failure means and what to change"
+   },
+   "name": "diagnosis"
+  },
+  {
+   "content": {
+    "commands": [
+     [
+      "copper",
+      "si-check",
+      "BOARD",
+      "--run",
+      "CK",
+      "--solder-mask",
+      "COPPER_MM,LAMINATE_MM,ER",
+      "--json"
+     ],
+     [
+      "copper",
+      "emi-check",
+      "BOARD",
+      "--run",
+      "RUN_DIR"
+     ],
+     [
+      "copper",
+      "issues",
+      "RUN_DIR",
+      "--limit",
+      "0"
+     ],
+     [
+      "copper",
+      "export-manufacturing",
+      "--help"
+     ]
+    ],
+    "guidance": [
+     "Start from a fresh build with the recorded command, options, compiler version and locked inputs. No open links, no violations, no unexplained blocked or failed requirement. Any later change to the board makes this evidence old.",
+     "List every relaxation with its reason: spacing, skew, length, polarity, tight part spacing, accepted EMI findings. The owner accepts those that affect function, cost or reliability.",
+     "Impedance: si-check --run on the final copper with the maker's solder mask values, for every controlled line; explain each length outside tolerance. The maker confirms stackup and widths with their own calculator.",
+     "Read emi-check for return-path breaks, switching loops and mode conversion, and fix those on fast lines and regulators. These are screening estimates.",
+     "Compare RF, regulator and ball-grid areas with the references once more, layer by layer. A person with RF experience should review matching and any difference.",
+     "Run a second, independent rule checker on the exported board. Inspect the plotted layers for mask strips, drill sizes, silkscreen on pads and isolation gaps.",
+     "Ask the maker about minimum gaps, mask strips, via and layer build, and the assembler about part spacing, stencil, back-side parts and hand-fitted parts. Check stock and end-of-life status again.",
+     "README, pin files, firmware assumptions, order files and build command must describe this board. Write down what was not checked and the first tests for the prototype: supplies in order and unloaded, clocks, each interface, then RF.",
+     "ERC, legal geometry and a clean rule check do not prove electrical, thermal, RF or EMC behaviour. Feed prototype results back into the project's limits and into the libraries."
+    ],
+    "title": "Check a routed board before ordering"
+   },
+   "name": "release"
   },
   {
    "content": {

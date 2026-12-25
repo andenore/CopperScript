@@ -19,6 +19,7 @@ The installed CLI guide is the common workflow bootstrap across repositories.
 | Plan closure of the measured Rust CopperProbe routing failures | [Rust placement and routing closure plan](rust-routing-closure-plan.md), subordinate to [routing](routing.md) and the escape plan |
 | Change routing or native repair | [Filled-copper feedback](filled-copper-feedback.md); follow linked specialized references only as needed |
 | Plan or implement joint escape planning (side, layer, order per package) | [Escape planning plan](escape-planning-plan.md); implemented contract: [escape planning](escape-planning.md); why ball grids still fail and the direction from here: [BGA escape review](bga-escape-review.md) |
+| Plan, lay out or finish a dense board | `copper agent-guide` (`planning`, `layout`, `diagnosis`, `release`); [checklist](new-board-checklist.md) |
 | Investigate blocked package exits | [Required reference-layout comparison](component-integration-guidelines.md#package-escape-faults-reference-comparison-is-required) |
 | Profile or compare routing | [Routing performance](routing-performance.md) |
 | Build, install or test `copper` | [Rust workspace](../crates/README.md) |

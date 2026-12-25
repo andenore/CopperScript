@@ -178,4 +178,16 @@ mod tests {
             assert_eq!(json.get("topic").and_then(Value::as_str), Some(name.as_str()));
         }
     }
+
+    /// The start topic names the topic of every project stage, so a project
+    /// joined midway finds its advice.
+    #[test]
+    fn start_leads_to_each_stage() {
+        let topics = topics();
+        let start = render(&guide(&topics, "start").unwrap(), false);
+        for stage in ["planning", "layout", "iteration", "diagnosis", "release"] {
+            assert!(start.contains(&format!("{stage} (")), "{stage}");
+            assert!(guide(&topics, stage).is_some(), "{stage}");
+        }
+    }
 }
