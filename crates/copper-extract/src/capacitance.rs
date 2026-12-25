@@ -40,6 +40,16 @@ pub struct Slab {
     pub er: f64,
 }
 
+/// A rectangle of dielectric that takes the place of the slabs where it lies (a coating that follows the copper).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Patch {
+    pub x0: f64,
+    pub x1: f64,
+    pub z0: f64,
+    pub z1: f64,
+    pub er: f64,
+}
+
 /// A conductor's cross-section: the rectangle `[x0, x1] x [z0, z1]` (metres, `z0 == z1` for zero thickness) of
 /// conductor `group`. Rectangles of one group are one conductor.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,6 +109,7 @@ impl Default for SectionMesh {
 pub struct Section {
     pub conductors: Vec<Rect>,
     pub slabs: Vec<Slab>,
+    pub patches: Vec<Patch>,
     /// The box `[x0, z0, x1, z1]`, metres; copper outside it is cut off.
     pub bounds: [f64; 4],
     /// The left and right walls.
@@ -238,14 +249,21 @@ impl Section {
             zs.push((s.bottom, h));
             zs.push((s.top, h));
         }
+        for p in &self.patches {
+            xs.extend([(p.x0, fine), (p.x1, fine)]);
+            zs.extend([(p.z0, fine_z), (p.z1, fine_z)]);
+        }
         Grid {
             x: graded(x0, x1, &xs, m.growth, (x1 - x0) * m.coarse_fraction),
             z: graded(z0, z1, &zs, m.growth, (z1 - z0) * m.coarse_fraction),
         }
     }
 
-    /// Relative permittivity at height `z`.
-    fn er(&self, z: f64) -> f64 {
+    /// Relative permittivity at `(x, z)`.
+    fn er(&self, x: f64, z: f64) -> f64 {
+        if let Some(patch) = self.patches.iter().find(|p| x > p.x0 && x < p.x1 && z > p.z0 && z < p.z1) {
+            return patch.er;
+        }
         self.slabs.iter().find(|s| z > s.bottom && z < s.top).map_or(1.0, |s| s.er)
     }
 
@@ -309,19 +327,23 @@ impl Section {
             }
         };
         // Cell permittivities (cells between lines i, i+1 and j, j+1).
-        let cell_eps: Vec<f64> =
-            (0..nz.saturating_sub(1)).map(|j| self.er(0.5 * (grid.z[j] + grid.z[j + 1])) * EPSILON_0).collect();
+        let middle = |lines: &[f64], k: usize| 0.5 * (lines[k] + lines[k + 1]);
+        let cells: Vec<f64> = (0..nx.saturating_sub(1))
+            .flat_map(|i| (0..nz.saturating_sub(1)).map(move |j| (i, j)))
+            .map(|(i, j)| self.er(middle(&grid.x, i), middle(&grid.z, j)) * EPSILON_0)
+            .collect();
+        let cell_eps = |i: usize, j: usize| cells[i * (nz - 1) + j];
         let dx: Vec<f64> = grid.x.windows(2).map(|w| w[1] - w[0]).collect();
         let dz: Vec<f64> = grid.z.windows(2).map(|w| w[1] - w[0]).collect();
         // Edge conductances: horizontal edge (i,j)-(i+1,j), vertical edge (i,j)-(i,j+1).
         let gh = |i: usize, j: usize| -> f64 {
-            let below = if j > 0 { cell_eps[j - 1] * dz[j - 1] / 2.0 } else { 0.0 };
-            let above = if j + 1 < nz { cell_eps[j] * dz[j] / 2.0 } else { 0.0 };
+            let below = if j > 0 { cell_eps(i, j - 1) * dz[j - 1] / 2.0 } else { 0.0 };
+            let above = if j + 1 < nz { cell_eps(i, j) * dz[j] / 2.0 } else { 0.0 };
             (below + above) / dx[i]
         };
         let gv = |i: usize, j: usize| -> f64 {
-            let left = if i > 0 { cell_eps[j] * dx[i - 1] / 2.0 } else { 0.0 };
-            let right = if i + 1 < nx { cell_eps[j] * dx[i] / 2.0 } else { 0.0 };
+            let left = if i > 0 { cell_eps(i - 1, j) * dx[i - 1] / 2.0 } else { 0.0 };
+            let right = if i + 1 < nx { cell_eps(i, j) * dx[i] / 2.0 } else { 0.0 };
             (left + right) / dz[j]
         };
         // Number the free nodes across the shorter dimension first.
@@ -469,7 +491,7 @@ impl Section {
     /// The same section with every dielectric replaced by vacuum (for the inductance of TEM lines,
     /// `L = mu_0 epsilon_0 C_0^-1`).
     pub fn in_vacuum(&self) -> Section {
-        Section { slabs: Vec::new(), ..self.clone() }
+        Section { slabs: Vec::new(), patches: Vec::new(), ..self.clone() }
     }
 
     /// The number of grid lines `(x, z)` the solve uses (for tests and timing).

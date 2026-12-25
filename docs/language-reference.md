@@ -2787,6 +2787,22 @@ fabricator's calculator or a field solver and record it in
   closed-form screening estimate: it ignores solder mask, roughness, weave,
   etch profile, pads and tracks of other nets beside the trace and frequency,
   and is neither the fabricator's impedance control nor RF qualification.
+- **Impedance of the routed lines (`si-check BOARD --run RUN`).** Instead of the
+  screening before routing, cuts every net and pair with an impedance target
+  across every 0.25 mm of its final copper and solves each distinct
+  cross-section with the 2D field solver of `copper-extract`: ground pours
+  beside the line, partial or missing planes, the partner's real gap and
+  breakout necks are in it. The rules are read from `BOARD`, the copper from
+  the run. It prints per line the length outside the tolerance and its longest
+  connected stretch, the impedance per layer, the length without its pair, the
+  length whose nearest plane is missing under the track, and the distance from
+  each via to the nearest via of the return net. `--solder-mask
+  COPPER,LAMINATE,ER` (such as `0.015,0.03,3.8`) adds solder mask over the outer
+  layers; it lowers a line over a thin dielectric by about 7 %, so give it when
+  the board has one. `--json` writes `copperscript-routed-impedance/v0.1` with
+  every station. All other copper counts as ground; pads, via barrels, etch
+  profile, roughness and dispersion are not modelled. It is screening evidence
+  and changes no requirement verdict.
 - **Layer groups (`SI-LAYER-GROUP`, `SI-LAYER-GROUP-SPLIT`).** Before
   routing, members of one `layer_group` that allow different layer sets (or
   a group with a single member) are warned about. After routing,

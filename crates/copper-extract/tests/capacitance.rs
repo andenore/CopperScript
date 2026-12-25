@@ -32,6 +32,7 @@ fn microstrip(w: f64, h: f64, er: f64, slab_top: f64, half: f64, top: f64) -> Se
     Section {
         conductors: vec![strip(-w / 2.0, w / 2.0, h, 0), Rect { x0: -half, x1: half, z0: 0.0, z1: 0.0, group: 1 }],
         slabs: vec![Slab { bottom: 0.0, top: slab_top, er }],
+        patches: Vec::new(),
         bounds: [-half, 0.0, half, top],
         sides: Wall::Grounded,
         ends: Wall::Grounded,
@@ -45,6 +46,7 @@ fn parallel_plates_in_layered_dielectric_are_exact() {
     let section = Section {
         conductors: vec![strip(0.0, w, t1 + t2, 0), strip(0.0, w, 0.0, 1)],
         slabs: vec![Slab { bottom: 0.0, top: t2, er: er2 }, Slab { bottom: t2, top: t1 + t2, er: er1 }],
+        patches: Vec::new(),
         bounds: [0.0, 0.0, w, t1 + t2],
         sides: Wall::Open,
         ends: Wall::Open,
@@ -102,6 +104,7 @@ fn edge_coupled_strips_between_planes_match_cohn() {
                 Rect { x0: -half, x1: half, z0: b, z1: b, group: 2 },
             ],
             slabs: vec![Slab { bottom: 0.0, top: b, er: 4.3 }],
+            patches: Vec::new(),
             bounds: [-half, 0.0, half, b],
             sides: Wall::Grounded,
             ends: Wall::Grounded,
@@ -132,6 +135,7 @@ fn coplanar_strips_match_the_conformal_map() {
         let section = Section {
             conductors: vec![strip(-s / 2.0 - w, -s / 2.0, 0.0, 0), strip(s / 2.0, s / 2.0 + w, 0.0, 1)],
             slabs: vec![],
+            patches: Vec::new(),
             bounds: [-half, -half, half, half],
             sides: Wall::Grounded,
             ends: Wall::Grounded,
@@ -187,6 +191,7 @@ fn errors_with(mesh: SectionMesh) -> (f64, f64) {
                 Rect { x0: -half, x1: half, z0: b, z1: b, group: 2 },
             ],
             slabs: vec![Slab { bottom: 0.0, top: b, er: 4.3 }],
+            patches: Vec::new(),
             bounds: [-half, 0.0, half, b],
             sides: Wall::Grounded,
             ends: Wall::Grounded,

@@ -427,6 +427,7 @@ impl Context<'_> {
         Section {
             conductors,
             slabs: self.slabs.to_vec(),
+            patches: Vec::new(),
             bounds: [-reach, self.bottom - self.options.air_m, reach, self.top + self.options.air_m],
             sides: Wall::Grounded,
             ends: Wall::Grounded,

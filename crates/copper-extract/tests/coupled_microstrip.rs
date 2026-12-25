@@ -99,6 +99,7 @@ fn modes(pair: &Pair) -> (f64, f64, f64, f64) {
             strip(-half, half, 0.0, 2),
         ],
         slabs: vec![Slab { bottom: 0.0, top: h, er: pair.er }],
+        patches: Vec::new(),
         bounds: [-half, 0.0, half, 40.0 * h],
         sides: Wall::Grounded,
         ends: Wall::Grounded,

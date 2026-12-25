@@ -12,6 +12,7 @@ pub mod fullwave;
 pub mod hotloop;
 pub mod layout;
 pub mod linalg;
+pub mod line_impedance;
 pub mod mesh;
 pub mod network;
 pub mod parasitics;

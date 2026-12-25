@@ -54,6 +54,7 @@ older versions, as `copperscript-assembly-lock` does.
 | `copperscript-routing-acceptance/v0.1` | `copper-route` | `copper-route/src/routing_acceptance.rs` |
 | `copperscript-routing-quality/v0.1` | `copper-route` | `copper-route/src/routing_metrics.rs` |
 | `copperscript-emi-check/v0.1` | `copper-drc` | `copper-drc/src/emi.rs` |
+| `copperscript-routed-impedance/v0.1` | `copperscript` | `copper/src/si_check.rs` |
 | `copperscript-si-check/v0.1` | `copper-drc` | `copper-drc/src/signal_integrity.rs` |
 | `copperscript-sim/v1` | `copper-simulate` | Frozen; every field in [the results schema](sim-results-schema.md), pinned by `copper-simulate/tests/results_schema.rs` (`results_schema.shape`). `copper-simulate/src/results.rs` (the document), `noise.rs` (`noise`), `stability.rs` (`pole_zero`), `variation.rs` (`variation`), `spice.rs` (the model text of a vendor model) |
 | `copperscript-signoff/v0.1` | `copper-route` | `copper-route/src/drc_report.rs` |

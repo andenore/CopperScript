@@ -139,6 +139,7 @@ dependencies = [
  "copper-lang",
  "copper-pcb",
  "copper-physical",
+ "copper-units",
  "ems",
  "indexmap",
 ]

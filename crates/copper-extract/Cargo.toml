@@ -17,6 +17,7 @@ copper-fullwave.workspace = true
 copper-json.workspace = true
 copper-pcb.workspace = true
 copper-physical.workspace = true
+copper-units.workspace = true
 indexmap.workspace = true
 
 [lints]

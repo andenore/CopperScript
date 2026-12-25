@@ -666,7 +666,18 @@ pub const COMMANDS: &[Command] = &[
                 flag: "--allow-proxy-footprints",
                 help: "use generated inspection-only proxy footprints instead of resolving real ones",
             },
-            Opt { flag: "--json", help: "emit deterministic JSON (schema copperscript-si-check/v0.1)" },
+            Opt {
+                flag: "--run RUN",
+                help: "instead of the screening before routing, solve the impedance of the routed lines of a route-board run on their final copper: a final-board.state.json file, or a directory holding it (also in checkpoint/)",
+            },
+            Opt {
+                flag: "--solder-mask COPPER,LAMINATE,ER",
+                help: "with --run, solder mask over the outer layers: thickness over copper and over laminate in mm, and permittivity, such as 0.015,0.03,3.8 (default: none)",
+            },
+            Opt {
+                flag: "--json",
+                help: "emit deterministic JSON (schema copperscript-si-check/v0.1; with --run copperscript-routed-impedance/v0.1)",
+            },
         ],
         actions: &[],
     },

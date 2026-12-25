@@ -127,6 +127,7 @@ fn middle(options: &ParasiticOptions) -> Section {
             Slab { bottom: -2.0 * t - 1.26 * mm, top: -2.0 * t - 0.2 * mm, er: 4.6 },
             Slab { bottom: -3.0 * t - 1.46 * mm, top: -3.0 * t - 1.26 * mm, er: 4.3 },
         ],
+        patches: Vec::new(),
         bounds: [-reach, bottom - options.air_m, reach, options.air_m],
         sides: Wall::Grounded,
         ends: Wall::Grounded,
