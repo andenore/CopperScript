@@ -202,6 +202,8 @@ fn routed(source: &PhysicalBoard, run: &str, mask: Option<Mask>) -> Result<(Vec<
             m.er
         ))
     )];
+    let pads = copper_drc::signal_integrity::pad_discontinuities(&board);
+    text.extend(pads.iter().map(|pad| pad.line()));
     let mut entries = Vec::new();
     for line in &lines {
         let mut layers: Vec<(String, f64, f64)> = Vec::new();
@@ -335,6 +337,7 @@ fn routed(source: &PhysicalBoard, run: &str, mask: Option<Mask>) -> Result<(Vec<
     let document = object(vec![
         ("schema", Value::from("copperscript-routed-impedance/v0.1")),
         ("evidence_grade", Value::from("screening")),
+        ("pads", Value::Array(pads.iter().map(|pad| pad.to_value()).collect())),
         ("lines", Value::Array(entries)),
     ]);
     Ok((text, document))

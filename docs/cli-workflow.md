@@ -105,6 +105,7 @@ copper query BOARD.copper component C1     # part, value, footprint, properties,
 copper query BOARD.copper unconnected      # open pins grouped by why they are open
 copper query BOARD.copper components       # one line per component
 copper query BOARD.copper nets             # one line per net
+copper query BOARD.copper obligations      # what the README of each used package asks of the board
 ```
 
 After a routing or layout run, `issues` lists grouped, located failures and `view`

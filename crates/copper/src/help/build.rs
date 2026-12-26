@@ -89,7 +89,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "query",
         group: Group::Source,
-        summary: "answer compact questions about the compiled design (pins, nets, components, open pins)",
+        summary: "answer compact questions about the compiled design (pins, nets, components, open pins, what its parts ask of the board)",
         options: &[
             Opt { flag: "--json", help: "print the result as JSON instead of text" },
             Opt {

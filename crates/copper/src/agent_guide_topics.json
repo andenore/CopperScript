@@ -91,15 +91,23 @@
       "--layers",
       "COUNT",
       "--json"
+     ],
+     [
+      "copper",
+      "query",
+      "BOARD",
+      "obligations"
      ]
     ],
     "guidance": [
      "Scale the work to the board: a simple two-layer board needs items 2, 4 and 5 in brief. Collect the owner's decisions in one sitting: interfaces needed now, fixed connectors, size and height, maker and layer cost, exchangeable pins and polarities, hard limits, assembly density, and what must pass before ordering. Leave out interfaces nobody needs yet; they take the space of those that matter.",
      "References first: for each ball grid, RF part, fast connector and regulator, get the maker's reference design and, if possible, a working open board. Record layer roles, vias, widths, package distance, bus layers, capacitor positions, supply shapes and matching parts. Prefer the exact part and mode; note differences. If none exists, say so and use the maker's layout notes. Two references that agree outweigh a rule of thumb.",
+     "Part obligations: copper query BOARD obligations lists what each used package's README asks of the board (ground to clear, extra lands, parts near a pin). No check covers these. Settle every item in the source, as an open point, or as not needed with a reason; repeat after adding or changing a part, and once more before release.",
      "Channel arithmetic for a ball grid with through vias: keep-out radius = max(via pad/2 + clearance, drill/2 + hole clearance); free width between vias = pitch - 2 x radius. n tracks need n x width + (n-1) x gap. Example, 0.45/0.20 mm via, 0.09 mm clearance, 0.2 mm hole clearance: 0.17 mm free at 0.8 mm pitch (one 0.14 mm track), 0.37 mm at 1.0 mm (two). A coupled pair that does not fit must split through the field and join outside it.",
      "Signal layers, first estimate: 0.6 x balls / (4 x (balls per side - 1) x tracks per channel), for the hardest package. The side facing the bus fills first, so also count bus tracks against channels on that side. Add layers when the count fails on that side and pins or rotation cannot help. Compare the result with the references; if they use more layers, assume they had a reason.",
      "Stackup: use the maker's named build, with its real dielectric heights. Put a solid ground next to every fast signal layer, keep a supply area off fast lines as their only reference, and write a role for each layer. Smaller vias or tracks can save layers but cost process options; compare both prices.",
      "Widths: get each impedance target from its standard or data sheet and the width from the maker's calculator, per layer. A narrower track, a higher dielectric or a wider pair gap raises impedance; solder mask and nearby ground pour lower it on outer layers. copper si-check screens before routing with a closed form that leaves out mask and pour, so judge outer lines near the limit on final copper. Set widths before the first route: changing them later means a new route.",
+     "Lands on controlled lines: a track at the right width can end on a land of 10-20 ohm. si-check lists each such land with the frequency at which it reflects 10 %. If the signal reaches that frequency, clear the planes under the land down to a deeper one and compare with the reference's cut-outs. Do this before routing: it takes routing space on inner layers. Ignore it for slow signals.",
      "Limits: write for each net group the limit, value, source and whether a chip can correct it. Turn time into length: about 6 ps/mm on outer and 7 ps/mm on inner FR-4 layers. Separate skew inside a pair (tight, mode conversion) from skew between lanes (often loose, set by the receiver's timing or its adjustable delay). A limit without a source is a preference: widen it when it costs routes. A sourced limit stays.",
      "Freedom to look up in the data sheets: receiver polarity correction, lane or pair swap, adjustable input delay, exchangeable bank pins, balun or transformer sides. Each can remove a crossing without a layer.",
      "Rules to declare: a pair rule for every pair on every segment, also between connector and series parts; max_vias enough for a layer change at both ends (usually 2 per member, more where a connector doubles its lands); return vias at reference changes; topology = \"tree\" for a net with more than two pads that must be routed as one; priority highest for the lines with fewest ways out."
@@ -491,12 +499,18 @@
       "copper",
       "export-manufacturing",
       "--help"
+     ],
+     [
+      "copper",
+      "query",
+      "BOARD",
+      "obligations"
      ]
     ],
     "guidance": [
      "Start from a fresh build with the recorded command, options, compiler version and locked inputs. No open links, no violations, no unexplained blocked or failed requirement. Any later change to the board makes this evidence old.",
      "List every relaxation with its reason: spacing, skew, length, polarity, tight part spacing, accepted EMI findings. The owner accepts those that affect function, cost or reliability.",
-     "Impedance: si-check --run on the final copper with the maker's solder mask values, for every controlled line; explain each length outside tolerance. The maker confirms stackup and widths with their own calculator.",
+     "Impedance: si-check --run on the final copper with the maker's solder mask values, for every controlled line; explain each length outside tolerance. The maker confirms stackup and widths with their own calculator. Its PAD lines cover connector and component lands, which track impedance does not. Check every item of copper query BOARD obligations against the finished copper.",
      "Read emi-check for return-path breaks, switching loops and mode conversion, and fix those on fast lines and regulators. These are screening estimates.",
      "Compare RF, regulator and ball-grid areas with the references once more, layer by layer. A person with RF experience should review matching and any difference.",
      "Run a second, independent rule checker on the exported board. Inspect the plotted layers for mask strips, drill sizes, silkscreen on pads and isolation gaps.",

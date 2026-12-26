@@ -12,7 +12,7 @@ use copper_lang::query::{QUERY_KINDS, render_query, run_query};
 use crate::commands::{NOT_IMPLEMENTED_EXIT, NOT_IMPLEMENTED_MARKER};
 use crate::option_parser::{self, flag};
 
-const USAGE: &str = "usage: copper query [-h] [--json] [--locked] [--offline] board {components,component,pins,nets,net,unconnected,emi} [name]";
+const USAGE: &str = "usage: copper query [-h] [--json] [--locked] [--offline] board {components,component,pins,nets,net,unconnected,emi,obligations} [name]";
 
 pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let parsed = match option_parser::parse(arguments, &[flag("--json"), flag("--locked"), flag("--offline")]) {
@@ -25,7 +25,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     if parsed.flag("--help") {
         let _ = writeln!(
             out,
-            "{USAGE}\n\nanswer compact questions about the compiled design (pins, nets, components, open pins)"
+            "{USAGE}\n\nanswer compact questions about the compiled design (pins, nets, components, open pins, what its parts ask of the board)"
         );
         crate::help::options(out, "query");
         return 0;
@@ -42,10 +42,10 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             return 2;
         }
     };
-    if !QUERY_KINDS.contains(&kind.as_str()) {
+    if kind != "obligations" && !QUERY_KINDS.contains(&kind.as_str()) {
         let _ = writeln!(
             err,
-            "{USAGE}\ncopper query: error: argument kind: invalid choice: '{kind}' (choose from {})",
+            "{USAGE}\ncopper query: error: argument kind: invalid choice: '{kind}' (choose from {}, obligations)",
             QUERY_KINDS.join(", ")
         );
         return 2;
@@ -68,6 +68,31 @@ pub fn run(arguments: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             return 2;
         }
     };
+    if kind == "obligations" {
+        let components: Vec<(String, String)> =
+            view.components.iter().map(|item| (item.reference.clone(), item.part.clone())).collect();
+        let found = crate::obligations::obligations(
+            Path::new(board),
+            &components,
+            parsed.flag("--locked"),
+            parsed.flag("--offline"),
+        );
+        return match found {
+            Ok(result) => {
+                let rendered = if parsed.flag("--json") {
+                    Dumps::compact().sort_keys(true).dumps(&result)
+                } else {
+                    crate::obligations::render(&result)
+                };
+                let _ = text::print(out, &rendered);
+                0
+            }
+            Err(message) => {
+                let _ = text::print(out, &format!("QUERY ERROR: {message}"));
+                2
+            }
+        };
+    }
     match run_query(view, kind, name) {
         Ok(result) => {
             let rendered = if parsed.flag("--json") {

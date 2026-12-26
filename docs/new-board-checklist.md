@@ -45,6 +45,9 @@ reaching a clean layout, not proven hardware.
 - [ ] Note where no reference exists. *For an exact pair of parts there is often none; use each
       part's own reference.*
 - [ ] Check that parts can be bought and assembled before placing them.
+- [ ] Run `copper query BOARD obligations` and settle every item: in the source, as an open point, or as not needed
+      with the reason. Repeat after adding a part. *A connector's note asked for cleared ground under its land and
+      for lands on the back; nobody read it until the board was routed.*
 
 **Done when** each hard part has a reference, or a written note that there is none.
 
@@ -58,6 +61,9 @@ reaching a clean layout, not proven hardware.
 - [ ] Get the width for each impedance target from the maker's calculator, and set it before the first route.
       *Widths set by habit left most of the controlled length more than 10 % off target on one board.*
 - [ ] Choose via sizes that fit the ball pitch.
+- [ ] Read the `PAD` lines of `copper si-check`: wide lands of connectors, transformers and capacitors on controlled
+      lines need cleared planes below them, which changes the layout. *A track at the right width can still end on a
+      10 ohm land.*
 - [ ] Decide how impedance is judged: before routing by the quick estimate, after routing on the final copper with
       solder mask. *For one 0.10 mm outer line these gave 58 and 51 ohm.*
 

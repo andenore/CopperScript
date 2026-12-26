@@ -14,11 +14,14 @@ use copper_lang::mechanical::stackup::StackupLayer;
 use copper_pcb::Result;
 use copper_pcb::board::{NetRoutingRule, PhysicalBoard, RouteKind, Stackup, TrackSegment, Via};
 use copper_physical::CopperLayer;
+use copper_physical::geometry::Point;
 use copper_physical::pyfloat::{hypot, round_int};
 use copper_units::Decimal;
 use indexmap::{IndexMap, IndexSet};
 
+mod pads;
 mod routed;
+pub use pads::{PadDiscontinuity, pad_discontinuities};
 pub use routed::{ROUTED_IMPEDANCE_SCOPE, RoutedImpedance, verify_routed_impedance};
 
 const SI_IMPEDANCE: &str = "SI-IMPEDANCE";
@@ -896,6 +899,8 @@ pub struct SiCheckReport {
 pub fn si_check(board: &PhysicalBoard) -> Result<SiCheckReport> {
     let (estimates, mut warnings) = screen_impedance(board);
     warnings.extend(reference_plane_warnings(board));
+    let pads = pad_discontinuities(board);
+    warnings.extend(pads.iter().filter(|pad| pad.warns()).map(PadDiscontinuity::warning));
     warnings.extend(layer_group_warnings(board));
     let match_groups = verify_match_groups(board)?;
     let groups: Vec<(String, Vec<String>)> = layer_groups(board)
@@ -914,6 +919,7 @@ pub fn si_check(board: &PhysicalBoard) -> Result<SiCheckReport> {
     document.insert("evidence_grade".into(), Value::from("screening"));
     document.insert("stackup".into(), Value::Object(stackup));
     document.insert("impedance".into(), Value::Array(estimates.iter().map(ImpedanceEstimate::to_value).collect()));
+    document.insert("pads".into(), Value::Array(pads.iter().map(PadDiscontinuity::to_value).collect()));
     document.insert("match_groups".into(), Value::Array(match_groups.iter().map(MatchGroup::to_value).collect()));
     document.insert(
         "layer_groups".into(),
@@ -941,6 +947,7 @@ pub fn si_check(board: &PhysicalBoard) -> Result<SiCheckReport> {
         copper.len()
     )];
     lines.extend(estimates.iter().map(ImpedanceEstimate::line));
+    lines.extend(pads.iter().map(PadDiscontinuity::line));
     lines.extend(match_groups.iter().map(MatchGroup::line));
     lines.extend(groups.iter().map(|(name, nets)| format!("LAYER GROUP {name}: {}", nets.join(", "))));
     lines.extend(warnings.iter().map(|warning| format!("WARNING {}: {}", warning.code, warning.message)));

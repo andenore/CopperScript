@@ -36,6 +36,7 @@ mod library;
 mod lock;
 mod lsp;
 mod models;
+mod obligations;
 mod option_parser;
 mod panelize;
 mod place;

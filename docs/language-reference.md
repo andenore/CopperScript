@@ -2755,6 +2755,18 @@ fabricator's calculator or a field solver and record it in
   `SI-NO-STACKUP`. For example, JLCPCB's six-layer outer layer (0.10 mm
   prepreg, εr 4.1, 0.035 mm copper) with 0.14 mm width and 0.26 mm gap screens
   to about 99.7 Ω differential and 51.9 Ω single-ended.
+- **Lands on controlled lines (`SI-PAD-IMPEDANCE`).** A land much wider than
+  its line is a capacitor to the plane under it. Every surface land of a net
+  with an impedance target is taken as a short microstrip over the nearest
+  `copper_zone` that reaches under its centre and is not removed there by a
+  `copper_keepout` with `block_zones`. The report gives its impedance, the
+  capacitance beyond the line's own and the frequency at which the land alone
+  reflects 10 % (20 dB return loss). Lands that do so below 6 GHz are listed,
+  below 1 GHz they are warnings; whether it matters depends on the signal.
+  Positions are those of the physicalized board, so repeat it with `--run`.
+  For example, a 1.5 x 4.25 mm connector land 0.1 mm over a plane is about
+  10 Ω and 2.6 pF too much, and reflects 10 % at 0.24 GHz. Through-hole pads,
+  balls' vias and coplanar ground beside the land are not included.
 - **Reference planes (`SI-NO-REFERENCE-PLANE`).** A `differential`, `clock`
   or `rf_feed` rule that allows a layer with no `copper_zone` on an adjacent
   copper layer is warned about. Whether the plane is continuous under the
