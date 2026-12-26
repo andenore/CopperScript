@@ -1136,6 +1136,14 @@ component R1: RESISTOR {
 }
 ```
 
+A footprint is drawn as mounted on the front. A surface pad may still be on
+`B.Cu` (with `B.Mask`, and `B.Paste` if it is pasted): it becomes a land on the
+side opposite the part, such as the second row of an edge connector that
+straddles the board. Rule checks, zones, the exports and the placer treat it on
+that side. The plane stitcher starts from the lands on the part's own side, so
+place ground vias near an opposite land yourself. A pad with layers of both
+sides is refused.
+
 It can also use KiCad's `Library:Footprint` identifier form. Bind the library
 to a versioned provider in the consuming project's `copper.mod`:
 

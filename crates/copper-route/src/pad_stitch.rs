@@ -90,7 +90,7 @@ pub fn stitch_duplicate_pads(board: &PhysicalBoard) -> Result<DuplicatePadStitch
                 pending.push(reference);
                 continue;
             }
-            if lands.iter().any(|(_, pad)| pad.kind != PadKind::Smd) {
+            if lands.iter().any(|(_, pad)| !pad.is_mounted_land()) {
                 pending.push(reference);
                 continue;
             }

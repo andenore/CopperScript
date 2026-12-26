@@ -699,13 +699,12 @@ fn land_shapes<'a>(
 /// `_lands_meet_keepout`: pad-only isolation areas.
 pub fn lands_meet_keepout(board: &PhysicalBoard, pose: &Placement, keepout: &CopperKeepout) -> Result<bool> {
     let region = shape(keepout.vertices.clone(), 0)?;
-    let side = side_layer(pose.side);
     for (pad, copper) in land_shapes(board, pose) {
         if pad.kind == PadKind::NonPlatedThroughHole {
             continue;
         }
         let touches_layer = if pad.kind == PadKind::Smd {
-            keepout.layers.contains(&side)
+            keepout.layers.contains(&pad.land_layer(pose.side))
         } else {
             board.stackup.copper_layers.iter().any(|l| keepout.layers.contains(l))
         };
@@ -807,10 +806,10 @@ fn lands_meet_copper<'n>(
         return Ok(false);
     }
     let stack = &board.stackup.copper_layers;
-    let side = side_layer(pose.side);
     for (pad, land) in land_shapes(board, pose) {
         let net = net_of(&PadReference::new(&pose.reference, &pad.number));
-        let layers: Vec<CopperLayer> = if pad.kind == PadKind::Smd { vec![side] } else { stack.clone() };
+        let layers: Vec<CopperLayer> =
+            if pad.kind == PadKind::Smd { vec![pad.land_layer(pose.side)] } else { stack.clone() };
         for track in tracks {
             if layers.contains(&track.layer)
                 && Some(track.net.as_str()) != net
@@ -858,13 +857,16 @@ fn lands_meet_copper<'n>(
 struct FootprintGeometry {
     holes: Vec<(RoundedConvexShape, PadKind)>,
     copper: Vec<RoundedConvexShape>,
-    lands: Vec<(String, PadKind, RoundedConvexShape)>,
+    /// Pad number, the one layer of a surface land (`None`: every layer) and the copper.
+    lands: Vec<(String, Option<CopperLayer>, RoundedConvexShape)>,
+    /// The surface lands on the side opposite the part.
+    opposite: Vec<(RoundedConvexShape, PadKind)>,
     envelope: copper_physical::Bounds,
 }
 
 fn footprint_geometry(board: &PhysicalBoard, pose: &Placement) -> Result<FootprintGeometry> {
     let footprint = &board.footprints[&pose.footprint];
-    let (mut holes, mut copper, mut lands) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut holes, mut copper, mut lands, mut opposite) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for pad in &footprint.pads {
         let center = transformed_local_point(pose, pad.position);
         if matches!(pad.kind, PadKind::ThroughHole | PadKind::NonPlatedThroughHole) {
@@ -873,7 +875,11 @@ fn footprint_geometry(board: &PhysicalBoard, pose: &Placement) -> Result<Footpri
         if !matches!(pad.kind, PadKind::NonPlatedThroughHole | PadKind::Aperture) {
             let land = placed_pad_shape(center, pad, pose);
             copper.push(land.clone());
-            lands.push((pad.number.clone(), pad.kind, land));
+            if pad.opposite_side {
+                opposite.push((land.clone(), pad.kind));
+            }
+            let layer = (pad.kind == PadKind::Smd).then(|| pad.land_layer(pose.side));
+            lands.push((pad.number.clone(), layer, land));
         }
     }
     let mut boxes: Vec<copper_physical::Bounds> = copper.iter().map(|s| s.bounds).collect();
@@ -885,14 +891,15 @@ fn footprint_geometry(board: &PhysicalBoard, pose: &Placement) -> Result<Footpri
         max_x: boxes.iter().map(|b| b.max_x).max().expect("boxes"),
         max_y: boxes.iter().map(|b| b.max_y).max().expect("boxes"),
     };
-    Ok(FootprintGeometry { holes, copper, lands, envelope })
+    Ok(FootprintGeometry { holes, copper, lands, opposite, envelope })
 }
 
-fn has_drills(board: &PhysicalBoard, pose: &Placement) -> bool {
+/// Whether a part has holes or lands on the side opposite its body.
+fn reaches_other_side(board: &PhysicalBoard, pose: &Placement) -> bool {
     board.footprints[&pose.footprint]
         .pads
         .iter()
-        .any(|p| matches!(p.kind, PadKind::ThroughHole | PadKind::NonPlatedThroughHole))
+        .any(|p| p.opposite_side || matches!(p.kind, PadKind::ThroughHole | PadKind::NonPlatedThroughHole))
 }
 
 fn drills_clear_courtyard(
@@ -1312,7 +1319,7 @@ fn footprint_holes_clear_in(cache: &PoseCache<'_>, candidate: &Placement, held: 
         return Ok(false);
     }
     let clearance = board.rules.minimum_hole_clearance_nm;
-    let candidate_has_holes = has_drills(board, candidate);
+    let candidate_has_holes = reaches_other_side(board, candidate);
     let mut candidate_geometry = None;
     if candidate_has_holes {
         let geometry = cache.geometry(candidate)?;
@@ -1335,7 +1342,7 @@ fn footprint_holes_clear_in(cache: &PoseCache<'_>, candidate: &Placement, held: 
         if *reference == candidate.reference {
             continue;
         }
-        if !candidate_has_holes && !has_drills(board, other) {
+        if !candidate_has_holes && !reaches_other_side(board, other) {
             continue;
         }
         if candidate_geometry.is_none() {
@@ -1349,9 +1356,15 @@ fn footprint_holes_clear_in(cache: &PoseCache<'_>, candidate: &Placement, held: 
             continue;
         }
         if candidate.side != other.side {
-            for (a_number, a_kind, a_shape) in &geometry.lands {
-                for (b_number, b_kind, b_shape) in &other_geometry.lands {
-                    if *a_kind != PadKind::ThroughHole && *b_kind != PadKind::ThroughHole {
+            // A part on the other side leaves the opposite lands free: they are soldered too.
+            if !drills_clear_courtyard(&geometry.opposite, board, other)?
+                || !drills_clear_courtyard(&other_geometry.opposite, board, candidate)?
+            {
+                return Ok(false);
+            }
+            for (a_number, a_layer, a_shape) in &geometry.lands {
+                for (b_number, b_layer, b_shape) in &other_geometry.lands {
+                    if a_layer.is_some() && b_layer.is_some() && a_layer != b_layer {
                         continue;
                     }
                     let a_net = assigned.get(&PadReference::new(&candidate.reference, a_number));

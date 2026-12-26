@@ -9,7 +9,6 @@ use indexmap::{IndexMap, IndexSet};
 
 use copper_pcb::board::{AlignmentAxis, Placement, PlacementTarget, RelativePlacementKind, RelativePlacementRule};
 use copper_pcb::{Error, Result};
-use copper_physical::footprint::PadKind;
 use copper_physical::pyfloat::{hypot, round_int};
 use copper_physical::{BoardSide, CopperLayer, Point};
 use copper_units::{Decimal, Fraction};
@@ -401,7 +400,7 @@ pub fn relative_candidates(
     if options.fixed_references.contains(reference)
         || rule.is_some_and(|r| r.side.is_some() || r.fixed_position.is_some())
         || links.is_empty()
-        || board.footprints[&placement.footprint].pads.iter().any(|p| p.kind != PadKind::Smd)
+        || board.footprints[&placement.footprint].pads.iter().any(|p| !p.is_mounted_land())
         || board.rigid_clusters.iter().any(|c| c.members.iter().any(|m| m.reference == reference))
     {
         return Ok(primary);

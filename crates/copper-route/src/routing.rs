@@ -27,7 +27,7 @@ use copper_pcb::zones::{ZoneRoutingReservations, deferred_zone_nets, routing_lay
 use copper_pcb::{Error, Result};
 use copper_physical::footprint::PadKind;
 use copper_physical::geometry::{point_in_polygon, point_segment_distance_squared};
-use copper_physical::{BoardSide, CopperLayer, Point, RoundedConvexShape};
+use copper_physical::{CopperLayer, Point, RoundedConvexShape};
 
 use crate::global_keepouts::GlobalTrackKeepout;
 use crate::global_reserved_access::{admit_fixed_prefix, reserved_pin_access_candidates};
@@ -1526,11 +1526,7 @@ pub fn build_graph(board: &PhysicalBoard, options: &GlobalRouterOptions, edge_st
             }
             let position = transformed_local_point(placement, pad.position);
             let bounds = placed_pad_shape(position, pad, placement).bounds;
-            let layers = if pad.kind == PadKind::Smd {
-                vec![if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
-            } else {
-                stack.clone()
-            };
+            let layers = if pad.kind == PadKind::Smd { vec![pad.land_layer(placement.side)] } else { stack.clone() };
             pad_obstacles.push((layers, (bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)));
         }
     }
@@ -1968,7 +1964,7 @@ pub fn pin_access_candidates(
         .find(|item| item.number == pad.pad)
         .ok_or_else(|| Error::Value("component has no such pad".to_owned()))?;
     let position = transformed_pad_position(board, placement, &pad.pad)?;
-    let side = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+    let side = physical_pad.land_layer(placement.side);
     let smd = physical_pad.kind == PadKind::Smd;
     if smd && !allowed_layers.contains(&side) {
         return Ok(Vec::new());

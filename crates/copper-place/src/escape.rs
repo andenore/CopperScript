@@ -314,7 +314,7 @@ impl<'a> EscapeSpacingModel<'a> {
         let surface = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
         for (pad, bounds) in &lands {
             let Some(net) = self.net_by_pad.get(&(placement.reference.clone(), pad.number.clone())) else { continue };
-            if pad.kind != PadKind::Smd {
+            if !pad.is_mounted_land() {
                 continue;
             }
             // Two-terminal passives block a neighbour's access but demand no via banks.

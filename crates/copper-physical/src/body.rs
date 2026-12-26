@@ -251,7 +251,7 @@ fn courtyard_rect(footprint: &PhysicalFootprint) -> Option<Rect> {
 }
 
 fn electrical_pads(footprint: &PhysicalFootprint) -> Vec<&FootprintPad> {
-    footprint.pads.iter().filter(|pad| pad.kind.is_electrical()).collect()
+    footprint.pads.iter().filter(|pad| pad.kind.is_electrical() && !pad.opposite_side).collect()
 }
 
 fn pads_rect(pads: &[&FootprintPad]) -> Rect {
@@ -632,6 +632,7 @@ mod tests {
             heatsink: false,
             remove_unused_layers: false,
             connector_contact: false,
+            opposite_side: false,
         }
     }
 

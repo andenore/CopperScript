@@ -37,7 +37,7 @@ use copper_physical::geometry::{
 };
 use copper_physical::mechanical::{hole_shape, shape_in_outline, slot_shape};
 use copper_physical::pyfloat::{hypot, round_int};
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 pub use crate::breakout::BreakoutRelaxation;
 use crate::breakout::BreakoutSpacing;
@@ -969,7 +969,7 @@ pub(crate) fn copper_pads(board: &PhysicalBoard) -> Vec<PadCopper> {
                 |n| (*n).to_owned(),
             );
             let layers = if pad.kind == PadKind::Smd {
-                vec![if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+                vec![pad.land_layer(placement.side)]
             } else {
                 board.stackup.copper_layers.clone()
             };
@@ -1656,7 +1656,7 @@ fn check_copper_keepouts(board: &PhysicalBoard, findings: &mut Vec<Finding>) -> 
                         continue;
                     }
                     let pad_layers = if pad.kind == PadKind::Smd {
-                        vec![if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+                        vec![pad.land_layer(placement.side)]
                     } else {
                         board.stackup.copper_layers.clone()
                     };

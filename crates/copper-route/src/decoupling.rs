@@ -12,7 +12,6 @@ use copper_pcb::keepouts::placement_map;
 use copper_pcb::transform::transformed_pad_position;
 use copper_pcb::zones::routing_layers;
 use copper_pcb::{Error, Result};
-use copper_physical::footprint::PadKind;
 use copper_physical::{BoardSide, CopperLayer, Point};
 use copper_place::options::PlannerOptions;
 use copper_place::scene::{Poses, Scene};
@@ -279,7 +278,7 @@ pub fn route_decouplers(
             continue;
         }
         if lands.len() != 2
-            || lands.iter().any(|p| p.kind != PadKind::Smd)
+            || lands.iter().any(|p| !p.is_mounted_land())
             || !routing_layers(board, &link.net, rule).contains(&layer)
         {
             pending.push((link.clone(), "same-surface SMD path unavailable".to_owned()));
@@ -431,9 +430,9 @@ fn movable_capacitors(frame: &PhysicalBoard, fixed: &IndexSet<String>) -> IndexS
         .map(|link| link.capacitor.component.clone())
         .filter(|reference| {
             !fixed.contains(reference)
-                && poses.get(reference).is_some_and(|pose| {
-                    frame.footprints[&pose.footprint].pads.iter().all(|pad| pad.kind == PadKind::Smd)
-                })
+                && poses
+                    .get(reference)
+                    .is_some_and(|pose| frame.footprints[&pose.footprint].pads.iter().all(|pad| pad.is_mounted_land()))
         })
         .collect()
 }

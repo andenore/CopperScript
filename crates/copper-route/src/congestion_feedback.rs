@@ -347,7 +347,6 @@ pub fn estimate_demand(
     let mut pad_points: IndexMap<(String, String), Vec<copper_physical::Point>> = IndexMap::new();
     for placement in &board.placements {
         let footprint = &board.footprints[&placement.footprint];
-        let side_layer = if placement.side == BoardSide::Back { CopperLayer::Back } else { CopperLayer::Front };
         for pad in &footprint.pads {
             if pad.kind == PadKind::Aperture {
                 continue;
@@ -355,7 +354,8 @@ pub fn estimate_demand(
             let position = copper_pcb::transform::transformed_local_point(placement, pad.position);
             pad_points.entry((placement.reference.clone(), pad.number.clone())).or_default().push(position);
             let shape = copper_pcb::transform::placed_pad_shape(position, pad, placement);
-            let on: Vec<CopperLayer> = if pad.kind == PadKind::Smd { vec![side_layer] } else { layers.clone() };
+            let on: Vec<CopperLayer> =
+                if pad.kind == PadKind::Smd { vec![pad.land_layer(placement.side)] } else { layers.clone() };
             let reach = shape.radius_nm;
             let spine = &shape.spine;
             let bounds = window(

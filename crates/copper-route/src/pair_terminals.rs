@@ -10,7 +10,7 @@ use indexmap::{IndexMap, IndexSet};
 use copper_json::{Object, Value};
 use copper_pcb::board::{NetRoutingRule, PadReference, PhysicalBoard, TrackSegment, Via};
 use copper_physical::footprint::PadKind;
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 use crate::Result;
 use crate::routing::{GlobalNetRoute, GridNode, PinAccess};
@@ -190,10 +190,6 @@ pub fn pair_terminal(pad: PadReference, position: Point, layer: CopperLayer) -> 
     }
 }
 
-fn front_or_back(side: BoardSide) -> CopperLayer {
-    if side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }
-}
-
 /// `terminal_copper_layers`: the actual unique contact layers of a terminal.
 /// Ambiguous multi-land numbers, missing references, apertures and unplated
 /// holes fail closed (no layers).
@@ -213,7 +209,7 @@ pub fn terminal_copper_layers(board: &PhysicalBoard, reference: &PadReference) -
     }
     Ok(match pads[0].kind {
         PadKind::ThroughHole => board.stackup.copper_layers.iter().copied().collect(),
-        PadKind::Smd => IndexSet::from([front_or_back(pose.side)]),
+        PadKind::Smd => IndexSet::from([pads[0].land_layer(pose.side)]),
         _ => IndexSet::new(),
     })
 }
@@ -308,12 +304,12 @@ pub fn source_terminal_guide(
         let Some(pose) = board.placements.iter().find(|pose| pose.reference == reference.component) else {
             return Ok(existing.cloned());
         };
-        let lands = board.footprints[&pose.footprint].pads.iter().filter(|pad| pad.number == reference.pad).count();
-        if lands != 1 {
+        let mut lands = board.footprints[&pose.footprint].pads.iter().filter(|pad| pad.number == reference.pad);
+        let (Some(land), None) = (lands.next(), lands.next()) else {
             return Ok(existing.cloned());
-        }
+        };
         let position = copper_pcb::transform::transformed_pad_position(board, pose, &reference.pad)?;
-        accesses.push(pair_terminal(reference.clone(), position, front_or_back(pose.side)));
+        accesses.push(pair_terminal(reference.clone(), position, land.land_layer(pose.side)));
     }
     if let Some(existing) = existing
         && existing.connected

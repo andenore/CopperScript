@@ -441,6 +441,7 @@ fn proxy_pad(number: &str, position: Point) -> Result<FootprintPad> {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     }
     .validated()?)
 }

@@ -8,7 +8,6 @@ use copper_pcb::board::{DecouplingLink, PhysicalBoard, RouteKind, TrackSegment, 
 use copper_pcb::keepouts::placement_map;
 use copper_pcb::transform::transformed_pad_position;
 use copper_pcb::zones::routing_layers;
-use copper_physical::footprint::PadKind;
 use copper_physical::{BoardSide, CopperLayer};
 
 use crate::decoupling_paths::{
@@ -60,7 +59,7 @@ pub fn verified_bypass_links(
                 board.footprints[&pose.footprint].pads.iter().filter(move |p| p.number == reference.pad)
             })
             .collect();
-        if lands.len() != 2 || lands.iter().any(|p| p.kind != PadKind::Smd) {
+        if lands.len() != 2 || lands.iter().any(|p| !p.is_mounted_land()) {
             continue;
         }
         if cap.side != target.side {

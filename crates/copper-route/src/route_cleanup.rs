@@ -16,7 +16,7 @@ use copper_pcb::board::{PhysicalBoard, PhysicalNet, RouteKind, TrackSegment, Via
 use copper_pcb::transform::{placed_pad_shape, transformed_local_point};
 use copper_physical::footprint::PadKind;
 use copper_physical::geometry::shapes_clear;
-use copper_physical::{BoardSide, CopperLayer, Point, RoundedConvexShape};
+use copper_physical::{CopperLayer, Point, RoundedConvexShape};
 
 use crate::Result;
 
@@ -59,7 +59,6 @@ pub(crate) fn net_pad_shapes(board: &PhysicalBoard, net: &str) -> Vec<(Vec<Coppe
     for placement in &board.placements {
         let Some(assigned) = numbers.get(placement.reference.as_str()) else { continue };
         let footprint = &board.footprints[&placement.footprint];
-        let side = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
         let mut assigned: IndexSet<&str> = assigned.clone();
         for group in &footprint.internal_pad_groups {
             if group.numbers.iter().any(|number| assigned.contains(number.as_str())) {
@@ -72,7 +71,11 @@ pub(crate) fn net_pad_shapes(board: &PhysicalBoard, net: &str) -> Vec<(Vec<Coppe
             {
                 continue;
             }
-            let layers = if pad.kind == PadKind::Smd { vec![side] } else { board.stackup.copper_layers.clone() };
+            let layers = if pad.kind == PadKind::Smd {
+                vec![pad.land_layer(placement.side)]
+            } else {
+                board.stackup.copper_layers.clone()
+            };
             shapes.push((layers, placed_pad_shape(transformed_local_point(placement, pad.position), pad, placement)));
         }
     }
@@ -613,6 +616,7 @@ mod tests {
             heatsink: false,
             remove_unused_layers: false,
             connector_contact: false,
+            opposite_side: false,
         };
         let footprint = PhysicalFootprint {
             name: "one-pad".to_owned(),

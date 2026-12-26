@@ -98,7 +98,6 @@ pub fn landing_rings(board: &PhysicalBoard) -> Vec<LandingRing> {
         let reach_nm = zone.thermal_gap_nm + zone.minimum_width_nm + clearance;
         for reference in &net.pads {
             let Some(placement) = placements.get(reference.component.as_str()) else { continue };
-            let side = if placement.side.value() == "front" { CopperLayer::Front } else { CopperLayer::Back };
             for land in &board.footprints[&placement.footprint].pads {
                 if land.number != reference.pad || !land.kind.is_electrical() {
                     continue;
@@ -114,7 +113,7 @@ pub fn landing_rings(board: &PhysicalBoard) -> Vec<LandingRing> {
                 }
                 let shape = placed_pad_shape(position, land, placement);
                 for &layer in &zone.layers {
-                    if land.kind == PadKind::Smd && layer != side {
+                    if land.kind == PadKind::Smd && layer != land.land_layer(placement.side) {
                         continue;
                     }
                     result.push(LandingRing {

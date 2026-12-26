@@ -41,6 +41,7 @@ pub(crate) fn smd_pad(number: &str, position: Point, size_nm: i64) -> FootprintP
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     }
 }
 

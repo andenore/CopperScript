@@ -39,6 +39,7 @@ pub fn pad(number: &str, x: f64, y: f64, w: f64, h: f64) -> FootprintPad {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     }
 }
 

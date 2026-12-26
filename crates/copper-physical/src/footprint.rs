@@ -73,9 +73,26 @@ pub struct FootprintPad {
     pub heatsink: bool,
     pub remove_unused_layers: bool,
     pub connector_contact: bool,
+    /// A surface land on the side opposite the part: the second row of an edge connector that
+    /// straddles the board. See [`FootprintPad::land_layer`].
+    pub opposite_side: bool,
 }
 
 impl FootprintPad {
+    /// The outer copper layer of this surface land when its part is mounted on `mounted`.
+    pub fn land_layer(&self, mounted: crate::board::BoardSide) -> crate::board::CopperLayer {
+        if (mounted == crate::board::BoardSide::Front) != self.opposite_side {
+            crate::board::CopperLayer::Front
+        } else {
+            crate::board::CopperLayer::Back
+        }
+    }
+
+    /// A surface land on the part's own side, where a package's escapes and stitches start.
+    pub fn is_mounted_land(&self) -> bool {
+        self.kind == PadKind::Smd && !self.opposite_side
+    }
+
     /// `FootprintPad.__post_init__`: normalizes the rotation and validates.
     pub fn validated(mut self) -> Result<Self> {
         if self.number.is_empty() && self.kind.is_electrical() {
@@ -87,6 +104,9 @@ impl FootprintPad {
         }
         if self.connector_contact && (self.kind != PadKind::Smd || self.has_solder_paste) {
             return Err("connector contacts must be non-pasted surface pads".to_owned());
+        }
+        if self.opposite_side && self.kind != PadKind::Smd {
+            return Err("only a surface pad can be on the opposite side".to_owned());
         }
         if matches!(self.kind, PadKind::ThroughHole | PadKind::NonPlatedThroughHole) {
             let Some(drill) = self.drill else { return Err("through-hole pads require a drill".to_owned()) };
@@ -327,7 +347,7 @@ fn footprint_document(footprint: &PhysicalFootprint) -> copper_json::Value {
         .pads
         .iter()
         .map(|pad| {
-            json_object(vec![
+            let mut fields = vec![
                 ("number", text(&pad.number)),
                 ("position", json_point(&pad.position)),
                 ("size", json_size(&pad.size)),
@@ -342,7 +362,12 @@ fn footprint_document(footprint: &PhysicalFootprint) -> copper_json::Value {
                 ("heatsink", Value::Bool(pad.heatsink)),
                 ("remove_unused_layers", Value::Bool(pad.remove_unused_layers)),
                 ("connector_contact", Value::Bool(pad.connector_contact)),
-            ])
+            ];
+            // Only where set: the digest of every other footprint stays as it was.
+            if pad.opposite_side {
+                fields.push(("opposite_side", Value::Bool(true)));
+            }
+            json_object(fields)
         })
         .collect();
     let points = |points: &[Point]| Value::Array(points.iter().map(json_point).collect());

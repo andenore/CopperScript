@@ -342,6 +342,7 @@ fn prefer_fewer_losses(best: &mut Option<(usize, Contact)>, losses: usize, conta
 struct SignalPin<'a> {
     net: &'a str,
     pose: &'a Placement,
+    layer: CopperLayer,
     position: Point,
     paths: Option<Vec<Vec<TrackSegment>>>,
 }
@@ -373,19 +374,20 @@ impl<'a> SignalAccess<'a> {
             let layers = copper_pcb::zones::routing_layers(board, &net.name, rule);
             for reference in &net.pads {
                 let pose = poses[reference.component.as_str()];
-                if !layers.contains(&side_layer(pose)) {
-                    continue;
-                }
                 for pad in board.footprints[&pose.footprint]
                     .pads
                     .iter()
                     .filter(|pad| pad.number == reference.pad && pad.kind == PadKind::Smd)
                 {
+                    let layer = pad.land_layer(pose.side);
+                    if !layers.contains(&layer) {
+                        continue;
+                    }
                     let position = transformed_local_point(pose, pad.position);
                     let key =
                         (position.x_nm.div_euclid(Self::BIN_SIZE_NM), position.y_nm.div_euclid(Self::BIN_SIZE_NM));
                     access.bins.entry(key).or_default().push(access.pins.len());
-                    access.pins.push(SignalPin { net: &net.name, pose, position, paths: None });
+                    access.pins.push(SignalPin { net: &net.name, pose, layer, position, paths: None });
                 }
             }
         }
@@ -450,7 +452,7 @@ impl SignalPreference<'_, '_> {
                             clearance,
                             pin.net,
                             pin.position,
-                            side_layer(pin.pose),
+                            pin.layer,
                             collar,
                             &settings,
                             false,
@@ -1067,11 +1069,8 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
                 continue; // A same-side pour needs refill, not an invented through-via.
             }
             let footprint = &board.footprints[&placement.footprint];
-            let mut lands: Vec<&FootprintPad> = footprint
-                .pads
-                .iter()
-                .filter(|item| item.number == reference.pad && item.kind == PadKind::Smd)
-                .collect();
+            let mut lands: Vec<&FootprintPad> =
+                footprint.pads.iter().filter(|item| item.number == reference.pad && item.is_mounted_land()).collect();
             if lands.is_empty() {
                 continue;
             }
@@ -1163,7 +1162,7 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
                 lands = footprint
                     .pads
                     .iter()
-                    .filter(|p| group.numbers.contains(&p.number) && p.kind == PadKind::Smd)
+                    .filter(|p| group.numbers.contains(&p.number) && p.is_mounted_land())
                     .collect();
             }
             let rule = rules.get(net).copied();
@@ -1281,7 +1280,7 @@ pub fn stitch_zone_pads(board: &PhysicalBoard, options: Option<&PlaneStitchOptio
                 if let Some(land) = board.footprints[&placement.footprint]
                     .pads
                     .iter()
-                    .find(|item| item.number == reference.pad && item.kind == PadKind::Smd)
+                    .find(|item| item.number == reference.pad && item.is_mounted_land())
                 {
                     anchors_by_net
                         .entry(net.clone())

@@ -617,14 +617,15 @@ fn parse_keepout(node: &List, source: &str, index: usize) -> Result<CopperKeepou
     Ok(keepout)
 }
 
-fn validate_pad_layers(kind: PadKind, layers: &[&str], source: &str) -> Result<(bool, bool)> {
+fn validate_pad_layers(kind: PadKind, side: &str, layers: &[&str], source: &str) -> Result<(bool, bool)> {
     let set: IndexSet<&str> = layers.iter().copied().collect();
     if matches!(kind, PadKind::Smd | PadKind::Aperture) {
-        let allowed = ["F.Cu", "F.Mask", "F.Paste"];
-        if set.contains("F.Cu") != (kind == PadKind::Smd) || set.iter().any(|layer| !allowed.contains(layer)) {
+        let [copper, mask, paste] = ["Cu", "Mask", "Paste"].map(|name| format!("{side}.{name}"));
+        let allowed = [copper.as_str(), mask.as_str(), paste.as_str()];
+        if set.contains(copper.as_str()) != (kind == PadKind::Smd) || set.iter().any(|layer| !allowed.contains(layer)) {
             return import(format!("{source}: unsupported {} pad layers {}", kind.value(), tuple_repr(layers)));
         }
-        return Ok((set.contains("F.Mask"), set.contains("F.Paste")));
+        return Ok((set.contains(mask.as_str()), set.contains(paste.as_str())));
     }
     if !set.contains("*.Cu") || set.iter().any(|layer| !["*.Cu", "*.Mask"].contains(layer)) {
         return import(format!("{source}: unsupported through-hole pad layers {}", tuple_repr(layers)));
@@ -693,7 +694,9 @@ fn parse_pad(node: &List, source: &str) -> Result<FootprintPad> {
     {
         kind = PadKind::Aperture;
     }
-    let (has_mask, has_paste) = validate_pad_layers(kind, &layers, source)?;
+    let opposite_side = kind == PadKind::Smd && layers.contains(&"B.Cu") && !layers.contains(&"F.Cu");
+    let side = if opposite_side { "B" } else { "F" };
+    let (has_mask, has_paste) = validate_pad_layers(kind, side, &layers, source)?;
     if kind_text == "connect" && (!has_mask || has_paste) {
         return import(format!("{source}: connector-contact pad {} must have mask but no paste", repr(&number)));
     }
@@ -773,6 +776,7 @@ fn parse_pad(node: &List, source: &str) -> Result<FootprintPad> {
         heatsink,
         remove_unused_layers,
         connector_contact: kind_text == "connect",
+        opposite_side,
     }
     .validated()
     .map_err(|e| ImportError::Import(format!("{source}: pad {}: {e}", repr(&number))))

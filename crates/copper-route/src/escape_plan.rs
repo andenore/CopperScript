@@ -898,14 +898,17 @@ pub fn pad_fields(board: &PhysicalBoard, component: &str, options: &EscapePlanOp
 
 /// `_placed_pads`: every copper pad of a placement.
 fn placed_pads<'b>(board: &'b PhysicalBoard, placement: &Placement) -> Vec<PlacedPad<'b>> {
-    let surface = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
     board.footprints[&placement.footprint]
         .pads
         .iter()
         .filter(|pad| !matches!(pad.kind, PadKind::NonPlatedThroughHole | PadKind::Aperture))
         .map(|pad| {
             let position = transformed_local_point(placement, pad.position);
-            let layers = if pad.kind == PadKind::Smd { vec![surface] } else { board.stackup.copper_layers.clone() };
+            let layers = if pad.kind == PadKind::Smd {
+                vec![pad.land_layer(placement.side)]
+            } else {
+                board.stackup.copper_layers.clone()
+            };
             (pad, position, layers, placed_pad_shape(position, pad, placement))
         })
         .collect()

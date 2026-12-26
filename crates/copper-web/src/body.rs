@@ -116,6 +116,7 @@ fn pad(value: &Value) -> Result<FootprintPad, String> {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     })
 }
 

@@ -2038,6 +2038,7 @@ pub(crate) mod tests {
             heatsink: false,
             remove_unused_layers: false,
             connector_contact: false,
+            opposite_side: false,
         };
         let footprint = PhysicalFootprint {
             name: "one-pad".to_owned(),

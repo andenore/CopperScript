@@ -8,7 +8,6 @@
 use std::f64::consts::PI;
 
 use copper_pcb::transform::transformed_pad_position;
-use copper_physical::board::BoardSide;
 use copper_physical::footprint::PadKind;
 use copper_physical::geometry::point_in_polygon;
 
@@ -94,7 +93,7 @@ pub fn pad_discontinuities(board: &PhysicalBoard) -> Vec<PadDiscontinuity> {
             let Some(pad) = footprint.pads.iter().find(|p| p.number == reference.pad && p.kind == PadKind::Smd) else {
                 continue;
             };
-            let layer = if placement.side == BoardSide::Back { CopperLayer::Back } else { CopperLayer::Front };
+            let layer = pad.land_layer(placement.side);
             let Ok(at) = transformed_pad_position(board, placement, &pad.number) else { continue };
             let Some((plane, height_nm, er)) = plane_below(board, layer, at, &rule.net) else { continue };
             let (width_nm, length_nm) =

@@ -553,7 +553,7 @@ impl<'a> Layout<'a> {
                 let at = transformed_local_point(placement, pad.position);
                 let raw = placed_pad_shape(at, pad, placement);
                 let layers = if pad.kind == copper_physical::footprint::PadKind::Smd {
-                    vec![copper_layer(placement.side)]
+                    vec![pad.land_layer(placement.side)]
                 } else {
                     self.board.stackup.copper_layers.clone()
                 };

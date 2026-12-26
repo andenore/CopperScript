@@ -986,6 +986,7 @@ fn pad_of(value: &StateValue) -> Py<FootprintPad> {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     })
 }
 
@@ -1098,7 +1099,11 @@ pub fn scene_from_physical(board: &StateValue) -> Py<Scene> {
             let shape = copper_pcb::transform::placed_pad_shape(position, &pad, &model);
             let polygon = rounded_polygon(&shape.spine, shape.radius_nm);
             let layers = if pad.kind == PadKind::Smd {
-                vec![if side == "back" { copper[copper.len() - 1].clone() } else { copper[0].clone() }]
+                vec![if (side == "back") != pad.opposite_side {
+                    copper[copper.len() - 1].clone()
+                } else {
+                    copper[0].clone()
+                }]
             } else {
                 copper.clone()
             };

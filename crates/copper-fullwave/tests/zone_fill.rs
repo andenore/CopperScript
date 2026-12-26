@@ -32,6 +32,7 @@ fn gnd_pad_footprint() -> PhysicalFootprint {
             heatsink: false,
             remove_unused_layers: false,
             connector_contact: false,
+            opposite_side: false,
         }],
         body_size: Size { width_nm: MM, height_nm: MM },
         source_library_id: None,

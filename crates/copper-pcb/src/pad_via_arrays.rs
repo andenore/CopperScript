@@ -6,7 +6,7 @@
 use indexmap::IndexMap;
 
 use copper_json::Value;
-use copper_physical::footprint::{FootprintPad, PadKind};
+use copper_physical::footprint::FootprintPad;
 use copper_physical::geometry::circle_inside_shape;
 use copper_physical::{BoardSide, Point};
 use copper_units::Decimal;
@@ -128,7 +128,7 @@ pub fn land<'a>(board: &'a PhysicalBoard, reference: &PadReference) -> Result<(&
     let pad = board.footprints[&placement.footprint]
         .pads
         .iter()
-        .find(|item| item.number == reference.pad && item.kind == PadKind::Smd)
+        .find(|item| item.number == reference.pad && item.is_mounted_land())
         .ok_or_else(crash)?;
     Ok((placement, pad))
 }

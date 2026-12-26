@@ -215,6 +215,7 @@ mod tests {
                                 heatsink: false,
                                 remove_unused_layers: false,
                                 connector_contact: false,
+                                opposite_side: false,
                             };
                             let position = PlacementTransform::new(&pose).apply(pad.position);
                             let radius = match kind {
@@ -276,6 +277,7 @@ mod tests {
             heatsink: false,
             remove_unused_layers: false,
             connector_contact: false,
+            opposite_side: false,
         };
         let corners = |side: BoardSide| {
             let pose = placement("0", side);

@@ -576,7 +576,7 @@ pub fn board_scene(
             let name = names.and_then(|n| n.get(&pad.number)).cloned().unwrap_or(Value::Null);
             let net =
                 assigned.get(&PadReference::new(&pose.reference, &pad.number)).map_or(Value::Null, |n| Value::from(*n));
-            pads.push(object(vec![
+            let mut fields = vec![
                 ("number", Value::from(pad.number.as_str())),
                 ("name", name),
                 ("land", Value::from(format!("pad:{}.{}:{index}", pose.reference, pad.number))),
@@ -584,7 +584,11 @@ pub fn board_scene(
                 ("net", net),
                 ("shape", shape_value(&placed_pad_shape(position, pad, pose))),
                 ("drill", drill),
-            ]));
+            ];
+            if pad.opposite_side {
+                fields.push(("opposite_side", Value::Bool(true)));
+            }
+            pads.push(object(fields));
         }
         let body: Vec<Point> = body_outline(footprint).into_iter().map(|p| transformed_local_point(pose, p)).collect();
         let (position_own, position_inherited) = locked("fixed_position");

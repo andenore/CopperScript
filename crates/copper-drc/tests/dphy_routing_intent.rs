@@ -371,6 +371,7 @@ fn routed_lanes(lengths: &[(&str, &str)], max_skew: &str) -> PhysicalBoard {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     };
     let footprint = PhysicalFootprint {
         name: "test/pad".to_owned(),

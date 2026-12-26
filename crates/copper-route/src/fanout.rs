@@ -586,7 +586,7 @@ pub fn route_fanout(
         if count < options.minimum_component_pads && !(options.escape_small_dense_packages && count >= 3) {
             continue;
         }
-        let surface: Vec<&FootprintPad> = footprint.pads.iter().filter(|p| p.kind == PadKind::Smd).collect();
+        let surface: Vec<&FootprintPad> = footprint.pads.iter().filter(|p| p.is_mounted_land()).collect();
         for pad in &surface {
             let mut reference = PadReference { component: placement.reference.clone(), pad: pad.number.clone() };
             if let Some(group) = footprint.internal_pad_groups.iter().find(|g| g.numbers.contains(&pad.number)) {

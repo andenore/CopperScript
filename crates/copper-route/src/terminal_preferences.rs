@@ -8,7 +8,7 @@ use indexmap::{IndexMap, IndexSet};
 use copper_pcb::board::{PadReference, PhysicalBoard};
 use copper_pcb::transform::transformed_local_point;
 use copper_physical::footprint::PadKind;
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 pub struct TerminalPreferences {
     /// `(net, layer, launch point)` to the outward normals of that SMD land.
@@ -28,12 +28,12 @@ impl TerminalPreferences {
         let unit = crate::nm_from_mm(1);
         for pose in &board.placements {
             let fp = &board.footprints[&pose.footprint];
-            let layer = if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
             for pad in &fp.pads {
                 let Some(net) = assigned.get(&PadReference::new(&pose.reference, &pad.number)) else { continue };
                 if pad.kind != PadKind::Smd {
                     continue;
                 }
+                let layer = pad.land_layer(pose.side);
                 let (x, y) = (pad.position.x_nm, pad.position.y_nm);
                 if x == 0 && y == 0 {
                     continue;

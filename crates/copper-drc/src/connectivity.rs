@@ -17,7 +17,7 @@ use copper_physical::footprint::PadKind;
 use copper_physical::geometry::{
     SpatialIndex, point_segment_distance_squared, polygon_triangles, rational, shape_distance_squared,
 };
-use copper_physical::{BoardSide, CopperLayer, RoundedConvexShape};
+use copper_physical::{CopperLayer, RoundedConvexShape};
 
 use crate::{drill_shape, shape};
 
@@ -249,7 +249,7 @@ pub fn explicit_copper_contacts(
             }
             let position = transform.apply(pad.position);
             let layers = if pad.kind == PadKind::Smd {
-                vec![if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+                vec![pad.land_layer(placement.side)]
             } else {
                 board.stackup.copper_layers.clone()
             };

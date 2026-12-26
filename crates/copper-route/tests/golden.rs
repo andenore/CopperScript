@@ -139,11 +139,11 @@ fn tuple4(value: (i64, i64, i64, i64)) -> Value {
 
 /// Whether a recorded value matches a recomputed one. `c_hypot` marks
 /// distances Python takes from `np.hypot`, which is the C library's `hypot`:
-/// the fixture holds glibc's results, so on Windows, where Rust and Python
-/// both get the CRT's `hypot`, those floats may differ from it by one ulp.
+/// the fixture holds glibc's results, so on Windows and macOS, whose C libraries
+/// round `hypot` differently, those floats may differ from it by one ulp.
 /// Node ids and every other value stay exact.
 fn matches(expected: &Value, actual: &Value, c_hypot: bool) -> bool {
-    if !(c_hypot && cfg!(windows)) {
+    if !(c_hypot && cfg!(any(windows, target_os = "macos"))) {
         return Dumps::new().sort_keys(true).dumps(expected) == Dumps::new().sort_keys(true).dumps(actual);
     }
     match (expected, actual) {

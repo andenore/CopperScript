@@ -38,6 +38,7 @@ fn pad(number: &str, x: i64, y: i64, side_nm: i64, shape: PadShape) -> Footprint
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     }
 }
 

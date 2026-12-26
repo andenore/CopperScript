@@ -516,7 +516,7 @@ fn footprint_document(name: &str, footprint: &PhysicalFootprint) -> Json {
         .pads
         .iter()
         .map(|pad| {
-            j_list(vec![
+            let mut fields = vec![
                 j_str(&pad.number),
                 j_int(pad.position.x_nm),
                 j_int(pad.position.y_nm),
@@ -533,7 +533,11 @@ fn footprint_document(name: &str, footprint: &PhysicalFootprint) -> Json {
                 Json::Bool(pad.heatsink),
                 Json::Bool(pad.remove_unused_layers),
                 Json::Bool(pad.connector_contact),
-            ])
+            ];
+            if pad.opposite_side {
+                fields.push(j_str("opposite_side"));
+            }
+            j_list(fields)
         })
         .collect();
     let mut metadata: Vec<(&String, &String)> = footprint.metadata.iter().collect();

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use copper_pcb::board::{CopperZone, PhysicalBoard, Placement, TrackSegment};
 use copper_physical::arcs::ArcGeometry;
 use copper_physical::footprint::PadKind;
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 use indexmap::IndexMap;
 
 use crate::geom::{self, Pt, nm_to_mm};
@@ -162,13 +162,6 @@ pub(crate) struct PlacedPad {
     pub(crate) min_dimension_mm: f64,
 }
 
-fn side_layer(side: BoardSide) -> CopperLayer {
-    match side {
-        BoardSide::Front => CopperLayer::Front,
-        BoardSide::Back => CopperLayer::Back,
-    }
-}
-
 /// Placements with rigid clusters moved to the poses their anchor prescribes
 /// (as `copper_drc::emi::Layout::new` does).
 pub(crate) fn poses(board: &PhysicalBoard) -> IndexMap<String, Placement> {
@@ -201,7 +194,7 @@ pub(crate) fn placed_pads(board: &PhysicalBoard, poses: &IndexMap<String, Placem
             let shape = copper_pcb::transform::placed_pad_shape(at, pad, placement);
             let (ring, rounded) = geom::pad_polygon(&shape);
             let layers = if pad.kind == PadKind::Smd {
-                vec![side_layer(placement.side)]
+                vec![pad.land_layer(placement.side)]
             } else {
                 stack.copper.iter().map(|(l, _)| *l).collect()
             };

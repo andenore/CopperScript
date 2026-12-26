@@ -374,8 +374,8 @@ fn os_error(error: &std::io::Error, filename: Option<&str>) -> NativeError {
 
 /// `_stable_uuid`-bound native objects of the export of `board`.
 pub fn native_object_map(board: &PhysicalBoard) -> copper_pcb::Result<IndexMap<String, NativeCopperItem>> {
+    use copper_physical::CopperLayer;
     use copper_physical::footprint::PadKind;
-    use copper_physical::{BoardSide, CopperLayer};
     let mut assigned: IndexMap<(&str, &str), &str> = IndexMap::new();
     for net in &board.nets {
         for pad in &net.pads {
@@ -405,7 +405,7 @@ pub fn native_object_map(board: &PhysicalBoard) -> copper_pcb::Result<IndexMap<S
         for (index, pad) in board.footprints[&pose.footprint].pads.iter().enumerate() {
             let position = copper_pcb::transform::transformed_local_point(pose, pad.position);
             let layers = if pad.kind == PadKind::Smd {
-                vec![if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+                vec![pad.land_layer(pose.side)]
             } else {
                 board.stackup.copper_layers.clone()
             };

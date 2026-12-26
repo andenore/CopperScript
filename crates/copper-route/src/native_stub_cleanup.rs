@@ -16,7 +16,7 @@ use copper_physical::footprint::PadKind;
 use copper_physical::geometry::{
     circle_inside_shape, point_on_segment, point_segment_distance_squared, rational, shapes_clear,
 };
-use copper_physical::{BoardSide, CopperLayer, Point, RoundedConvexShape};
+use copper_physical::{CopperLayer, Point, RoundedConvexShape};
 
 use crate::Result;
 use crate::dependency_reroute::{Multiset, multiset};
@@ -158,7 +158,6 @@ fn land_centres(board: &PhysicalBoard, net: &str, layer: CopperLayer) -> IndexMa
     for placement in &board.placements {
         let Some(own) = numbers.get(placement.reference.as_str()) else { continue };
         let footprint = &board.footprints[&placement.footprint];
-        let side = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
         let mut assigned: BTreeSet<&str> = own.clone();
         for group in &footprint.internal_pad_groups {
             if group.numbers.iter().any(|number| assigned.contains(number.as_str())) {
@@ -167,7 +166,8 @@ fn land_centres(board: &PhysicalBoard, net: &str, layer: CopperLayer) -> IndexMa
         }
         for pad in &footprint.pads {
             if assigned.contains(pad.number.as_str())
-                && (pad.kind == PadKind::ThroughHole || (pad.kind == PadKind::Smd && layer == side))
+                && (pad.kind == PadKind::ThroughHole
+                    || (pad.kind == PadKind::Smd && layer == pad.land_layer(placement.side)))
             {
                 centres
                     .entry(PadReference { component: placement.reference.clone(), pad: pad.number.clone() })

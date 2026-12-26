@@ -13,7 +13,7 @@ use copper_pcb::transform::transformed_local_point;
 use copper_pcb::zones::routing_layers;
 use copper_pcb::{Error, Result};
 use copper_physical::footprint::{FootprintPad, PadKind};
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 use crate::routing_clearance::RoutingClearanceIndex;
 use crate::surface_path::{track_inside_board, via_inside_board};
@@ -258,8 +258,8 @@ pub fn verified_routing_access(
         }
     }
     let pose = pose(board, &pad.component)?;
-    let side = if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
     for terminal in terminals(board, pose, pad) {
+        let side = terminal.land_layer(pose.side);
         let path = verified_land_path(
             board,
             terminal,
@@ -446,7 +446,7 @@ pub fn verified_land_path_at(
             v.net == net && v.position == anchor && stack.contains(&v.from_layer) && stack.contains(&v.to_layer)
         })
         .collect();
-    let side = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+    let side = terminal.land_layer(placement.side);
     let layers: Vec<CopperLayer> = if terminal.kind == PadKind::Smd { vec![side] } else { stack.clone() };
     let index = |layer: CopperLayer| crate::layer_index(stack, layer);
     for layer in layers {

@@ -188,7 +188,7 @@ pub fn estimate_plane_connectivity(
             let position = transformed_local_point(placement, pad.position);
             let shape = placed_pad_shape(position, pad, placement);
             let layers = if pad.kind == PadKind::Smd {
-                vec![if placement.side.value() == "front" { CopperLayer::Front } else { CopperLayer::Back }]
+                vec![pad.land_layer(placement.side)]
             } else {
                 board.stackup.copper_layers.clone()
             };

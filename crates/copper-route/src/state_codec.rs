@@ -1422,9 +1422,8 @@ fn e_footprint(footprint: &PhysicalFootprint) -> StateValue {
             (
                 "pads",
                 tuple(&footprint.pads, |pad| {
-                    dc(
-                        "pcbir.physical:FootprintPad",
-                        vec![
+                    dc("pcbir.physical:FootprintPad", {
+                        let mut fields = vec![
                             ("number", s(&pad.number)),
                             ("position", e_point(&pad.position)),
                             ("size", e_size(&pad.size)),
@@ -1442,8 +1441,12 @@ fn e_footprint(footprint: &PhysicalFootprint) -> StateValue {
                             ("heatsink", b(pad.heatsink)),
                             ("remove_unused_layers", b(pad.remove_unused_layers)),
                             ("connector_contact", b(pad.connector_contact)),
-                        ],
-                    )
+                        ];
+                        if pad.opposite_side {
+                            fields.push(("opposite_side", b(true)));
+                        }
+                        fields
+                    })
                 }),
             ),
             ("body_size", e_size(&footprint.body_size)),

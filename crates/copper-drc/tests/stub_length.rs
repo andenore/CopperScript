@@ -29,6 +29,7 @@ fn footprint() -> PhysicalFootprint {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     };
     PhysicalFootprint {
         name: "test/pad".to_owned(),

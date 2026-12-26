@@ -839,7 +839,7 @@ impl PortRequest<'_> {
                 }
                 own.push(position);
             } else if pad.kind != PadKind::Smd
-                || (pose.side == copper_physical::BoardSide::Front) == (self.layer == CopperLayer::Front)
+                || (pad.land_layer(pose.side) == CopperLayer::Front) == (self.layer == CopperLayer::Front)
             {
                 foreign.push(copper_pcb::transform::placed_pad_shape(position, pad, pose).bounds);
             }

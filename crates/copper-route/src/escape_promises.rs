@@ -128,12 +128,7 @@ fn anchor_verified(
                 && verified_fanout_path(retained, pad, net, *point, clearance)?.is_some())
         }
         Anchor::Access(access) => {
-            let placement = board
-                .placements
-                .iter()
-                .find(|placement| placement.reference == pad.component)
-                .ok_or_else(|| Error::Value("original escape pad is no longer placed".to_owned()))?;
-            let side = if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+            let side = pad_side(board, pad)?;
             if access.layer != side {
                 let Some(via) = unique_via(board, net, access.launch_position) else {
                     return Ok(false);
@@ -352,7 +347,12 @@ fn pad_side(board: &PhysicalBoard, pad: &PadReference) -> Result<CopperLayer> {
         .iter()
         .find(|placement| placement.reference == pad.component)
         .ok_or_else(|| Error::Value("original escape pad is no longer placed".to_owned()))?;
-    Ok(if placement.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back })
+    let land = board.footprints[&placement.footprint].pads.iter().find(|land| land.number == pad.pad);
+    Ok(match land {
+        Some(land) => land.land_layer(placement.side),
+        None if placement.side == BoardSide::Front => CopperLayer::Front,
+        None => CopperLayer::Back,
+    })
 }
 
 #[cfg(test)]

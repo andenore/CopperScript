@@ -1927,9 +1927,12 @@ together {:?}",
         let a = alone[0];
         assert!(a.peak_dbuv.is_finite(), "{a:?}");
         let b = together.iter().find(|r| r.harmonic == 300).unwrap();
-        assert_eq!(a.peak_dbuv, b.peak_dbuv);
-        assert_eq!(a.quasi_peak_dbuv, b.quasi_peak_dbuv);
-        assert_eq!(a.average_dbuv, b.average_dbuv);
+        // Rounding of the platform's math library only: far below any real dependence on the other tuning.
+        for (alone, together) in
+            [(a.peak_dbuv, b.peak_dbuv), (a.quasi_peak_dbuv, b.quasi_peak_dbuv), (a.average_dbuv, b.average_dbuv)]
+        {
+            assert!((alone - together).abs() < 1e-9, "{alone} against {together}");
+        }
     }
 
     #[test]

@@ -467,6 +467,7 @@ fn footprint_pad(value: &StateValue) -> Result<FootprintPad> {
         "heatsink",
         "remove_unused_layers",
         "connector_contact",
+        "opposite_side",
     ])?;
     let flag = |name: &str, default: bool| fields.get(name).map(boolean).transpose().map(|v| v.unwrap_or(default));
     let pad = FootprintPad {
@@ -510,6 +511,7 @@ fn footprint_pad(value: &StateValue) -> Result<FootprintPad> {
         heatsink: flag("heatsink", false)?,
         remove_unused_layers: flag("remove_unused_layers", false)?,
         connector_contact: flag("connector_contact", false)?,
+        opposite_side: flag("opposite_side", false)?,
     };
     pad.validated().map_err(Error::Value)
 }

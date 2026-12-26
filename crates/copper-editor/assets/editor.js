@@ -1436,10 +1436,11 @@ function renderScene(s) {
     else if (item.vertices?.length>1) {const points=item.vertices.map(toMm);drawings.push({layer,points:item.kind==="polygon"?[...points,points[0]]:points,width_mm:(item.width_nm||120000)/1e6,filled:!!item.filled});}
   }
   const components=s.components.map(c=>{
-    const back=c.side==="back", copper=back?"B.Cu":"F.Cu", prefix=back?"B.":"F.";
+    const back=c.side==="back", prefix=back?"B.":"F.";
     const pads=c.pads.filter(pad=>pad.shape && pad.kind!=="aperture").map(pad=>{
       const box=shapeBox(pad.shape), through=pad.kind==="through_hole", bare=pad.kind==="non_plated_through_hole";
       const drill=pad.drill ? shapeBox(pad.drill).size : [];
+      const far=!!pad.opposite_side!==back, copper=far?"B.Cu":"F.Cu", prefix=far?"B.":"F.";
       return {number:pad.number,position_mm:box.centre,size_mm:box.size,shape:box.shape,roundrect_ratio:box.ratio,rotation_deg:box.rotation,
         kind:through?"thru_hole":bare?"np_thru_hole":"smd",layers:bare?[]:through?["F.Cu","B.Cu"]:[copper],drill_mm:drill,
         paste_layers:pad.kind==="smd"?[prefix+"Paste"]:[]};

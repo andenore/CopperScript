@@ -12,7 +12,7 @@ use indexmap::IndexSet;
 use copper_pcb::board::{NetRoutingRule, PhysicalBoard, RouteKind, TrackSegment};
 use copper_pcb::transform::transformed_local_point;
 use copper_physical::footprint::PadKind;
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 use crate::Result;
 use crate::routing_clearance::RoutingClearanceIndex;
@@ -93,7 +93,7 @@ pub fn local_surface_candidates_bounded(
         }
         for pad in pads {
             if pad.kind == PadKind::Smd {
-                let surface = if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+                let surface = pad.land_layer(pose.side);
                 layers.retain(|layer| *layer == surface);
             }
             terminals.push(transformed_local_point(pose, pad.position));

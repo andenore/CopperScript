@@ -21,7 +21,7 @@ use copper_pcb::zones::routing_layers;
 use copper_pcb::{Error, Result};
 use copper_physical::footprint::{FootprintPad, PadKind, PadShape};
 use copper_physical::geometry::circle_inside_shape;
-use copper_physical::{BoardSide, CopperLayer, Point};
+use copper_physical::{CopperLayer, Point};
 
 use crate::access_sites::{circular_cell_sites, obstacle_boundary_sites};
 use crate::escape_assignment::EscapeCandidate;
@@ -296,7 +296,7 @@ pub fn land<'b>(
     if pads.len() != 1 || pads[0].kind != PadKind::Smd {
         return None;
     }
-    let layer = if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back };
+    let layer = pads[0].land_layer(pose.side);
     Some((pose, pads[0], DecouplingPathNode { position: transformed_local_point(pose, pads[0].position), layer }))
 }
 

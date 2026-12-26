@@ -55,6 +55,7 @@ pub fn pad(number: &str, at: Point, dimensions: Size) -> FootprintPad {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     }
 }
 

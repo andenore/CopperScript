@@ -603,6 +603,7 @@ fn mechanical_export_board(board: &PhysicalBoard) -> Result<PhysicalBoard> {
         heatsink: false,
         remove_unused_layers: false,
         connector_contact: false,
+        opposite_side: false,
     };
     let base = |name: String, pad: FootprintPad, size: Size, graphic: FootprintGraphic| PhysicalFootprint {
         name,
@@ -1093,7 +1094,7 @@ fn pad_lines(
     };
     let mut layers: Vec<String> = Vec::new();
     if matches!(pad.kind, PadKind::Smd | PadKind::Aperture) {
-        let side = if back { "B" } else { "F" };
+        let side = if back != pad.opposite_side { "B" } else { "F" };
         if pad.kind != PadKind::Aperture {
             layers.push(format!("{side}.Cu"));
         }

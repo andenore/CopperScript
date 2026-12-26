@@ -24,7 +24,7 @@ fn fail<T>(message: &str) -> Result<T> {
 }
 use copper_physical::footprint::PadKind;
 use copper_physical::geometry::{Bounds, shapes_clear};
-use copper_physical::{BoardOutline, BoardSide, BoundarySegment, CopperLayer, Point, RoundedConvexShape};
+use copper_physical::{BoardOutline, BoundarySegment, CopperLayer, Point, RoundedConvexShape};
 
 use crate::surface_path::track_inside_board;
 use crate::terminal_preferences::TerminalPreferences;
@@ -464,10 +464,7 @@ impl<'b> RoutingClearanceIndex<'b> {
             let known = deferred_components.iter().all(|reference| poses.contains_key(reference.as_str()));
             let smd_only = known
                 && deferred_components.iter().all(|reference| {
-                    board.footprints[&poses[reference.as_str()].footprint]
-                        .pads
-                        .iter()
-                        .all(|pad| pad.kind == PadKind::Smd)
+                    board.footprints[&poses[reference.as_str()].footprint].pads.iter().all(|pad| pad.is_mounted_land())
                 });
             if !smd_only {
                 return fail("deferred placement view requires known SMD-only components");
@@ -554,7 +551,7 @@ impl<'b> RoutingClearanceIndex<'b> {
                 None => format!("<unconnected:{}.{}:{pad_index}>", pose.reference, pad.number),
             };
             let layers = if pad.kind == PadKind::Smd {
-                vec![if pose.side == BoardSide::Front { CopperLayer::Front } else { CopperLayer::Back }]
+                vec![pad.land_layer(pose.side)]
             } else {
                 board.stackup.copper_layers.clone()
             };

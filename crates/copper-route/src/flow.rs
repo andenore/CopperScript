@@ -720,7 +720,6 @@ pub(crate) fn macro_port_halos(board: &PhysicalBoard) -> Result<Vec<copper_physi
 /// land's outer end, along the land's long axis away from the package
 /// centre, where the neighbouring pins' straight escapes still pass beside it.
 pub(crate) fn plane_pin_halos(board: &PhysicalBoard) -> Vec<copper_physical::CopperKeepout> {
-    use copper_physical::footprint::PadKind;
     use copper_physical::{BoardSide, CopperLayer, Point};
     let zone_nets = copper_pcb::zones::distribution_zone_nets(board);
     if zone_nets.is_empty() {
@@ -753,7 +752,7 @@ pub(crate) fn plane_pin_halos(board: &PhysicalBoard) -> Vec<copper_physical::Cop
             let Some(net) = nets.get(&(placement.reference.as_str(), pad.number.as_str())) else { continue };
             if !zone_nets.contains(*net)
                 || zone_layers.get(net).is_some_and(|layers| layers.contains(&side))
-                || pad.kind != PadKind::Smd
+                || !pad.is_mounted_land()
             {
                 continue;
             }
